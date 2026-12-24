@@ -1,0 +1,872 @@
+namespace geyser_client.session
+
+// Blood macOS Client Engine:
+//   - LAN UDP discovery (finds Geyser Windows/macOS hosts automatically + localhost)
+//   - Wake-on-LAN magic packet sender
+//   - Encrypted TCP control channel + X25519/Ed25519/PIN pairing + Steam artwork disk cache
+//   - Real-Time UDP Media Receiver + Reed-Solomon FEC + VideoToolbox Hardware Decode + Metal 120Hz Present
+//   - CoreAudio 48kHz stereo output + macOS Keyboard/Mouse/Gamepad UDP Input Sender
+
+@derive(std.Json)
+pub struct DiscoveredHost {
+    pub host_id: str
+    pub host_name: str
+    pub ip: str
+    pub os: str
+    pub gpu_name: str
+    pub mac_address: str
+    pub control_port: u16
+    pub media_port: u16
+    pub input_port: u16
+    pub supports_hevc: bool
+    pub supports_hdr: bool
+}
+
+@derive(Copy)
+pub struct StreamBenchResult {
+    pub frames_decoded: u64
+    pub frames_dropped: u64
+    pub fec_recovered: u64
+    pub measured_fps: f64
+    pub avg_decode_us: u64
+    pub width: u32
+    pub height: u32
+}
+
+/// Broadcasts a Geyser discovery probe on LAN + localhost and collects responding hosts.
+pub fn discover_lan_hosts(timeout_ms: u64) -> Vec<DiscoveredHost>
+    needs { std.sys.Net, std.sys.Clock, geyser_client.native.ClientHal }
+{
+    let hosts: Vec<DiscoveredHost> = []
+    let sock_opt: Option<std.os.Fd> = try {
+        let fd = std.sys.bind_udp(std.sys.SocketAddr.unspecified(0u16))?
+        .Some(move fd)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let .Some(sock) = move sock_opt else {
+        return hosts
+    }
+    defer std.sys.Net.close_quiet(move sock)
+    let _ = geyser_client.native.ClientHal.set_udp_broadcast(sock.borrow().raw_fd(), 1)
+    try { std.sys.Net.set_nonblocking(sock, true)? } catch { std.sys.IoError { .. } => () }
+
+    let probe = geyser_core.discovery.encode_probe()
+    let bcast = std.sys.SocketAddr.v4(
+        std.sys.Ipv4Addr.from_octets([255u8, 255u8, 255u8, 255u8]),
+        geyser_core.protocol.DEFAULT_DISCOVERY_PORT,
+    )
+    let lo = std.sys.SocketAddr.localhost(geyser_core.protocol.DEFAULT_DISCOVERY_PORT)
+    try { let _ = std.sys.Net.send_to(sock, bcast, probe.view_of())? } catch { std.sys.IoError { .. } => () }
+    try { let _ = std.sys.Net.send_to(sock, lo, probe.view_of())? } catch { std.sys.IoError { .. } => () }
+
+    let deadline = geyser_core.protocol.now_us() + timeout_ms * 1000u64
+    let rx = std.bytes.Bytes.with_capacity(2048u64)
+    while geyser_core.protocol.now_us() < deadline {
+        rx.clear()
+        let got: Option<std.sys.DatagramInfo> = try {
+            let info = std.sys.Net.recv_from(sock, mut rx, 2048u64)?
+            .Some(info)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+        if got is .Some(info) {
+            let maybe_b: Option<geyser_core.discovery.DiscoveryBeacon> = try {
+                let b = geyser_core.discovery.decode_beacon(rx.view_of())?
+                .Some(move b)
+            } catch {
+                _ => .None
+            }
+            if maybe_b is .Some(b) {
+                let ip_str = match info.addr {
+                    std.sys.SocketAddr.V4 { ip, .. } => ip.text()
+                    std.sys.SocketAddr.V6 { .. } => "127.0.0.1"
+                }
+                let exists = for existing in hosts {
+                    if existing.host_id == b.host_id {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                if !exists {
+                    hosts.push(DiscoveredHost {
+                        host_id: b.host_id
+                        host_name: b.host_name
+                        ip: ip_str
+                        os: b.os
+                        gpu_name: b.gpu_name
+                        mac_address: b.mac_address
+                        control_port: b.control_port
+                        media_port: b.media_port
+                        input_port: b.input_port
+                        supports_hevc: b.supports_hevc
+                        supports_hdr: b.supports_hdr
+                    })
+                }
+            }
+        } else {
+            std.time.sleep(std.time.millis(15))
+        }
+    }
+    hosts
+}
+
+/// Sends a Wake-on-LAN magic packet over UDP port 9 to wake a sleeping Windows PC.
+pub fn send_wol(mac_address: str) needs { std.sys.Net, geyser_client.native.ClientHal } fails { geyser_core.protocol.Error } {
+    let magic = geyser_core.discovery.build_wol_magic_packet(mac_address)?
+    let sock = try {
+        std.sys.bind_udp(std.sys.SocketAddr.unspecified(0u16))?
+    } catch {
+        std.sys.IoError { .. } => fail geyser_core.protocol.Error.Io { msg: "failed opening wol udp socket" }
+    }
+    defer std.sys.Net.close_quiet(move sock)
+    let _ = geyser_client.native.ClientHal.set_udp_broadcast(sock.borrow().raw_fd(), 1)
+    let dst = std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets([255u8, 255u8, 255u8, 255u8]), 9u16)
+    try {
+        let _ = std.sys.Net.send_to(sock, dst, magic)?
+    } catch {
+        std.sys.IoError { .. } => fail geyser_core.protocol.Error.Io { msg: "failed sending wol magic packet" }
+    }
+}
+
+/// Parses `"ip:port"` or `"ip"` (default port 47984) into `(Ipv4Addr, u16)`.
+pub fn parse_host_addr(raw: str) -> (std.sys.Ipv4Addr, u16) fails { geyser_core.protocol.Error } {
+    let parts = raw.trim().split(":")
+    let ip_txt = if parts.len() >= 1u64 { parts[0].trim() } else { "" }
+    let port: u16 = if parts.len() >= 2u64 {
+        let p = try { std.num.parse_u64(parts[1].trim())? } catch { std.Malformed { .. } | std.Overflow { .. } => 47984u64 }
+        p.to_u16()
+    } else {
+        geyser_core.protocol.DEFAULT_CONTROL_PORT
+    }
+    let ip = try {
+        std.sys.Ipv4Addr.parse(ip_txt)?
+    } catch {
+        std.Malformed { .. } => fail geyser_core.protocol.Error.Protocol { msg: "invalid IPv4 host address" }
+    }
+    (ip, port)
+}
+
+/// Runs a complete end-to-end encrypted streaming session against a host until either
+/// `stop_flag` becomes false OR `max_frames > 0` frames have been hardware-decoded via VideoToolbox!
+/// Works both for the live Metal GUI window (`gui_mode = true`) and automated headless benchmarks (`gui_mode = false`).
+pub fn run_stream_session(
+    host_ip: std.sys.Ipv4Addr,
+    control_port: u16,
+    pin: Option<str>,
+    scfg: geyser_core.protocol.StreamConfig,
+    mac_native_keys: bool,
+    gui_mode: bool,
+    max_frames: u64,
+    state_dir: str,
+    stop_flag: std.sync.Atomic<bool>,
+) -> StreamBenchResult
+    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, geyser_client.native.ClientHal }
+    fails { geyser_core.protocol.Error }
+{
+    let id_path = std.path.join(state_dir, "client_identity.json")
+    let peers_path = std.path.join(state_dir, "trusted_hosts.json")
+
+    let identity = geyser_core.crypto.DeviceIdentity.load_or_create(id_path, "MacBookPro-Geyser")?
+    let trusted = geyser_core.crypto.TrustedPeerStore.load_or_default(peers_path)?
+
+    let cfd = try {
+        std.sys.Net.connect(std.sys.SocketAddr.v4(host_ip, control_port), .None)?
+    } catch {
+        std.sys.IoError { .. } => fail geyser_core.protocol.Error.Io { msg: "could not connect to host control port" }
+    }
+    defer std.sys.Net.close_quiet(move cfd)
+    let _ = geyser_client.native.ClientHal.tune_tcp_socket(cfd.borrow().raw_fd())
+
+    let conn = geyser_core.transport.client_handshake(cfd, identity, mut trusted, pin)?
+    if conn.newly_paired {
+        try { trusted.save(peers_path)? } catch { _ => () }
+    }
+
+    // Bind local UDP media socket & tune to 4MB buffers + Apple WMM Video priority
+    let media_sock = try {
+        std.sys.bind_udp(std.sys.SocketAddr.unspecified(0u16))?
+    } catch {
+        std.sys.IoError { .. } => fail geyser_core.protocol.Error.Io { msg: "failed binding client UDP media socket" }
+    }
+    defer std.sys.Net.close_quiet(move media_sock)
+    let _ = geyser_client.native.ClientHal.tune_udp_socket(media_sock.borrow().raw_fd(), 4194304, 1)
+    try { std.sys.Net.set_nonblocking(media_sock, true)? } catch { std.sys.IoError { .. } => () }
+    let local_media_port = try {
+        std.sys.Net.local_port(media_sock)?
+    } catch {
+        std.sys.IoError { .. } => fail geyser_core.protocol.Error.Io { msg: "failed reading local UDP port" }
+    }
+
+    // Send StartStream over encrypted TCP control tunnel
+    let start_req = geyser_core.protocol.ControlEnvelope {
+        kind: "start_stream"
+        request_id: 1u64
+        client_media_port: local_media_port
+        text: if host_ip.text() == "127.0.0.1" { "127.0.0.1" } else { "" }
+        stream_config: .Some(scfg)
+    }
+    conn.send_msg(cfd, start_req)?
+    let resp = conn.recv_msg(cfd)?
+    if resp.kind != "stream_started" {
+        let err_msg = if resp.message.is_empty() { "host rejected start_stream" } else { resp.message }
+        fail geyser_core.protocol.Error.Protocol { msg: err_msg }
+    }
+    let .Some(sinfo) = move resp.session else {
+        fail geyser_core.protocol.Error.Protocol { msg: "missing stream session info" }
+    }
+
+    let udp_cipher = geyser_core.crypto.UdpCipher.from_b64(sinfo.udp_key_b64)?
+    let host_media_addr = std.sys.SocketAddr.v4(host_ip, sinfo.media_port)
+    let host_input_addr = std.sys.SocketAddr.v4(host_ip, sinfo.input_port)
+
+    // Initialize VideoToolbox hardware decoder & CoreAudio HAL
+    let vrc = geyser_client.native.ClientHal.video_init(
+        sinfo.actual_width,
+        sinfo.actual_height,
+        sinfo.video_codec.to_u32(),
+        if sinfo.hdr_active { 1 } else { 0 },
+        1,
+    )
+    if vrc != 0 {
+        fail geyser_core.protocol.Error.Platform { msg: "VideoToolbox decoder init failed" }
+    }
+    defer geyser_client.native.ClientHal.video_shutdown()
+
+    if gui_mode {
+        let _ = geyser_client.native.ClientHal.audio_init(10u32)
+        geyser_client.native.ClientHal.input_start_gamepads()
+        let title = "${conn.peer_name} — ${sinfo.actual_width}×${sinfo.actual_height} @ ${sinfo.actual_fps}Hz"
+        geyser_client.native.ClientHal.ui_open_stream_window(
+            title,
+            sinfo.actual_width,
+            sinfo.actual_height,
+            sinfo.actual_fps,
+            if sinfo.hdr_active { 1 } else { 0 },
+        )
+        geyser_client.native.ClientHal.ui_set_connection_state(2, "Streaming ${conn.peer_name}")
+    }
+
+    // Send initial UDP punch packets so the host immediately learns our exact LAN IP:port even across subnets
+    let punch_buf = std.bytes.Bytes.with_capacity(128u64)
+    for pseq in 1u32..=3u32 {
+        let phdr = geyser_core.protocol.MediaPacketHeader {
+            packet_type: geyser_core.protocol.PKT_UDP_PUNCH
+            flags: 0u8
+            session_id: sinfo.session_id
+            seq: pseq
+            frame_id: 0u32
+            shard_index: 0u16
+            data_shards: 1u16
+            parity_shards: 0u16
+            payload_len: 0u16
+            timestamp_us: geyser_core.protocol.now_us()
+        }
+        try {
+            geyser_core.transport.seal_media_datagram(
+                udp_cipher,
+                geyser_core.crypto.DIR_CLIENT_TO_HOST_FEEDBACK,
+                phdr,
+                "",
+                mut punch_buf,
+            )?
+            let _ = std.sys.Net.send_to(media_sock, host_media_addr, punch_buf.view_of())?
+        } catch {
+            _ => ()
+        }
+    }
+
+    // Run high-priority media receiver + input sender concurrently!
+    let input_sock = try {
+        std.sys.bind_udp(std.sys.SocketAddr.unspecified(0u16))?
+    } catch {
+        std.sys.IoError { .. } => fail geyser_core.protocol.Error.Io { msg: "failed binding client UDP input socket" }
+    }
+    defer std.sys.Net.close_quiet(move input_sock)
+    let _ = geyser_client.native.ClientHal.tune_udp_socket(input_sock.borrow().raw_fd(), 524288, 1)
+
+    let session_active = std.sync.Atomic.new(true)
+    let host_enc_ms_x10 = std.sync.Atomic.new(8u64)
+    let net_rtt_us = std.sync.Atomic.new(400u64)
+    let conn_mtx = std.sync.Mutex.new(move conn)
+
+    let (bench_res, _, _) = all {
+        media_receiver_worker(
+            media_sock,
+            host_media_addr,
+            udp_cipher,
+            sinfo.session_id,
+            sinfo.actual_width,
+            sinfo.actual_height,
+            sinfo.actual_fps,
+            sinfo.video_codec,
+            scfg.bitrate_kbps,
+            scfg.fec_percent,
+            gui_mode,
+            max_frames,
+            stop_flag,
+            session_active,
+            host_enc_ms_x10,
+            net_rtt_us,
+        ),
+        input_sender_worker(
+            input_sock,
+            host_input_addr,
+            udp_cipher,
+            sinfo.session_id,
+            mac_native_keys,
+            gui_mode,
+            stop_flag,
+            session_active,
+        ),
+        control_sync_worker(
+            cfd,
+            conn_mtx,
+            gui_mode,
+            stop_flag,
+            session_active,
+            host_enc_ms_x10,
+            net_rtt_us,
+        ),
+    }
+
+    // Gracefully notify host to stop stream & restore Windows display settings!
+    let conn_final = std.sync.Mutex.into_inner(move conn_mtx)
+    let stop_req = geyser_core.protocol.ControlEnvelope { kind: "stop_stream", request_id: 99u64 }
+    try { conn_final.send_msg(cfd, stop_req)? } catch { _ => () }
+
+    if gui_mode {
+        geyser_client.native.ClientHal.input_stop_gamepads()
+        geyser_client.native.ClientHal.audio_shutdown()
+        geyser_client.native.ClientHal.ui_close_stream_window()
+        geyser_client.native.ClientHal.ui_set_connection_state(1, "Connected to ${conn_final.peer_name}")
+    }
+    bench_res
+}
+
+priv fn media_receiver_worker(
+    media_sock: std.os.Fd,
+    host_media_addr: std.sys.SocketAddr,
+    cipher: geyser_core.crypto.UdpCipher,
+    session_id: u32,
+    init_w: u32,
+    init_h: u32,
+    target_fps: u32,
+    video_codec: u8,
+    max_bitrate_kbps: u32,
+    base_fec: u8,
+    gui_mode: bool,
+    max_frames: u64,
+    stop_flag: std.sync.Atomic<bool>,
+    session_active: std.sync.Atomic<bool>,
+    host_enc_ms_x10: std.sync.Atomic<u64>,
+    net_rtt_us: std.sync.Atomic<u64>,
+) -> StreamBenchResult needs { std.sys.Net, std.sys.Clock, geyser_client.native.ClientHal } {
+    // Acquire real Mach THREAD_TIME_CONSTRAINT_POLICY + USER_INTERACTIVE QoS!
+    geyser_client.native.ClientHal.elevate_thread(1)
+
+    let reasm = geyser_core.media.FrameReassembler.new()
+    let abr = geyser_core.congestion.AbrController.new(8000u32, max_bitrate_kbps, max_bitrate_kbps, base_fec)
+    let pacer = geyser_core.congestion.FramePacer.new(target_fps)
+
+    let rx = std.bytes.Bytes.with_capacity(4096u64)
+    let plain = std.bytes.Bytes.with_capacity(4096u64)
+    let tx_fb = std.bytes.Bytes.with_capacity(256u64)
+    let audio_pcm: Vec<i16> = Vec.with_capacity<i16>(2048u64)
+
+    let dec_us_out: [u32; 1] = [0u32]
+    let out_w: [u32; 1] = [init_w]
+    let out_h: [u32; 1] = [init_h]
+
+    let decoded_count: u64 = 0u64
+    let total_decode_us: u64 = 0u64
+    let last_fb_us: u64 = geyser_core.protocol.now_us()
+    let last_idr_req_us: u64 = 0u64
+    let fb_seq: u32 = 100u32
+    let start_us = geyser_core.protocol.now_us()
+    let codec_label = if video_codec == geyser_core.protocol.CODEC_HEVC_HDR10 {
+        "HEVC HDR10"
+    } else if video_codec == geyser_core.protocol.CODEC_HEVC {
+        "HEVC"
+    } else {
+        "H.264"
+    }
+
+    while stop_flag.load(std.sync.Ordering.Relaxed) && session_active.load(std.sync.Ordering.Relaxed) {
+        if gui_mode && geyser_client.native.ClientHal.ui_stream_should_stop() != 0 {
+            break
+        }
+        let now = geyser_core.protocol.now_us()
+        // Timeout guard for headless benchmarks
+        if max_frames > 0u64 && (now - start_us) > 15000000u64 {
+            break
+        }
+
+        rx.clear()
+        let got: Option<std.sys.DatagramInfo> = try {
+            let info = std.sys.Net.recv_from(media_sock, mut rx, 4096u64)?
+            .Some(info)
+        } catch {
+            std.sys.IoError { .. } => .None
+        }
+
+        if got.is_some() {
+            let maybe_hdr: Option<geyser_core.protocol.MediaPacketHeader> = try {
+                let h = geyser_core.transport.open_media_datagram(
+                    cipher,
+                    geyser_core.crypto.DIR_HOST_TO_CLIENT_MEDIA,
+                    rx.view_of(),
+                    mut plain,
+                )?
+                .Some(h)
+            } catch {
+                _ => .None
+            }
+            if maybe_hdr is .Some(hdr) {
+                if hdr.session_id == session_id {
+                    abr.on_packet_received(hdr.seq, hdr.timestamp_us, now)
+
+                    if hdr.packet_type == geyser_core.protocol.PKT_VIDEO_DATA
+                        || hdr.packet_type == geyser_core.protocol.PKT_VIDEO_FEC
+                    {
+                        if reasm.push_shard(hdr, plain.view_of(), now) is .Some(af) {
+                            if af.fec_recovered > 0u16 {
+                                abr.on_fec_recovered(af.fec_recovered.to_u64())
+                            }
+                            let is_key = if (af.flags & geyser_core.protocol.FLAG_KEYFRAME) != 0u8 { 1 } else { 0 }
+                            let drc = geyser_client.native.ClientHal.video_decode_annexb(
+                                af.data.view_of(),
+                                is_key,
+                                af.timestamp_us,
+                                mut dec_us_out,
+                                mut out_w,
+                                mut out_h,
+                            )
+                            if drc == 0 {
+                                let p_now = geyser_core.protocol.now_us()
+                                let prev_p = pacer.last_present_us
+                                pacer.on_present(p_now)
+                                decoded_count += 1u64
+                                total_decode_us += dec_us_out[0].to_u64()
+
+                                if gui_mode && (decoded_count % 4u64 == 0u64) {
+                                    let ft_ms = if prev_p > 0u64 && p_now > prev_p {
+                                        ((p_now - prev_p).to_f64() / 1000.0).to_f32()
+                                    } else {
+                                        8.33f32
+                                    }
+                                    geyser_client.native.ClientHal.ui_update_hud(
+                                        pacer.measured_fps().to_f32(),
+                                        (host_enc_ms_x10.load(std.sync.Ordering.Relaxed).to_f64() / 10.0).to_f32(),
+                                        (net_rtt_us.load(std.sync.Ordering.Relaxed).to_f64() / 1000.0).to_f32(),
+                                        (dec_us_out[0].to_f64() / 1000.0).to_f32(),
+                                        (abr.current_bitrate_kbps.to_f64() / 1000.0).to_f32(),
+                                        0.0f32,
+                                        reasm.fec_shards_recovered.to_u32(),
+                                        reasm.frames_dropped,
+                                        out_w[0],
+                                        out_h[0],
+                                        codec_label,
+                                        ft_ms,
+                                    )
+                                }
+                                if max_frames > 0u64 && decoded_count >= max_frames {
+                                    break
+                                }
+                            } else if now - last_idr_req_us > 150000u64 {
+                                last_idr_req_us = now
+                                send_idr_request(media_sock, host_media_addr, cipher, session_id, mut fb_seq, mut tx_fb)
+                            }
+                        }
+                    } else if hdr.packet_type == geyser_core.protocol.PKT_AUDIO_DATA && gui_mode {
+                        let ok = if (hdr.flags & geyser_core.protocol.FLAG_AUDIO_ADPCM) != 0u8 {
+                            try {
+                                geyser_core.audio.decode_stereo_adpcm(plain.view_of(), mut audio_pcm)?
+                                true
+                            } catch {
+                                _ => false
+                            }
+                        } else {
+                            try {
+                                geyser_core.audio.decode_pcm16_le(plain.view_of(), mut audio_pcm)?
+                                true
+                            } catch {
+                                _ => false
+                            }
+                        }
+                        if ok && !audio_pcm.is_empty() {
+                            geyser_client.native.ClientHal.audio_push_i16(audio_pcm.view_of())
+                        }
+                    }
+                }
+            }
+        } else {
+            // Periodic stale frame expiry, IDR recovery, and 200ms ABR feedback
+            let _ = reasm.expire_stale(now, 45000u64)
+            if reasm.needs_idr && (now - last_idr_req_us) > 150000u64 {
+                last_idr_req_us = now
+                send_idr_request(media_sock, host_media_addr, cipher, session_id, mut fb_seq, mut tx_fb)
+            }
+            if (now - last_fb_us) >= 200000u64 {
+                last_fb_us = now
+                let fb = abr.step_feedback(now, dec_us_out[0])
+                let fb_bytes = fb.encode_array()
+                let fhdr = geyser_core.protocol.MediaPacketHeader {
+                    packet_type: geyser_core.protocol.PKT_TELEMETRY_FEEDBACK
+                    flags: 0u8
+                    session_id
+                    seq: fb_seq
+                    frame_id: 0u32
+                    shard_index: 0u16
+                    data_shards: 1u16
+                    parity_shards: 0u16
+                    payload_len: geyser_core.protocol.CLIENT_FEEDBACK_SIZE.to_u16()
+                    timestamp_us: now
+                }
+                fb_seq += 1u32
+                try {
+                    geyser_core.transport.seal_media_datagram(
+                        cipher,
+                        geyser_core.crypto.DIR_CLIENT_TO_HOST_FEEDBACK,
+                        fhdr,
+                        fb_bytes,
+                        mut tx_fb,
+                    )?
+                    let _ = std.sys.Net.send_to(media_sock, host_media_addr, tx_fb.view_of())?
+                } catch {
+                    _ => ()
+                }
+            }
+            std.time.sleep(std.time.nanos(250000u64))
+        }
+    }
+
+    session_active.store(false, std.sync.Ordering.Relaxed)
+    let avg_dec = if decoded_count > 0u64 { total_decode_us / decoded_count } else { 0u64 }
+    StreamBenchResult {
+        frames_decoded: decoded_count
+        frames_dropped: reasm.frames_dropped
+        fec_recovered: reasm.fec_shards_recovered
+        measured_fps: pacer.measured_fps()
+        avg_decode_us: avg_dec
+        width: out_w[0]
+        height: out_h[0]
+    }
+}
+
+priv fn send_idr_request(
+    media_sock: std.os.Fd,
+    host_media_addr: std.sys.SocketAddr,
+    cipher: geyser_core.crypto.UdpCipher,
+    session_id: u32,
+    mut seq: u32,
+    mut tx_buf: std.bytes.Bytes,
+) needs { std.sys.Net, std.sys.Clock } {
+    let hdr = geyser_core.protocol.MediaPacketHeader {
+        packet_type: geyser_core.protocol.PKT_IDR_REQUEST
+        flags: 0u8
+        session_id
+        seq
+        frame_id: 0u32
+        shard_index: 0u16
+        data_shards: 1u16
+        parity_shards: 0u16
+        payload_len: 0u16
+        timestamp_us: geyser_core.protocol.now_us()
+    }
+    seq += 1u32
+    try {
+        geyser_core.transport.seal_media_datagram(
+            cipher,
+            geyser_core.crypto.DIR_CLIENT_TO_HOST_FEEDBACK,
+            hdr,
+            "",
+            mut tx_buf,
+        )?
+        let _ = std.sys.Net.send_to(media_sock, host_media_addr, tx_buf.view_of())?
+    } catch {
+        _ => ()
+    }
+}
+
+priv fn input_sender_worker(
+    input_sock: std.os.Fd,
+    host_input_addr: std.sys.SocketAddr,
+    cipher: geyser_core.crypto.UdpCipher,
+    session_id: u32,
+    mac_native_keys: bool,
+    gui_mode: bool,
+    stop_flag: std.sync.Atomic<bool>,
+    session_active: std.sync.Atomic<bool>,
+) -> () needs { std.sys.Net, std.sys.Clock, geyser_client.native.ClientHal } {
+    if !gui_mode {
+        // Headless benchmark: send a few synthetic mouse packets to prove live input path
+        let wire: [u8; 48] = [0u8; 48]
+        for s in 1u32..=5u32 {
+            let pkt = geyser_core.input.InputPacket {
+                kind: geyser_core.input.EVT_MOUSE_REL
+                flags: 0u8
+                session_id
+                seq: s
+                a: 10u32
+                b: 6u32
+                c: 0u32
+                timestamp_us: geyser_core.protocol.now_us()
+            }
+            try {
+                geyser_core.transport.seal_input_datagram(cipher, geyser_core.crypto.DIR_CLIENT_TO_HOST_INPUT, pkt, mut wire)?
+                let _ = std.sys.Net.send_to(input_sock, host_input_addr, wire)?
+            } catch {
+                _ => ()
+            }
+            std.time.sleep(std.time.millis(15))
+        }
+        return
+    }
+
+    geyser_client.native.ClientHal.elevate_thread(1)
+    let mode = if mac_native_keys { geyser_core.input.ModifierMode.MacNative } else { geyser_core.input.ModifierMode.Gaming }
+    let kind: [u32; 1] = [0u32]
+    let flags: [u32; 1] = [0u32]
+    let a: [u32; 1] = [0u32]
+    let b: [u32; 1] = [0u32]
+    let c: [u32; 1] = [0u32]
+    let wire: [u8; 48] = [0u8; 48]
+    let seq: u32 = 1u32
+
+    while stop_flag.load(std.sync.Ordering.Relaxed) && session_active.load(std.sync.Ordering.Relaxed) {
+        let popped = geyser_client.native.ClientHal.input_pop(mut kind, mut flags, mut a, mut b, mut c)
+        if popped != 0 {
+            let k = kind[0].to_u8()
+            let ts = geyser_core.protocol.now_us()
+            let pkt_opt: Option<geyser_core.input.InputPacket> = if k == geyser_core.input.EVT_KEY {
+                // Translate macOS Carbon kVK_* -> Windows PS/2 Hardware Scan Code + VK
+                if geyser_core.input.mac_keycode_to_win(a[0].to_u16(), mode) is .Some(m) {
+                    let kf: u8 = (if flags[0] != 0u32 { geyser_core.input.KEY_FLAG_DOWN } else { 0u8 })
+                        | (if m.extended { geyser_core.input.KEY_FLAG_EXTENDED } else { 0u8 })
+                    .Some(geyser_core.input.InputPacket {
+                        kind: geyser_core.input.EVT_KEY
+                        flags: kf
+                        session_id
+                        seq
+                        a: m.scancode.to_u32()
+                        b: m.vk.to_u32()
+                        c: 0u32
+                        timestamp_us: ts
+                    })
+                } else {
+                    .None
+                }
+            } else {
+                .Some(geyser_core.input.InputPacket {
+                    kind: k
+                    flags: flags[0].to_u8()
+                    session_id
+                    seq
+                    a: a[0]
+                    b: b[0]
+                    c: c[0]
+                    timestamp_us: ts
+                })
+            }
+
+            if pkt_opt is .Some(pkt) {
+                seq += 1u32
+                try {
+                    geyser_core.transport.seal_input_datagram(cipher, geyser_core.crypto.DIR_CLIENT_TO_HOST_INPUT, pkt, mut wire)?
+                    let _ = std.sys.Net.send_to(input_sock, host_input_addr, wire)?
+                } catch {
+                    _ => ()
+                }
+            }
+        } else {
+            std.time.sleep(std.time.nanos(500000u64))
+        }
+    }
+}
+
+priv fn control_sync_worker(
+    cfd: std.os.Fd,
+    conn_mtx: std.sync.Mutex<geyser_core.transport.EncryptedControlConn>,
+    gui_mode: bool,
+    stop_flag: std.sync.Atomic<bool>,
+    session_active: std.sync.Atomic<bool>,
+    host_enc_ms_x10: std.sync.Atomic<u64>,
+    net_rtt_us: std.sync.Atomic<u64>,
+) -> () needs { std.sys.Net, std.sys.Clock, geyser_client.native.ClientHal } {
+    let req_id: u64 = 1000u64
+    // Poll live host encode ms, real LAN RTT, local 0ms cursor shape, and macOS -> Windows clipboard sync!
+    control_sync_worker_body(cfd, conn_mtx, gui_mode, stop_flag, session_active, host_enc_ms_x10, net_rtt_us, req_id)
+}
+
+priv fn control_sync_worker_body(
+    cfd: std.os.Fd,
+    conn_mtx: std.sync.Mutex<geyser_core.transport.EncryptedControlConn>,
+    gui_mode: bool,
+    stop_flag: std.sync.Atomic<bool>,
+    session_active: std.sync.Atomic<bool>,
+    host_enc_ms_x10: std.sync.Atomic<u64>,
+    net_rtt_us: std.sync.Atomic<u64>,
+    start_req_id: u64,
+) needs { std.sys.Net, std.sys.Clock, geyser_client.native.ClientHal } {
+    if !gui_mode {
+        return
+    }
+    let req_id = start_req_id
+    let clip_change: [u64; 1] = [0u64]
+    let clip_buf: Vec<u8> = Vec.with_capacity<u8>(8192u64)
+    for _ in 0u64..8192u64 { clip_buf.push(0u8) }
+    // Snapshot current macOS pasteboard count without pushing stale text
+    let _ = geyser_client.native.ClientHal.clipboard_poll(mut clip_change, mut clip_buf.view_of_mut())
+
+    while stop_flag.load(std.sync.Ordering.Relaxed) && session_active.load(std.sync.Ordering.Relaxed) {
+        std.time.sleep(std.time.millis(350))
+        if !stop_flag.load(std.sync.Ordering.Relaxed) || !session_active.load(std.sync.Ordering.Relaxed) {
+            break
+        }
+
+        // 1. Check macOS clipboard changes -> push to Windows clipboard
+        let clip_n = geyser_client.native.ClientHal.clipboard_poll(mut clip_change, mut clip_buf.view_of_mut())
+        if clip_n > 0 {
+            let txt = std.text.from_utf8_lossy(clip_buf.view_of()[0..clip_n.to_u64()])
+            let cmsg = geyser_core.protocol.ControlEnvelope {
+                kind: "clipboard_sync"
+                request_id: req_id
+                text: txt
+                seq: clip_change[0]
+            }
+            req_id += 1u64
+            conn_mtx.with { mut c =>
+                try { c.send_msg(cfd, cmsg)? } catch { _ => () }
+            }
+        }
+
+        // 2. Measure live RTT & pull real host encode telemetry + hardware cursor shape
+        let t0 = geyser_core.protocol.now_us()
+        let ping = geyser_core.protocol.ControlEnvelope {
+            kind: "ping"
+            request_id: req_id
+            client_timestamp_us: t0
+        }
+        req_id += 1u64
+        let pong_opt: Option<geyser_core.protocol.ControlEnvelope> = conn_mtx.with { mut c =>
+            try {
+                c.send_msg(cfd, ping)?
+                let p = c.recv_msg(cfd)?
+                .Some(move p)
+            } catch {
+                _ => .None
+            }
+        }
+        if pong_opt is .Some(pong) {
+            let t1 = geyser_core.protocol.now_us()
+            if t1 >= t0 {
+                net_rtt_us.store(t1 - t0, std.sync.Ordering.Relaxed)
+            }
+            if pong.stats is .Some(st) {
+                let enc10 = (st.encode_ms * 10.0).to_u64()
+                host_enc_ms_x10.store(enc10, std.sync.Ordering.Relaxed)
+            }
+            if pong.cursor is .Some(cur) {
+                let rgba_raw: Vec<u8> = if !cur.rgba_b64.is_empty() {
+                    try { std.enc.base64_decode_vec(cur.rgba_b64, std.enc.Base64.Standard)? } catch { std.Malformed { .. } => [] }
+                } else {
+                    []
+                }
+                geyser_client.native.ClientHal.input_set_cursor(
+                    if cur.visible { 1 } else { 0 },
+                    cur.system_cursor.to_i32(),
+                    cur.width.to_i32(),
+                    cur.height.to_i32(),
+                    cur.hotspot_x,
+                    cur.hotspot_y,
+                    rgba_raw.view_of(),
+                )
+            }
+        }
+    }
+}
+
+/// Fetches Steam Library + local artwork from a connected host and pushes updates directly to macOS Cocoa UI.
+pub fn fetch_host_library_and_artwork(
+    host_ip: std.sys.Ipv4Addr,
+    control_port: u16,
+    pin: Option<str>,
+    state_dir: str,
+) -> Vec<geyser_core.protocol.SteamGame>
+    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, geyser_client.native.ClientHal }
+    fails { geyser_core.protocol.Error }
+{
+    let art_dir = std.path.join(state_dir, "artwork")
+    try { std.sys.Fs.make_dir_all(art_dir)? } catch { std.sys.IoError { .. } => () }
+
+    let id_path = std.path.join(state_dir, "client_identity.json")
+    let peers_path = std.path.join(state_dir, "trusted_hosts.json")
+    let identity = geyser_core.crypto.DeviceIdentity.load_or_create(id_path, "MacBookPro-Geyser")?
+    let trusted = geyser_core.crypto.TrustedPeerStore.load_or_default(peers_path)?
+
+    let cfd = try {
+        std.sys.Net.connect(std.sys.SocketAddr.v4(host_ip, control_port), .None)?
+    } catch {
+        std.sys.IoError { .. } => fail geyser_core.protocol.Error.Io { msg: "could not reach host" }
+    }
+    defer std.sys.Net.close_quiet(move cfd)
+    let _ = geyser_client.native.ClientHal.tune_tcp_socket(cfd.borrow().raw_fd())
+
+    let conn = geyser_core.transport.client_handshake(cfd, identity, mut trusted, pin)?
+    if conn.newly_paired {
+        try { trusted.save(peers_path)? } catch { _ => () }
+    }
+
+    let req = geyser_core.protocol.ControlEnvelope { kind: "get_library", request_id: 1u64 }
+    conn.send_msg(cfd, req)?
+    let resp = conn.recv_msg(cfd)?
+    let games = resp.games
+
+    // Push library JSON to Cocoa UI immediately so cards appear instantaneously
+    let lib_json = std.json.encode(games)
+    geyser_client.native.ClientHal.ui_set_library_json(lib_json)
+    geyser_client.native.ClientHal.ui_set_connection_state(1, "Connected · ${games.len()} titles")
+
+    // Fetch & disk-cache capsule artwork for up to 24 Steam games
+    let fetched: u64 = 0u64
+    for g in games {
+        if g.is_steam_game && g.has_capsule && fetched < 24u64 {
+            let local_art = std.path.join(art_dir, "${g.app_id}_capsule.jpg")
+            let cached = try { std.sys.Fs.exists(local_art)? } catch { std.sys.IoError { .. } => false }
+            if cached {
+                geyser_client.native.ClientHal.ui_set_artwork_file(g.app_id, local_art)
+                fetched += 1u64
+                continue
+            }
+            let areq = geyser_core.protocol.ControlEnvelope {
+                kind: "get_artwork"
+                request_id: 100u64 + fetched
+                app_id: g.app_id
+                artwork_kind: "capsule"
+            }
+            let ok = try {
+                conn.send_msg(cfd, areq)?
+                let aresp = conn.recv_msg(cfd)?
+                if !aresp.data_b64.is_empty() {
+                    let raw = try {
+                        std.enc.base64_decode_vec(aresp.data_b64, std.enc.Base64.Standard)?
+                    } catch {
+                        std.Malformed { .. } => []
+                    }
+                    if !raw.is_empty() {
+                        try { std.sys.Fs.write(local_art, raw)? } catch { std.sys.IoError { .. } => () }
+                        geyser_client.native.ClientHal.ui_set_artwork_file(g.app_id, local_art)
+                    }
+                }
+                true
+            } catch {
+                _ => false
+            }
+            if !ok { break }
+            fetched += 1u64
+        }
+    }
+    games
+}

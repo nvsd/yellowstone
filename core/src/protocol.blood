@@ -1,0 +1,397 @@
+namespace geyser_core.protocol
+
+/// Protocol version and wire magic constants.
+pub const PROTOCOL_VERSION: u32 = 1u32
+pub const DEFAULT_CONTROL_PORT: u16 = 47984u16
+pub const DEFAULT_MEDIA_PORT: u16 = 47985u16
+pub const DEFAULT_INPUT_PORT: u16 = 47986u16
+pub const DEFAULT_DISCOVERY_PORT: u16 = 47987u16
+pub const STEAM_DISCOVERY_PORT: u16 = 27036u16
+
+/// Safe LAN/Wi-Fi MTU payload avoiding IPv4/IPv6 fragmentation.
+pub const MAX_UDP_PAYLOAD_BYTES: u64 = 1200u64
+pub const MEDIA_HEADER_SIZE: u64 = 32u64
+pub const INPUT_HEADER_SIZE: u64 = 16u64
+pub const MAX_CONTROL_FRAME_BYTES: u64 = 16777216u64
+
+pub const MEDIA_MAGIC_0: u8 = 0x47u8 // 'G'
+pub const MEDIA_MAGIC_1: u8 = 0x4Du8 // 'M'
+pub const INPUT_MAGIC_0: u8 = 0x47u8 // 'G'
+pub const INPUT_MAGIC_1: u8 = 0x49u8 // 'I'
+pub const DISCOVERY_MAGIC_0: u8 = 0x47u8 // 'G'
+pub const DISCOVERY_MAGIC_1: u8 = 0x59u8 // 'Y'
+pub const DISCOVERY_MAGIC_2: u8 = 0x53u8 // 'S'
+pub const DISCOVERY_MAGIC_3: u8 = 0x44u8 // 'D'
+
+// Media packet types (wire u8)
+pub const PKT_VIDEO_DATA: u8 = 1u8
+pub const PKT_VIDEO_FEC: u8 = 2u8
+pub const PKT_AUDIO_DATA: u8 = 3u8
+pub const PKT_NACK: u8 = 4u8
+pub const PKT_IDR_REQUEST: u8 = 5u8
+pub const PKT_TELEMETRY_FEEDBACK: u8 = 6u8
+pub const PKT_UDP_PUNCH: u8 = 7u8
+pub const PKT_PING: u8 = 8u8
+pub const PKT_PONG: u8 = 9u8
+
+// Media packet flags (wire u8 bitmask)
+pub const FLAG_KEYFRAME: u8 = 0x01u8
+pub const FLAG_HDR: u8 = 0x02u8
+pub const FLAG_END_OF_FRAME: u8 = 0x04u8
+pub const FLAG_CODEC_HEVC: u8 = 0x08u8
+pub const FLAG_AUDIO_ADPCM: u8 = 0x10u8
+pub const FLAG_COLOR_FULL_RANGE: u8 = 0x20u8
+
+// Video codec numeric IDs (for compact JSON + FFI)
+pub const CODEC_H264: u8 = 1u8
+pub const CODEC_HEVC: u8 = 2u8
+pub const CODEC_HEVC_HDR10: u8 = 3u8
+
+// Audio codec numeric IDs
+pub const AUDIO_PCM16: u8 = 1u8
+pub const AUDIO_ADPCM: u8 = 2u8
+
+/// Unified core error type.
+pub enum Error {
+    Protocol { msg: str }
+    Crypto { msg: str }
+    Auth { msg: str }
+    Fec { msg: str }
+    Steam { msg: str }
+    Platform { msg: str }
+    Io { msg: str }
+    Closed
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct DisplayMode {
+    pub width: u32
+    pub height: u32
+    pub refresh_hz: u32
+    pub hdr_supported: bool
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct StreamConfig {
+    pub width: u32 = 1920u32
+    pub height: u32 = 1200u32
+    pub fps: u32 = 120u32
+    /// 1 = H.264, 2 = HEVC, 3 = HEVC 10-bit HDR
+    pub video_codec: u8 = 2u8
+    /// 1 = PCM16 48kHz lossless, 2 = 4:1 IMA-ADPCM 48kHz
+    pub audio_codec: u8 = 1u8
+    pub bitrate_kbps: u32 = 60000u32
+    pub hdr: bool = false
+    pub fec_percent: u8 = 20u8
+    pub match_client_display: bool = true
+    pub mute_host_audio: bool = true
+    pub audio_frame_ms: u16 = 5u16
+    /// 0 = Windows Desktop, 1 = Steam Big Picture, >1 = Steam AppID
+    pub game_id: u32 = 0u32
+}
+
+@derive(std.Json)
+pub struct StreamSessionInfo {
+    pub session_id: u32
+    pub actual_width: u32
+    pub actual_height: u32
+    pub actual_fps: u32
+    pub video_codec: u8
+    pub audio_codec: u8
+    pub full_range: bool
+    pub hdr_active: bool
+    pub sample_rate: u32
+    pub audio_channels: u16
+    pub media_port: u16
+    pub input_port: u16
+    pub udp_key_b64: str
+    pub encoder_name: str
+}
+
+@derive(std.Json)
+pub struct SteamGame {
+    pub app_id: u32
+    pub name: str
+    pub install_dir: str
+    pub size_on_disk: u64
+    pub last_played: u64
+    pub is_steam_game: bool
+    pub has_capsule: bool
+    pub has_hero: bool
+    pub has_icon: bool
+}
+
+@derive(std.Json)
+pub struct HostInfo {
+    pub host_id: str
+    pub name: str
+    pub os: str
+    pub gpu_name: str
+    pub mac_address: str
+    pub control_port: u16
+    pub media_port: u16
+    pub input_port: u16
+    pub supports_hevc: bool
+    pub supports_hdr: bool
+    pub vigem_available: bool
+    pub paired: bool
+    pub active_session: bool
+    pub current_game: str
+    pub displays: Vec<DisplayMode>
+}
+
+@derive(std.Json)
+pub struct HostStats {
+    pub capture_fps: f64
+    pub encode_ms: f64
+    pub capture_ms: f64
+    pub bitrate_kbps: u32
+    pub frames_encoded: u64
+    pub frames_dropped: u64
+    pub encoder_name: str
+}
+
+@derive(std.Json)
+pub struct CursorShape {
+    pub cursor_id: u64
+    pub visible: bool
+    pub relative_mode_hint: bool
+    /// 0=Arrow, 1=IBeam, 2=Hand, 3=Crosshair, 4=ResizeEW, 5=ResizeNS, 6=Hidden, 7=Custom
+    pub system_cursor: u8
+    pub width: u32
+    pub height: u32
+    pub hotspot_x: i32
+    pub hotspot_y: i32
+    pub rgba_b64: str
+}
+
+/// Plaintext handshake JSON envelope exchanged before upgrading TCP to ChaCha20-Poly1305.
+@derive(std.Json)
+pub struct HandshakeEnvelope {
+    /// "client_hello", "server_hello", "client_auth", "server_auth"
+    pub kind: str
+    pub protocol_version: u32 = 1u32
+    pub peer_id: str = ""
+    pub peer_name: str = ""
+    pub ed25519_pub_b64: str = ""
+    pub x25519_pub_b64: str = ""
+    pub nonce_b64: str = ""
+    pub pairing_mode: bool = false
+    pub already_paired: bool = false
+    pub requires_pin: bool = false
+    pub accepted: bool = false
+    pub signature_b64: str = ""
+    pub pin_proof_b64: str = ""
+    pub error: str = ""
+}
+
+/// Encrypted control channel JSON envelope (flat fields for clean Blood Json derivation).
+@derive(std.Json)
+pub struct ControlEnvelope {
+    /// Message type discriminator
+    pub kind: str
+    pub request_id: u64 = 0u64
+    pub app_id: u32 = 0u32
+    pub artwork_kind: str = ""
+    pub mime: str = ""
+    pub data_b64: str = ""
+    pub text: str = ""
+    pub seq: u64 = 0u64
+    pub bitrate_kbps: u32 = 0u32
+    pub client_media_port: u16 = 0u16
+    pub client_timestamp_us: u64 = 0u64
+    pub host_timestamp_us: u64 = 0u64
+    pub reason: str = ""
+    pub code: str = ""
+    pub message: str = ""
+    pub steam_installed: bool = false
+    pub steam_path: str = ""
+    pub host_info: Option<HostInfo> = .None
+    pub games: Vec<SteamGame> = []
+    pub stream_config: Option<StreamConfig> = .None
+    pub session: Option<StreamSessionInfo> = .None
+    pub display_mode: Option<DisplayMode> = .None
+    pub cursor: Option<CursorShape> = .None
+    pub stats: Option<HostStats> = .None
+}
+
+/// Fixed 32-byte binary header for UDP media/audio/FEC/NACK/feedback datagrams.
+@derive(Copy, Eq)
+pub struct MediaPacketHeader {
+    pub packet_type: u8
+    pub flags: u8
+    pub session_id: u32
+    pub seq: u32
+    pub frame_id: u32
+    pub shard_index: u16
+    pub data_shards: u16
+    pub parity_shards: u16
+    pub payload_len: u16
+    pub timestamp_us: u64
+}
+
+pub fn MediaPacketHeader.encode_into(h: MediaPacketHeader, mut out: [u8]) fails { Error } {
+    if out.len() < MEDIA_HEADER_SIZE {
+        fail Error.Protocol { msg: "media header destination buffer too small" }
+    }
+    out[0] = MEDIA_MAGIC_0
+    out[1] = MEDIA_MAGIC_1
+    out[2] = h.packet_type
+    out[3] = h.flags
+    put_u32_be(mut out, 4u64, h.session_id)
+    put_u32_be(mut out, 8u64, h.seq)
+    put_u32_be(mut out, 12u64, h.frame_id)
+    put_u16_be(mut out, 16u64, h.shard_index)
+    put_u16_be(mut out, 18u64, h.data_shards)
+    put_u16_be(mut out, 20u64, h.parity_shards)
+    put_u16_be(mut out, 22u64, h.payload_len)
+    put_u64_be(mut out, 24u64, h.timestamp_us)
+}
+
+pub fn MediaPacketHeader.encode_array(h: MediaPacketHeader) -> [u8; 32] {
+    let buf: [u8; 32] = [0u8; 32]
+    buf[0] = MEDIA_MAGIC_0
+    buf[1] = MEDIA_MAGIC_1
+    buf[2] = h.packet_type
+    buf[3] = h.flags
+    put_u32_be(mut buf, 4u64, h.session_id)
+    put_u32_be(mut buf, 8u64, h.seq)
+    put_u32_be(mut buf, 12u64, h.frame_id)
+    put_u16_be(mut buf, 16u64, h.shard_index)
+    put_u16_be(mut buf, 18u64, h.data_shards)
+    put_u16_be(mut buf, 20u64, h.parity_shards)
+    put_u16_be(mut buf, 22u64, h.payload_len)
+    put_u64_be(mut buf, 24u64, h.timestamp_us)
+    buf
+}
+
+pub fn MediaPacketHeader.decode(buf: [u8]) -> MediaPacketHeader fails { Error } {
+    if buf.len() < MEDIA_HEADER_SIZE {
+        fail Error.Protocol { msg: "media header truncated" }
+    }
+    if buf[0] != MEDIA_MAGIC_0 || buf[1] != MEDIA_MAGIC_1 {
+        fail Error.Protocol { msg: "invalid media packet magic" }
+    }
+    let pt = buf[2]
+    if pt < PKT_VIDEO_DATA || pt > PKT_PONG {
+        fail Error.Protocol { msg: "unknown media packet type" }
+    }
+    MediaPacketHeader {
+        packet_type: pt
+        flags: buf[3]
+        session_id: get_u32_be(buf, 4u64)
+        seq: get_u32_be(buf, 8u64)
+        frame_id: get_u32_be(buf, 12u64)
+        shard_index: get_u16_be(buf, 16u64)
+        data_shards: get_u16_be(buf, 18u64)
+        parity_shards: get_u16_be(buf, 20u64)
+        payload_len: get_u16_be(buf, 22u64)
+        timestamp_us: get_u64_be(buf, 24u64)
+    }
+}
+
+/// 24-byte telemetry feedback payload sent from macOS client -> Windows host over UDP.
+@derive(Copy, Eq)
+pub struct ClientFeedback {
+    pub rtt_us: u32
+    pub jitter_us: u32
+    pub delay_gradient_us: i32
+    pub loss_permille: u16
+    pub fec_recovered: u16
+    pub decode_us: u32
+    pub requested_bitrate_kbps: u32
+}
+
+pub const CLIENT_FEEDBACK_SIZE: u64 = 24u64
+
+pub fn ClientFeedback.encode_array(f: ClientFeedback) -> [u8; 24] {
+    let out: [u8; 24] = [0u8; 24]
+    put_u32_be(mut out, 0u64, f.rtt_us)
+    put_u32_be(mut out, 4u64, f.jitter_us)
+    put_u32_be(mut out, 8u64, i32_to_bits(f.delay_gradient_us))
+    put_u16_be(mut out, 12u64, f.loss_permille)
+    put_u16_be(mut out, 14u64, f.fec_recovered)
+    put_u32_be(mut out, 16u64, f.decode_us)
+    put_u32_be(mut out, 20u64, f.requested_bitrate_kbps)
+    out
+}
+
+pub fn ClientFeedback.decode(buf: [u8]) -> ClientFeedback fails { Error } {
+    if buf.len() < CLIENT_FEEDBACK_SIZE {
+        fail Error.Protocol { msg: "client feedback payload truncated" }
+    }
+    ClientFeedback {
+        rtt_us: get_u32_be(buf, 0u64)
+        jitter_us: get_u32_be(buf, 4u64)
+        delay_gradient_us: bits_to_i32(get_u32_be(buf, 8u64))
+        loss_permille: get_u16_be(buf, 12u64)
+        fec_recovered: get_u16_be(buf, 14u64)
+        decode_us: get_u32_be(buf, 16u64)
+        requested_bitrate_kbps: get_u32_be(buf, 20u64)
+    }
+}
+
+@overflow(wrap)
+pub fn i32_to_bits(v: i32) -> u32 {
+    v.to_u32()
+}
+
+@overflow(wrap)
+pub fn bits_to_i32(v: u32) -> i32 {
+    v.to_i32()
+}
+
+@overflow(wrap)
+pub fn put_u16_be(mut buf: [u8], at: u64, v: u16) {
+    buf[at] = ((v >> 8u16) & 0xFFu16).to_u8()
+    buf[at + 1u64] = (v & 0xFFu16).to_u8()
+}
+
+@overflow(wrap)
+pub fn get_u16_be(buf: [u8], at: u64) -> u16 {
+    (buf[at].to_u16() << 8u16) | buf[at + 1u64].to_u16()
+}
+
+@overflow(wrap)
+pub fn put_u32_be(mut buf: [u8], at: u64, v: u32) {
+    buf[at] = ((v >> 24u32) & 0xFFu32).to_u8()
+    buf[at + 1u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    buf[at + 2u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    buf[at + 3u64] = (v & 0xFFu32).to_u8()
+}
+
+@overflow(wrap)
+pub fn get_u32_be(buf: [u8], at: u64) -> u32 {
+    (buf[at].to_u32() << 24u32)
+        | (buf[at + 1u64].to_u32() << 16u32)
+        | (buf[at + 2u64].to_u32() << 8u32)
+        | buf[at + 3u64].to_u32()
+}
+
+@overflow(wrap)
+pub fn put_u64_be(mut buf: [u8], at: u64, v: u64) {
+    buf[at] = ((v >> 56u64) & 0xFFu64).to_u8()
+    buf[at + 1u64] = ((v >> 48u64) & 0xFFu64).to_u8()
+    buf[at + 2u64] = ((v >> 40u64) & 0xFFu64).to_u8()
+    buf[at + 3u64] = ((v >> 32u64) & 0xFFu64).to_u8()
+    buf[at + 4u64] = ((v >> 24u64) & 0xFFu64).to_u8()
+    buf[at + 5u64] = ((v >> 16u64) & 0xFFu64).to_u8()
+    buf[at + 6u64] = ((v >> 8u64) & 0xFFu64).to_u8()
+    buf[at + 7u64] = (v & 0xFFu64).to_u8()
+}
+
+@overflow(wrap)
+pub fn get_u64_be(buf: [u8], at: u64) -> u64 {
+    (buf[at].to_u64() << 56u64)
+        | (buf[at + 1u64].to_u64() << 48u64)
+        | (buf[at + 2u64].to_u64() << 40u64)
+        | (buf[at + 3u64].to_u64() << 32u64)
+        | (buf[at + 4u64].to_u64() << 24u64)
+        | (buf[at + 5u64].to_u64() << 16u64)
+        | (buf[at + 6u64].to_u64() << 8u64)
+        | buf[at + 7u64].to_u64()
+}
+
+pub fn now_us() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now() / 1000u64
+}

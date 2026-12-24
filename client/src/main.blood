@@ -1,0 +1,356 @@
+namespace geyser_client
+
+// Native macOS Client Entrypoint (`Geyser.app` / `geyser-client`)
+//
+// Modes:
+//   - Default GUI mode: launches full native Cocoa + Metal + VideoToolbox + CoreAudio macOS app
+//     with Blood background engine orchestrating discovery, pairing, library sync, and 120Hz streaming.
+//   - `--connect IP:PORT [--pin PIN] [--auto-stream]`: auto-connects on launch (great for 1-click demo!).
+//   - `--bench IP PORT FRAMES`: headless end-to-end encrypted VideoToolbox 120Hz verification benchmark!
+
+priv struct ActiveTarget {
+    pub ip_str: str = "127.0.0.1"
+    pub port: u16 = 47984u16
+    pub pin: str = ""
+    pub mac_native_keys: bool = false
+    pub stream_cfg: geyser_core.protocol.StreamConfig = geyser_core.protocol.StreamConfig {}
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, geyser_client.native.ClientHal } {
+        let args = std.os.args()
+        let bench_mode = false
+        let bench_ip = "127.0.0.1"
+        let bench_port: u16 = 47984u16
+        let bench_frames: u64 = 60u64
+        let auto_connect = ""
+        let auto_pin = ""
+        let auto_stream = false
+
+        let i: u64 = 0u64
+        while i < args.len() {
+            let a = args[i]
+            if a == "--bench" && i + 3u64 < args.len() {
+                bench_mode = true
+                bench_ip = args[i + 1u64].clone()
+                bench_port = (try { std.num.parse_u64(args[i + 2u64])? } catch { std.Malformed { .. } | std.Overflow { .. } => 47984u64 }).to_u16()
+                bench_frames = try { std.num.parse_u64(args[i + 3u64])? } catch { std.Malformed { .. } | std.Overflow { .. } => 60u64 }
+                i += 4u64
+                continue
+            } else if a == "--connect" && i + 1u64 < args.len() {
+                auto_connect = args[i + 1u64].clone()
+                i += 2u64
+                continue
+            } else if a == "--pin" && i + 1u64 < args.len() {
+                auto_pin = args[i + 1u64].clone()
+                i += 2u64
+                continue
+            } else if a == "--auto-stream" {
+                auto_stream = true
+            } else if a == "--help" || a == "-h" {
+                let help = """
+geyser-client — Native macOS Steam Streaming Client (written in Blood + Metal + VideoToolbox)
+
+Usage:
+  geyser-client [OPTIONS]
+
+Options:
+  --connect IP:PORT       Auto-connect to a Windows or Demo host on launch
+  --pin 123456            Supply 6-digit pairing PIN on first connect
+  --auto-stream           Immediately open the native 120Hz Metal stream window
+  --bench IP PORT FRAMES  Headless end-to-end encrypted VideoToolbox benchmark
+  -h, --help              Show help
+"""
+                try { std.sys.Stdio.write_out(help)? } catch { std.sys.IoError { .. } => () }
+                return 0u8
+            }
+            i += 1u64
+        }
+
+        let home = std.sys.Env.var("HOME") ?? "."
+        let state_dir = std.path.join(home, ".geyser")
+
+        if bench_mode {
+            return run_cli_bench(bench_ip, bench_port, auto_pin, bench_frames, state_dir)
+        }
+
+        // Read live Steam streaming_client.log (if present) so the Diagnostics tab immediately explains stock Steam drops!
+        let steam_log = try { std.sys.Fs.read_text("/tmp/streaming_client.log")? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+        let diag = geyser_core.steam.diagnose_steam_client_log(steam_log)
+        let diag_json = std.json.encode(diag)
+
+        let _ = geyser_client.native.ClientHal.ui_init(diag_json)
+
+        let running = std.sync.Atomic.new(true)
+        let stream_stop = std.sync.Atomic.new(false)
+        let target_mtx = std.sync.Mutex.new(ActiveTarget {
+            pin: auto_pin.clone()
+        })
+
+        scope {
+            let worker = fork {
+                gui_controller_worker(auto_connect, auto_pin, auto_stream, state_dir, target_mtx, running, stream_stop)
+            }
+            // Must execute on macOS main thread (thread 0) for Cocoa/AppKit NSApplication!
+            geyser_client.native.ClientHal.ui_run_main_loop()
+            running.store(false, std.sync.Ordering.Relaxed)
+            stream_stop.store(false, std.sync.Ordering.Relaxed)
+            std.tasks.Task.join_ok(move worker)
+        }
+        let _ = std.sync.Mutex.into_inner(move target_mtx)
+        0u8
+    }
+}
+
+priv fn gui_controller_worker(
+    auto_connect: str,
+    auto_pin: str,
+    auto_stream: bool,
+    state_dir: str,
+    target_mtx: std.sync.Mutex<ActiveTarget>,
+    running: std.sync.Atomic<bool>,
+    stream_stop: std.sync.Atomic<bool>,
+) -> () needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, geyser_client.native.ClientHal } {
+    // 1. Initial LAN scan for Geyser Windows/macOS hosts
+    let hosts = geyser_client.session.discover_lan_hosts(450u64)
+    let hosts_json = std.json.encode(hosts)
+    geyser_client.native.ClientHal.ui_set_hosts_json(hosts_json)
+    if hosts.len() > 0u64 {
+        geyser_client.native.ClientHal.ui_set_connection_state(0, "Found ${hosts.len()} host(s) on LAN")
+    } else {
+        geyser_client.native.ClientHal.ui_set_connection_state(0, "Ready · Click '+ Connect / Pair'")
+    }
+
+    // Auto-connect if requested via CLI OR if a local demo host is discovered
+    let initial_addr = if !auto_connect.is_empty() {
+        auto_connect.clone()
+    } else if hosts.len() > 0u64 {
+        "${hosts[0].ip}:${hosts[0].control_port}"
+    } else {
+        ""
+    }
+    if !initial_addr.is_empty() {
+        connect_and_load_library(initial_addr, auto_pin, state_dir, target_mtx)
+        if auto_stream {
+            launch_stream_for_app(0u32, state_dir, target_mtx, stream_stop)
+        }
+    }
+
+    // 2. Poll UI commands from Cocoa front-end
+    let cmd_kind: [u32; 1] = [0u32]
+    let cmd_u32: [u32; 1] = [0u32]
+    let s1_buf: [u8; 256] = [0u8; 256]
+    let s1_len: [u32; 1] = [0u32]
+    let s2_buf: [u8; 256] = [0u8; 256]
+    let s2_len: [u32; 1] = [0u32]
+
+    while running.load(std.sync.Ordering.Relaxed) {
+        let got = geyser_client.native.ClientHal.ui_pop_command(
+            mut cmd_kind, mut cmd_u32,
+            mut s1_buf, mut s1_len,
+            mut s2_buf, mut s2_len,
+        )
+        if got != 0 {
+            let k = cmd_kind[0]
+            let str1 = if s1_len[0] > 0u32 { std.text.from_utf8_lossy(s1_buf[0..s1_len[0].to_u64()]) } else { "" }
+            let str2 = if s2_len[0] > 0u32 { std.text.from_utf8_lossy(s2_buf[0..s2_len[0].to_u64()]) } else { "" }
+
+            if k == 1u32 {
+                // Connect / Pair Host
+                connect_and_load_library(str1, str2, state_dir, target_mtx)
+            } else if k == 2u32 {
+                // Play / Stream Desktop or Steam Game
+                launch_stream_for_app(cmd_u32[0], state_dir, target_mtx, stream_stop)
+            } else if k == 3u32 {
+                // Stop Stream
+                stream_stop.store(false, std.sync.Ordering.Relaxed)
+            } else if k == 4u32 {
+                // Rescan LAN
+                geyser_client.native.ClientHal.ui_set_connection_state(0, "Scanning LAN…")
+                let found = geyser_client.session.discover_lan_hosts(500u64)
+                let j = std.json.encode(found)
+                geyser_client.native.ClientHal.ui_set_hosts_json(j)
+                geyser_client.native.ClientHal.ui_set_connection_state(0, "Found ${found.len()} host(s)")
+            } else if k == 5u32 {
+                // Wake-on-LAN
+                try {
+                    geyser_client.session.send_wol(str1)?
+                    geyser_client.native.ClientHal.ui_set_connection_state(0, "Sent Wake-on-LAN to $str1")
+                } catch {
+                    _ => geyser_client.native.ClientHal.ui_set_connection_state(-1, "Wake-on-LAN failed")
+                }
+            } else if k == 6u32 {
+                // Update StreamConfig from Preferences
+                let decoded: Option<geyser_core.protocol.StreamConfig> = try {
+                    let sc = std.json.decode<geyser_core.protocol.StreamConfig>(str1)?
+                    .Some(sc)
+                } catch {
+                    std.json.Bad { .. } => .None
+                }
+                if decoded is .Some(sc) {
+                    target_mtx.with { mut t =>
+                        t.stream_cfg = sc
+                        t.mac_native_keys = cmd_u32[0] != 0u32
+                    }
+                    geyser_client.native.ClientHal.ui_set_connection_state(1, "Settings saved (${sc.width}×${sc.height} @ ${sc.fps}Hz)")
+                }
+            } else if k == 7u32 {
+                // Quit
+                running.store(false, std.sync.Ordering.Relaxed)
+                stream_stop.store(false, std.sync.Ordering.Relaxed)
+                break
+            }
+        } else {
+            std.time.sleep(std.time.millis(25))
+        }
+    }
+}
+
+priv fn connect_and_load_library(
+    addr: str,
+    pin: str,
+    state_dir: str,
+    target_mtx: std.sync.Mutex<ActiveTarget>,
+) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, geyser_client.native.ClientHal } {
+    let parsed: Option<(std.sys.Ipv4Addr, u16)> = try {
+        let pair = geyser_client.session.parse_host_addr(addr)?
+        .Some(pair)
+    } catch {
+        _ => .None
+    }
+    let .Some((ip, port)) = parsed else {
+        geyser_client.native.ClientHal.ui_set_connection_state(-1, "Invalid host address")
+        return
+    }
+    target_mtx.with { mut t =>
+        t.ip_str = ip.text()
+        t.port = port
+        if !pin.is_empty() { t.pin = pin.clone() }
+    }
+    geyser_client.native.ClientHal.ui_set_connection_state(0, "Connecting to $addr…")
+    let pin_opt: Option<str> = if pin.is_empty() { .None } else { .Some(pin.clone()) }
+    let ok = try {
+        let _ = geyser_client.session.fetch_host_library_and_artwork(ip, port, pin_opt, state_dir)?
+        true
+    } catch {
+        geyser_core.protocol.Error.Auth { msg } => {
+            if msg.contains("PIN") {
+                geyser_client.native.ClientHal.ui_prompt_pin(addr, addr)
+                geyser_client.native.ClientHal.ui_set_connection_state(0, "Enter 6-digit Pairing PIN")
+            } else {
+                geyser_client.native.ClientHal.ui_set_connection_state(-1, "Auth failed: $msg")
+            }
+            false
+        }
+        _ => {
+            geyser_client.native.ClientHal.ui_set_connection_state(-1, "Could not connect to $addr")
+            false
+        }
+    }
+    let _ = ok
+}
+
+priv fn launch_stream_for_app(
+    app_id: u32,
+    state_dir: str,
+    target_mtx: std.sync.Mutex<ActiveTarget>,
+    stream_stop: std.sync.Atomic<bool>,
+) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, geyser_client.native.ClientHal } {
+    let (ip_str, port, pin, mac_keys, scfg) = target_mtx.with { t =>
+        let c = t.stream_cfg
+        c.game_id = app_id
+        (t.ip_str.clone(), t.port, t.pin.clone(), t.mac_native_keys, c)
+    }
+    let ip = try { std.sys.Ipv4Addr.parse(ip_str)? } catch { std.Malformed { .. } => return }
+    let pin_opt: Option<str> = if pin.is_empty() { .None } else { .Some(pin.clone()) }
+    stream_stop.store(true, std.sync.Ordering.Relaxed)
+
+    // Run live stream session synchronously inside controller worker while checking UI stop commands
+    let _ = try {
+        let _ = geyser_client.session.run_stream_session(
+            ip,
+            port,
+            pin_opt,
+            scfg,
+            mac_keys,
+            true,
+            0u64,
+            state_dir,
+            stream_stop,
+        )?
+        true
+    } catch {
+        geyser_core.protocol.Error.Auth { msg } => {
+            geyser_client.native.ClientHal.ui_set_connection_state(-1, "Auth: $msg")
+            false
+        }
+        _ => {
+            geyser_client.native.ClientHal.ui_set_connection_state(-1, "Stream ended")
+            false
+        }
+    }
+}
+
+priv fn run_cli_bench(
+    ip_str: str,
+    port: u16,
+    pin: str,
+    target_frames: u64,
+    state_dir: str,
+) -> u8 needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.tasks.Tasks, geyser_client.native.ClientHal } {
+    let ip = try {
+        std.sys.Ipv4Addr.parse(ip_str)?
+    } catch {
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("invalid IP: $ip_str")
+            return 1u8
+        }
+    }
+    let stop = std.sync.Atomic.new(true)
+    let scfg = geyser_core.protocol.StreamConfig {
+        width: 1920u32
+        height: 1200u32
+        fps: 120u32
+        video_codec: geyser_core.protocol.CODEC_HEVC
+        audio_codec: geyser_core.protocol.AUDIO_PCM16
+        bitrate_kbps: 60000u32
+        hdr: false
+        fec_percent: 20u8
+        match_client_display: true
+        mute_host_audio: false
+        audio_frame_ms: 5u16
+        game_id: 0u32
+    }
+    let pin_opt: Option<str> = if pin.is_empty() { .None } else { .Some(pin.clone()) }
+    let res = try {
+        geyser_client.session.run_stream_session(ip, port, pin_opt, scfg, false, false, target_frames, state_dir, stop)?
+    } catch {
+        geyser_core.protocol.Error.Io { msg } => {
+            std.sys.Stdio.eprintln("bench io error: $msg")
+            return 1u8
+        }
+        geyser_core.protocol.Error.Auth { msg } => {
+            std.sys.Stdio.eprintln("bench auth error: $msg")
+            return 1u8
+        }
+        _ => {
+            std.sys.Stdio.eprintln("bench failed")
+            return 1u8
+        }
+    }
+
+    let report = """
+====================================================================
+  GEYSER END-TO-END HARDWARE STREAMING BENCHMARK (Blood + VT + FEC)
+====================================================================
+  Resolution      : ${res.width}x${res.height} (16:10 MacBook Native)
+  Frames Decoded  : ${res.frames_decoded}
+  Dropped Frames  : ${res.frames_dropped}
+  FEC Recovered   : ${res.fec_recovered}
+  Measured FPS    : ${res.measured_fps}
+  Avg Decode (us) : ${res.avg_decode_us} us
+====================================================================
+"""
+    try { std.sys.Stdio.write_out(report)? } catch { std.sys.IoError { .. } => () }
+    if res.frames_decoded >= target_frames && res.frames_dropped == 0u64 { 0u8 } else { 2u8 }
+}

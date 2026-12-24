@@ -1,0 +1,233 @@
+namespace geyser_core.congestion
+
+/// GCC-inspired Delay-Gradient + Packet-Loss Adaptive Bitrate (ABR) Controller
+/// and 120Hz ProMotion Frame Pacer.
+///
+/// Why this prevents Steam's frame drops on Wi-Fi:
+/// 1. Tracks inter-arrival delay gradient in microseconds — detects Wi-Fi router queue
+///    buildup BEFORE packets start dropping and gently trims bitrate.
+/// 2. Tracks packet loss + FEC recovery ratio — raises FEC parity automatically on noisy
+///    links and steps bitrate down fast on real loss, then ramps back smoothly (AIMD).
+/// 3. Smoothly paces display presentation to MacBook Pro 120Hz / 60Hz VSync intervals so
+///    bursty network arrivals render cleanly without micro-stutter.
+pub struct AbrController {
+    pub min_bitrate_kbps: u32
+    pub max_bitrate_kbps: u32
+    pub current_bitrate_kbps: u32
+    pub current_fec_percent: u8
+    pub base_fec_percent: u8
+    pub ewma_rtt_us: f64
+    pub ewma_jitter_us: f64
+    pub ewma_delay_grad_us: f64
+    pub prev_send_ts_us: u64
+    pub prev_recv_ts_us: u64
+    pub has_timing_sample: bool
+    pub last_adjust_us: u64
+    pub overuse_streak: u32
+    pub clean_streak: u32
+    // Sequence / loss tracking window
+    pub max_seq_seen: u32
+    pub has_seq: bool
+    pub window_received: u64
+    pub window_expected: u64
+    pub window_fec_recovered: u64
+}
+
+pub fn AbrController.new(min_kbps: u32, max_kbps: u32, initial_kbps: u32, base_fec: u8) -> AbrController {
+    let clamped = if initial_kbps < min_kbps {
+        min_kbps
+    } else if initial_kbps > max_kbps {
+        max_kbps
+    } else {
+        initial_kbps
+    }
+    AbrController {
+        min_bitrate_kbps: min_kbps
+        max_bitrate_kbps: max_kbps
+        current_bitrate_kbps: clamped
+        current_fec_percent: base_fec
+        base_fec_percent: base_fec
+        ewma_rtt_us: 2000.0
+        ewma_jitter_us: 250.0
+        ewma_delay_grad_us: 0.0
+        prev_send_ts_us: 0u64
+        prev_recv_ts_us: 0u64
+        has_timing_sample: false
+        last_adjust_us: 0u64
+        overuse_streak: 0u32
+        clean_streak: 0u32
+        max_seq_seen: 0u32
+        has_seq: false
+        window_received: 0u64
+        window_expected: 0u64
+        window_fec_recovered: 0u64
+    }
+}
+
+/// Records arrival of one UDP media packet for delay-gradient, jitter, and loss estimation.
+@overflow(wrap)
+pub fn AbrController.on_packet_received(mut c: AbrController, seq: u32, send_ts_us: u64, recv_ts_us: u64) {
+    if !c.has_seq {
+        c.has_seq = true
+        c.max_seq_seen = seq
+        c.window_received = 1u64
+        c.window_expected = 1u64
+    } else {
+        c.window_received += 1u64
+        let delta = seq - c.max_seq_seen
+        if delta > 0u32 && delta < 0x80000000u32 {
+            c.window_expected += delta.to_u64()
+            c.max_seq_seen = seq
+        }
+    }
+
+    if c.has_timing_sample && send_ts_us >= c.prev_send_ts_us && recv_ts_us >= c.prev_recv_ts_us {
+        let send_delta = (send_ts_us - c.prev_send_ts_us).to_i64()
+        let recv_delta = (recv_ts_us - c.prev_recv_ts_us).to_i64()
+        // Ignore cross-frame large gaps (> 100ms)
+        if send_delta < 100000 && recv_delta < 100000 {
+            let grad = (recv_delta - send_delta).to_f64()
+            let abs_grad = if grad < 0.0 { -grad } else { grad }
+            c.ewma_delay_grad_us = c.ewma_delay_grad_us * 0.85 + grad * 0.15
+            c.ewma_jitter_us = c.ewma_jitter_us * 0.90 + abs_grad * 0.10
+        }
+    }
+    c.prev_send_ts_us = send_ts_us
+    c.prev_recv_ts_us = recv_ts_us
+    c.has_timing_sample = true
+}
+
+pub fn AbrController.on_rtt_sample(mut c: AbrController, rtt_us: u64) {
+    let r = rtt_us.to_f64()
+    c.ewma_rtt_us = c.ewma_rtt_us * 0.80 + r * 0.20
+}
+
+pub fn AbrController.on_fec_recovered(mut c: AbrController, shards: u64) {
+    c.window_fec_recovered += shards
+}
+
+/// Evaluates network health once per feedback interval (~200ms) and updates target bitrate & FEC%.
+/// Returns a wire-ready `ClientFeedback` packet to transmit back to the Windows host.
+pub fn AbrController.step_feedback(
+    mut c: AbrController,
+    now_us: u64,
+    decode_us: u32,
+) -> geyser_core.protocol.ClientFeedback {
+    let loss_permille: u16 = if c.window_expected > 0u64 && c.window_expected > c.window_received {
+        let lost = c.window_expected - c.window_received
+        let pm = (lost * 1000u64) / c.window_expected
+        if pm > 1000u64 { 1000u16 } else { pm.to_u16() }
+    } else {
+        0u16
+    }
+
+    let fec_rec = if c.window_fec_recovered > 65535u64 { 65535u16 } else { c.window_fec_recovered.to_u16() }
+
+    // Decision logic: delay-gradient overuse OR packet loss
+    let delay_overuse = c.ewma_delay_grad_us > 1800.0 // >1.8ms queuing buildup
+    let heavy_loss = loss_permille >= 30u16 // >= 3% packet loss
+    let mild_loss = loss_permille >= 8u16 // >= 0.8% packet loss
+
+    if heavy_loss {
+        // Fast multiplicative decrease (0.78x) + boost FEC to absorb burst drops
+        c.overuse_streak += 1u32
+        c.clean_streak = 0u32
+        let next = (c.current_bitrate_kbps.to_f64() * 0.78).to_u32()
+        c.current_bitrate_kbps = clamp_u32(next, c.min_bitrate_kbps, c.max_bitrate_kbps)
+        let boosted = c.base_fec_percent.to_u64() + 15u64
+        c.current_fec_percent = if boosted > 40u64 { 40u8 } else { boosted.to_u8() }
+    } else if delay_overuse || mild_loss {
+        c.overuse_streak += 1u32
+        c.clean_streak = 0u32
+        if c.overuse_streak >= 2u32 {
+            // Gentle pre-emptive slowdown before bufferbloat causes dropped frames
+            let next = (c.current_bitrate_kbps.to_f64() * 0.90).to_u32()
+            c.current_bitrate_kbps = clamp_u32(next, c.min_bitrate_kbps, c.max_bitrate_kbps)
+            let boosted = c.base_fec_percent.to_u64() + 8u64
+            c.current_fec_percent = if boosted > 35u64 { 35u8 } else { boosted.to_u8() }
+        }
+    } else {
+        // Healthy link: additive + gentle multiplicative recovery toward max_bitrate_kbps
+        c.overuse_streak = 0u32
+        c.clean_streak += 1u32
+        if c.clean_streak >= 3u32 {
+            let add = c.current_bitrate_kbps / 20u32
+            let step = if add < 1000u32 { 1000u32 } else { add }
+            let next = c.current_bitrate_kbps + step
+            c.current_bitrate_kbps = clamp_u32(next, c.min_bitrate_kbps, c.max_bitrate_kbps)
+        }
+        if c.clean_streak >= 6u32 && c.current_fec_percent > c.base_fec_percent {
+            c.current_fec_percent = c.current_fec_percent - 1u8
+        }
+    }
+
+    // Reset per-interval window counters
+    c.window_received = 0u64
+    c.window_expected = 0u64
+    c.window_fec_recovered = 0u64
+    c.last_adjust_us = now_us
+
+    geyser_core.protocol.ClientFeedback {
+        rtt_us: c.ewma_rtt_us.to_u32()
+        jitter_us: c.ewma_jitter_us.to_u32()
+        delay_gradient_us: c.ewma_delay_grad_us.to_i32()
+        loss_permille
+        fec_recovered: fec_rec
+        decode_us
+        requested_bitrate_kbps: c.current_bitrate_kbps
+    }
+}
+
+priv fn clamp_u32(v: u32, lo: u32, hi: u32) -> u32 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+/// 120Hz ProMotion / 60Hz Frame Pacer tracking frame timing & drop statistics.
+pub struct FramePacer {
+    pub target_fps: u32
+    pub frame_interval_us: u64
+    pub last_present_us: u64
+    pub ewma_frametime_us: f64
+    pub total_presented: u64
+    pub late_frames: u64
+    pub history_us: [u32; 60]
+    pub history_head: u64
+}
+
+pub fn FramePacer.new(target_fps: u32) -> FramePacer {
+    let fps = if target_fps == 0u32 { 60u32 } else { target_fps }
+    let interval = 1000000u64 / fps.to_u64()
+    FramePacer {
+        target_fps: fps
+        frame_interval_us: interval
+        last_present_us: 0u64
+        ewma_frametime_us: interval.to_f64()
+        total_presented: 0u64
+        late_frames: 0u64
+        history_us: [0u32; 60]
+        history_head: 0u64
+    }
+}
+
+/// Records a presented frame timestamp and updates smooth FPS & sparkline history.
+pub fn FramePacer.on_present(mut p: FramePacer, now_us: u64) {
+    if p.last_present_us > 0u64 && now_us > p.last_present_us {
+        let dt = now_us - p.last_present_us
+        let clamped_dt = if dt > 250000u64 { 250000u64 } else { dt }
+        p.ewma_frametime_us = p.ewma_frametime_us * 0.90 + clamped_dt.to_f64() * 0.10
+        if clamped_dt > (p.frame_interval_us * 165u64) / 100u64 {
+            p.late_frames += 1u64
+        }
+        p.history_us[p.history_head] = clamped_dt.to_u32()
+        p.history_head = (p.history_head + 1u64) % 60u64
+    }
+    p.last_present_us = now_us
+    p.total_presented += 1u64
+}
+
+pub fn FramePacer.measured_fps(p: FramePacer) -> f64 {
+    if p.ewma_frametime_us <= 1.0 {
+        return 0.0
+    }
+    1000000.0 / p.ewma_frametime_us
+}

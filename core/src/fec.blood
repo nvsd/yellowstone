@@ -1,0 +1,265 @@
+namespace geyser_core.fec
+
+/// Pure-Blood GF(2^8) systematic Cauchy Reed-Solomon Forward Error Correction.
+///
+/// Primitive polynomial: x^8 + x^4 + x^3 + x^2 + 1 (0x11D).
+/// Recovers any `missing <= parity_shards` dropped UDP packets in sub-millisecond time
+/// with zero round-trip stall, eliminating Wi-Fi burst frame drops.
+pub const GF_POLY: u16 = 0x11Du16
+pub const MAX_TOTAL_SHARDS: u64 = 255u64
+
+pub struct Gf256 {
+    pub exp: [u8; 512]
+    pub log: [u8; 256]
+}
+
+@overflow(wrap)
+pub fn Gf256.new() -> Gf256 {
+    let exp: [u8; 512] = [0u8; 512]
+    let log: [u8; 256] = [0u8; 256]
+    let x: u16 = 1u16
+    for i in 0u64..255u64 {
+        exp[i] = x.to_u8()
+        exp[i + 255u64] = x.to_u8()
+        log[x.to_u64()] = i.to_u8()
+        x = x << 1u16
+        if (x & 0x100u16) != 0u16 {
+            x = x ^ GF_POLY
+        }
+    }
+    exp[510] = exp[0]
+    exp[511] = exp[1]
+    Gf256 { exp, log }
+}
+
+@inline
+@overflow(wrap)
+pub fn Gf256.mul(gf: Gf256, a: u8, b: u8) -> u8 {
+    if a == 0u8 || b == 0u8 {
+        return 0u8
+    }
+    let idx = gf.log[a.to_u64()].to_u64() + gf.log[b.to_u64()].to_u64()
+    gf.exp[idx]
+}
+
+@inline
+@overflow(wrap)
+pub fn Gf256.inv(gf: Gf256, a: u8) -> u8 {
+    if a == 0u8 {
+        return 0u8
+    }
+    gf.exp[255u64 - gf.log[a.to_u64()].to_u64()]
+}
+
+/// Fused GF(2^8) multiply-accumulate: `dst[i] ^= gf_mul(src[i], coeff)`.
+@overflow(wrap)
+pub fn Gf256.mul_add_slice(gf: Gf256, mut dst: [u8], src: [u8], coeff: u8) {
+    if coeff == 0u8 {
+        return
+    }
+    let n = dst.len()
+    if coeff == 1u8 {
+        for i in 0u64..n {
+            dst[i] = dst[i] ^ src[i]
+        }
+        return
+    }
+    let log_c = gf.log[coeff.to_u64()].to_u64()
+    for i in 0u64..n {
+        let s = src[i]
+        if s != 0u8 {
+            let p = gf.exp[gf.log[s.to_u64()].to_u64() + log_c]
+            dst[i] = dst[i] ^ p
+        }
+    }
+}
+
+/// Computes recommended parity shard count for `data_shards` at `fec_percent` (0..50).
+pub fn parity_count_for(data_shards: u64, fec_percent: u8) -> u64 {
+    if fec_percent == 0u8 || data_shards == 0u64 {
+        return 0u64
+    }
+    let pct: u64 = if fec_percent > 50u8 { 50u64 } else { fec_percent.to_u64() }
+    let raw = (data_shards * pct + 99u64) / 100u64
+    let max_allowed = if MAX_TOTAL_SHARDS > data_shards { MAX_TOTAL_SHARDS - data_shards } else { 0u64 }
+    let clamped = if raw < 1u64 { 1u64 } else { raw }
+    if clamped > max_allowed { max_allowed } else { clamped }
+}
+
+/// Encodes `parity_shards` parity buffers from `data_shards` contiguous equal-length shards stored in `flat_data`
+/// (`flat_data.len() == data_shards * shard_len`). Writes `parity_shards * shard_len` bytes into `flat_parity`.
+@overflow(wrap)
+pub fn encode_parity_flat(
+    gf: Gf256,
+    flat_data: [u8],
+    data_shards: u64,
+    parity_shards: u64,
+    shard_len: u64,
+    mut flat_parity: [u8],
+) fails { geyser_core.protocol.Error } {
+    if data_shards == 0u64 {
+        fail geyser_core.protocol.Error.Fec { msg: "data_shards must be >= 1" }
+    }
+    if parity_shards == 0u64 {
+        return
+    }
+    if data_shards + parity_shards > MAX_TOTAL_SHARDS {
+        fail geyser_core.protocol.Error.Fec { msg: "total shards exceed GF(2^8) limit 255" }
+    }
+    if flat_data.len() != data_shards * shard_len || flat_parity.len() != parity_shards * shard_len {
+        fail geyser_core.protocol.Error.Fec { msg: "flat FEC buffer length mismatch" }
+    }
+    // Zero parity output
+    for i in 0u64..flat_parity.len() {
+        flat_parity[i] = 0u8
+    }
+    for r in 0u64..parity_shards {
+        let y = (data_shards + r).to_u8()
+        let dst_off = r * shard_len
+        for c in 0u64..data_shards {
+            let x = c.to_u8()
+            let coeff = gf.inv(y ^ x)
+            let src_off = c * shard_len
+            gf.mul_add_slice(
+                mut flat_parity[dst_off..(dst_off + shard_len)],
+                flat_data[src_off..(src_off + shard_len)],
+                coeff,
+            )
+        }
+    }
+}
+
+/// Reconstructs all missing data shards in place inside `flat_shards`
+/// (`flat_shards.len() == (data_shards + parity_shards) * shard_len`).
+/// `present[i]` is `true` iff shard `i` was received.
+/// Returns the number of missing data shards recovered.
+@overflow(wrap)
+pub fn reconstruct_flat(
+    gf: Gf256,
+    mut flat_shards: [u8],
+    mut present: [bool],
+    data_shards: u64,
+    parity_shards: u64,
+    shard_len: u64,
+) -> u64 fails { geyser_core.protocol.Error } {
+    let total = data_shards + parity_shards
+    if data_shards == 0u64 || total > MAX_TOTAL_SHARDS {
+        fail geyser_core.protocol.Error.Fec { msg: "invalid FEC shard counts" }
+    }
+    if present.len() != total || flat_shards.len() != total * shard_len {
+        fail geyser_core.protocol.Error.Fec { msg: "FEC reconstruct buffer size mismatch" }
+    }
+
+    let missing_data: Vec<u64> = Vec.with_capacity<u64>(data_shards)
+    for i in 0u64..data_shards {
+        if !present[i] {
+            missing_data.push(i)
+        }
+    }
+    if missing_data.is_empty() {
+        return 0u64
+    }
+
+    let chosen: Vec<u64> = Vec.with_capacity<u64>(data_shards)
+    for i in 0u64..total {
+        if present[i] && chosen.len() < data_shards {
+            chosen.push(i)
+        }
+    }
+    if chosen.len() < data_shards {
+        fail geyser_core.protocol.Error.Fec { msg: "insufficient shards for FEC recovery" }
+    }
+
+    // Build k x k decoding submatrix in row-major flat buffer
+    let k = data_shards
+    let sub: Vec<u8> = Vec.with_capacity<u8>(k * k)
+    let inv: Vec<u8> = Vec.with_capacity<u8>(k * k)
+    for _ in 0u64..(k * k) {
+        sub.push(0u8)
+        inv.push(0u8)
+    }
+    for r in 0u64..k {
+        inv[r * k + r] = 1u8
+        let s_idx = chosen[r]
+        if s_idx < k {
+            sub[r * k + s_idx] = 1u8
+        } else {
+            let y = s_idx.to_u8()
+            for c in 0u64..k {
+                sub[r * k + c] = gf.inv(y ^ c.to_u8())
+            }
+        }
+    }
+
+    // Gauss-Jordan inversion over GF(2^8)
+    for col in 0u64..k {
+        let pivot_row: u64 = k
+        for r in col..k {
+            if sub[r * k + col] != 0u8 {
+                pivot_row = r
+                break
+            }
+        }
+        if pivot_row == k {
+            fail geyser_core.protocol.Error.Fec { msg: "singular Cauchy submatrix" }
+        }
+        if pivot_row != col {
+            for c in 0u64..k {
+                let tmp_a = sub[col * k + c]
+                sub[col * k + c] = sub[pivot_row * k + c]
+                sub[pivot_row * k + c] = tmp_a
+
+                let tmp_i = inv[col * k + c]
+                inv[col * k + c] = inv[pivot_row * k + c]
+                inv[pivot_row * k + c] = tmp_i
+            }
+        }
+        let piv_inv = gf.inv(sub[col * k + col])
+        if piv_inv != 1u8 {
+            for c in 0u64..k {
+                sub[col * k + c] = gf.mul(sub[col * k + c], piv_inv)
+                inv[col * k + c] = gf.mul(inv[col * k + c], piv_inv)
+            }
+        }
+        for r in 0u64..k {
+            if r == col {
+                continue
+            }
+            let factor = sub[r * k + col]
+            if factor == 0u8 {
+                continue
+            }
+            for c in 0u64..k {
+                sub[r * k + c] = sub[r * k + c] ^ gf.mul(factor, sub[col * k + c])
+                inv[r * k + c] = inv[r * k + c] ^ gf.mul(factor, inv[col * k + c])
+            }
+        }
+    }
+
+    // Reconstruct missing data shards into temporary buffer then copy into flat_shards
+    let scratch: Vec<u8> = Vec.with_capacity<u8>(shard_len)
+    for _ in 0u64..shard_len {
+        scratch.push(0u8)
+    }
+
+    let recovered = missing_data.len()
+    for m_idx in 0u64..recovered {
+        let missing_i = missing_data[m_idx]
+        for b in 0u64..shard_len {
+            scratch[b] = 0u8
+        }
+        for j in 0u64..k {
+            let coeff = inv[missing_i * k + j]
+            let src_idx = chosen[j]
+            let src_off = src_idx * shard_len
+            gf.mul_add_slice(mut scratch, flat_shards[src_off..(src_off + shard_len)], coeff)
+        }
+        let dst_off = missing_i * shard_len
+        for b in 0u64..shard_len {
+            flat_shards[dst_off + b] = scratch[b]
+        }
+        present[missing_i] = true
+    }
+
+    recovered
+}

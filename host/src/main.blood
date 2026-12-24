@@ -1,0 +1,88 @@
+namespace geyser_host
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, geyser_host.native.HostHal } {
+        let args = std.os.args()
+        let cfg = geyser_host.server.HostRunConfig {}
+        let diagnose_only = false
+
+        let i: u64 = 0u64
+        while i < args.len() {
+            let a = args[i]
+            if a == "--auto-pair" {
+                cfg.auto_pair = true
+            } else if a == "--diagnose-steam" {
+                diagnose_only = true
+            } else if a == "--pin" && i + 1u64 < args.len() {
+                i += 1u64
+                cfg.pin_override = args[i].clone()
+            } else if a == "--port" && i + 1u64 < args.len() {
+                i += 1u64
+                let p = try { std.num.parse_u64(args[i])? } catch { std.Malformed { .. } | std.Overflow { .. } => 47984u64 }
+                cfg.control_port = p.to_u16()
+                cfg.media_port = (p + 1u64).to_u16()
+                cfg.input_port = (p + 2u64).to_u16()
+            } else if a == "--state-dir" && i + 1u64 < args.len() {
+                i += 1u64
+                cfg.state_dir = args[i].clone()
+            } else if a == "--help" || a == "-h" {
+                let help = """
+geyser-host — Native Steam Streaming Host (written in Blood)
+
+Usage:
+  geyser-host [OPTIONS]
+
+Options:
+  --port PORT         Base control port (default: 47984; media=+1, input=+2)
+  --pin 123456        Set an explicit 6-digit pairing PIN
+  --auto-pair         Auto-trust LAN clients without prompting for PIN (useful for local demo)
+  --state-dir DIR     Directory for identity & trusted peers JSON
+  --diagnose-steam    Analyze local /tmp/streaming_client.log for Steam frame-drop causes
+  -h, --help          Show this help
+"""
+                try { std.sys.Stdio.write_out(help)? } catch { std.sys.IoError { .. } => () }
+                return 0u8
+            }
+            i += 1u64
+        }
+
+        if diagnose_only {
+            let log_text = try {
+                std.sys.Fs.read_text("/tmp/streaming_client.log")?
+            } catch {
+                std.sys.IoError { .. } | std.Malformed { .. } => ""
+            }
+            if log_text.is_empty() {
+                try { std.sys.Stdio.write_out("No /tmp/streaming_client.log found.\n")? } catch { std.sys.IoError { .. } => () }
+                return 0u8
+            }
+            let diag = geyser_core.steam.diagnose_steam_client_log(log_text)
+            try {
+                std.sys.Stdio.write_out("Steam Remote Play Live Drop-Frame Diagnosis:\n")?
+                std.sys.Stdio.write_out("  Windows Host IP   : ${diag.detected_host_ip}\n")?
+                std.sys.Stdio.write_out("  Mac Desktop Mode  : ${diag.detected_desktop_mode}\n")?
+                std.sys.Stdio.write_out("  Active Stream Res : ${diag.detected_stream_resolution}\n")?
+                for f in diag.findings {
+                    std.sys.Stdio.write_out("  [!] $f\n")?
+                }
+            } catch {
+                std.sys.IoError { .. } => ()
+            }
+            return 0u8
+        }
+
+        try {
+            geyser_host.server.run_host(cfg)?
+        } catch {
+            geyser_core.protocol.Error.Io { msg } => {
+                std.sys.Stdio.eprintln("host io error: $msg")
+                1u8
+            }
+            geyser_core.protocol.Error.Platform { msg } => {
+                std.sys.Stdio.eprintln("host platform error: $msg")
+                1u8
+            }
+            _ => 1u8
+        }
+    }
+}

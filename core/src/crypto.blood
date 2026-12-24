@@ -1,0 +1,513 @@
+namespace geyser_core.crypto
+
+pub const AEAD_TAG_LEN: u64 = 16u64
+
+pub const DIR_HOST_TO_CLIENT_MEDIA: u8 = 1u8
+pub const DIR_CLIENT_TO_HOST_FEEDBACK: u8 = 2u8
+pub const DIR_CLIENT_TO_HOST_INPUT: u8 = 3u8
+pub const DIR_HOST_TO_CLIENT_RUMBLE: u8 = 4u8
+
+@derive(std.Json)
+pub struct IdentityRecord {
+    pub device_id: str
+    pub friendly_name: str
+    pub seed_b64: str
+}
+
+pub struct DeviceIdentity {
+    pub device_id: str
+    pub friendly_name: str
+    pub seed: [u8; 32]
+    pub pub_key: [u8; 32]
+}
+
+pub fn DeviceIdentity.generate(friendly_name: str) -> DeviceIdentity needs { std.sys.Random } fails { geyser_core.protocol.Error } {
+    let seed = try {
+        std.crypto.ed25519_keygen()?
+    } catch {
+        std.os.Errno { .. } => fail geyser_core.protocol.Error.Crypto { msg: "ed25519 keygen failed" }
+    }
+    DeviceIdentity.from_seed(seed, friendly_name)
+}
+
+pub fn DeviceIdentity.from_seed(seed: [u8; 32], friendly_name: str) -> DeviceIdentity {
+    let pub_key = std.crypto.ed25519_public(seed)
+    let digest = std.crypto.sha256(pub_key)
+    let id = std.enc.hex_str(digest[0..12])
+    DeviceIdentity {
+        device_id: id
+        friendly_name: friendly_name.clone()
+        seed: seed
+        pub_key: pub_key
+    }
+}
+
+pub fn DeviceIdentity.load_or_create(path: str, default_name: str) -> DeviceIdentity needs { std.sys.Fs, std.sys.Random } fails { geyser_core.protocol.Error } {
+    let exists = try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if exists {
+        let text = try {
+            std.sys.Fs.read_text(path)?
+        } catch {
+            std.sys.IoError { .. } => fail geyser_core.protocol.Error.Io { msg: "failed reading identity file" }
+            std.Malformed { .. } => fail geyser_core.protocol.Error.Crypto { msg: "corrupt identity utf8" }
+        }
+        let rec = try {
+            std.json.decode<IdentityRecord>(text)?
+        } catch {
+            std.json.Bad { .. } => fail geyser_core.protocol.Error.Crypto { msg: "corrupt identity json" }
+        }
+        let seed_vec = try {
+            std.enc.base64_decode_vec(rec.seed_b64, std.enc.Base64.Standard)?
+        } catch {
+            std.Malformed { .. } => fail geyser_core.protocol.Error.Crypto { msg: "corrupt identity seed base64" }
+        }
+        let seed = bytes_to_32(seed_vec)?
+        let id = DeviceIdentity.from_seed(seed, rec.friendly_name)
+        return id
+    }
+    let created = DeviceIdentity.generate(default_name)?
+    created.save(path)?
+    created
+}
+
+pub fn DeviceIdentity.save(id: DeviceIdentity, path: str) needs { std.sys.Fs } fails { geyser_core.protocol.Error } {
+    let parent = try {
+        std.path.parent(path)?
+    } catch {
+        NotFound => ""
+    }
+    if !parent.is_empty() {
+        try {
+            std.sys.Fs.make_dir_all(parent)?
+        } catch {
+            std.sys.IoError { .. } => fail geyser_core.protocol.Error.Io { msg: "failed creating identity dir" }
+        }
+    }
+    let rec = IdentityRecord {
+        device_id: id.device_id.clone()
+        friendly_name: id.friendly_name.clone()
+        seed_b64: std.enc.base64_str(id.seed, std.enc.Base64.Standard)
+    }
+    let json = std.json.encode(rec)
+    try {
+        std.sys.write_text(path, json)?
+    } catch {
+        std.sys.IoError { .. } => fail geyser_core.protocol.Error.Io { msg: "failed writing identity file" }
+    }
+}
+
+pub fn DeviceIdentity.pub_b64(id: DeviceIdentity) -> str {
+    std.enc.base64_str(id.pub_key, std.enc.Base64.Standard)
+}
+
+pub fn DeviceIdentity.sign_b64(id: DeviceIdentity, msg: [u8]) -> str {
+    let sig = std.crypto.ed25519_sign_bytes(id.seed, msg)
+    std.enc.base64_str(sig, std.enc.Base64.Standard)
+}
+
+pub fn verify_peer_sig(pub_b64: str, msg: [u8], sig_b64: str) fails { geyser_core.protocol.Error } {
+    let pub_vec = try {
+        std.enc.base64_decode_vec(pub_b64, std.enc.Base64.Standard)?
+    } catch {
+        std.Malformed { .. } => fail geyser_core.protocol.Error.Auth { msg: "bad peer pubkey base64" }
+    }
+    let pub_key = bytes_to_32(pub_vec)?
+    let sig_vec = try {
+        std.enc.base64_decode_vec(sig_b64, std.enc.Base64.Standard)?
+    } catch {
+        std.Malformed { .. } => fail geyser_core.protocol.Error.Auth { msg: "bad signature base64" }
+    }
+    if sig_vec.len() != 64u64 {
+        fail geyser_core.protocol.Error.Auth { msg: "invalid ed25519 signature length" }
+    }
+    let check = std.crypto.ed25519_verify_bytes(pub_key, msg, sig_vec)
+    match check {
+        std.crypto.SignatureCheck.Valid => ()
+        std.crypto.SignatureCheck.Invalid => fail geyser_core.protocol.Error.Auth { msg: "ed25519 signature invalid" }
+    }
+}
+
+@derive(std.Json)
+pub struct TrustedPeer {
+    pub peer_id: str
+    pub friendly_name: str
+    pub ed25519_pub_b64: str
+    pub paired_at_us: u64
+}
+
+@derive(std.Json)
+pub struct TrustedPeerStore {
+    pub peers: Vec<TrustedPeer> = []
+}
+
+pub fn TrustedPeerStore.new() -> TrustedPeerStore {
+    TrustedPeerStore { peers: [] }
+}
+
+pub fn TrustedPeerStore.is_trusted(store: TrustedPeerStore, peer_id: str, pub_b64: str) -> bool {
+    for p in store.peers {
+        if p.peer_id == peer_id && p.ed25519_pub_b64 == pub_b64 {
+            return true
+        }
+    }
+    false
+}
+
+pub fn TrustedPeerStore.trust(mut store: TrustedPeerStore, move peer: TrustedPeer) {
+    let i: u64 = 0u64
+    while i < store.peers.len() {
+        if store.peers[i].peer_id == peer.peer_id {
+            store.peers[i] = move peer
+            return
+        }
+        i += 1u64
+    }
+    store.peers.push(move peer)
+}
+
+pub fn TrustedPeerStore.load_or_default(path: str) -> TrustedPeerStore needs { std.sys.Fs } fails { geyser_core.protocol.Error } {
+    let exists = try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !exists {
+        return TrustedPeerStore.new()
+    }
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => fail geyser_core.protocol.Error.Io { msg: "failed reading peers store" }
+        std.Malformed { .. } => fail geyser_core.protocol.Error.Crypto { msg: "corrupt peers utf8" }
+    }
+    try {
+        std.json.decode<TrustedPeerStore>(text)?
+    } catch {
+        std.json.Bad { .. } => fail geyser_core.protocol.Error.Crypto { msg: "corrupt peers json" }
+    }
+}
+
+pub fn TrustedPeerStore.save(store: TrustedPeerStore, path: str) needs { std.sys.Fs } fails { geyser_core.protocol.Error } {
+    let parent = try {
+        std.path.parent(path)?
+    } catch {
+        NotFound => ""
+    }
+    if !parent.is_empty() {
+        try {
+            std.sys.Fs.make_dir_all(parent)?
+        } catch {
+            std.sys.IoError { .. } => fail geyser_core.protocol.Error.Io { msg: "failed creating peers dir" }
+        }
+    }
+    let json = std.json.encode(store)
+    try {
+        std.sys.write_text(path, json)?
+    } catch {
+        std.sys.IoError { .. } => fail geyser_core.protocol.Error.Io { msg: "failed writing peers store" }
+    }
+}
+
+pub fn random_bytes_32() -> [u8; 32] needs { std.sys.Random } fails { geyser_core.protocol.Error } {
+    let raw = try {
+        std.sys.Random.bytes(32u64)?
+    } catch {
+        std.os.Errno { .. } => fail geyser_core.protocol.Error.Crypto { msg: "os random failed" }
+    }
+    bytes_to_32(raw)?
+}
+
+pub fn random_nonce_b64() -> str needs { std.sys.Random } fails { geyser_core.protocol.Error } {
+    let raw = try {
+        std.sys.Random.bytes(24u64)?
+    } catch {
+        std.os.Errno { .. } => fail geyser_core.protocol.Error.Crypto { msg: "os random nonce failed" }
+    }
+    std.enc.base64_str(raw, std.enc.Base64.Standard)
+}
+
+pub fn generate_pairing_pin() -> str needs { std.sys.Random } fails { geyser_core.protocol.Error } {
+    let raw = try {
+        std.sys.Random.bytes(4u64)?
+    } catch {
+        std.os.Errno { .. } => fail geyser_core.protocol.Error.Crypto { msg: "os random pin failed" }
+    }
+    let v = geyser_core.protocol.get_u32_be(raw, 0u64) % 1000000u32
+    let b = std.bytes.Bytes.with_capacity(6u64)
+    let divisor: u32 = 100000u32
+    let rem = v
+    for _ in 0u64..6u64 {
+        let d = (rem / divisor).to_u8()
+        b.push_byte(0x30u8 + d)
+        rem = rem % divisor
+        if divisor > 1u32 {
+            divisor = divisor / 10u32
+        }
+    }
+    try {
+        b.to_str()?
+    } catch {
+        std.Malformed { .. } => "000000"
+    }
+}
+
+@derive(Copy)
+pub struct EphemeralKeypair {
+    pub secret: [u8; 32]
+    pub public: [u8; 32]
+}
+
+pub fn generate_ephemeral_x25519() -> EphemeralKeypair needs { std.sys.Random } fails { geyser_core.protocol.Error } {
+    let secret = random_bytes_32()?
+    let public = std.crypto.x25519_public(secret)
+    EphemeralKeypair { secret, public }
+}
+
+pub fn x25519_shared_b64(secret: [u8; 32], peer_pub_b64: str) -> [u8; 32] fails { geyser_core.protocol.Error } {
+    let peer_vec = try {
+        std.enc.base64_decode_vec(peer_pub_b64, std.enc.Base64.Standard)?
+    } catch {
+        std.Malformed { .. } => fail geyser_core.protocol.Error.Crypto { msg: "invalid x25519 peer pub base64" }
+    }
+    let peer = bytes_to_32(peer_vec)?
+    try {
+        std.crypto.x25519_shared(secret, peer)?
+    } catch {
+        std.crypto.X25519Error.LowOrderPoint => fail geyser_core.protocol.Error.Crypto { msg: "low-order x25519 shared secret" }
+    }
+}
+
+/// Canonical transcript hash binding protocol version, identities, ephemeral keys, and nonces.
+pub fn compute_transcript_hash(
+    protocol_version: u32,
+    client_id: str,
+    client_ed_pub: str,
+    client_x_pub: str,
+    client_nonce: str,
+    host_id: str,
+    host_ed_pub: str,
+    host_x_pub: str,
+    host_nonce: str,
+) -> [u8; 32] {
+    let h = std.crypto.Sha256.new()
+    h.update("geyser-v1-handshake-transcript")
+    let ver_buf: [u8; 4] = [0u8; 4]
+    geyser_core.protocol.put_u32_be(mut ver_buf, 0u64, protocol_version)
+    h.update(ver_buf)
+    hash_len_prefixed(mut h, client_id)
+    hash_len_prefixed(mut h, client_ed_pub)
+    hash_len_prefixed(mut h, client_x_pub)
+    hash_len_prefixed(mut h, client_nonce)
+    hash_len_prefixed(mut h, host_id)
+    hash_len_prefixed(mut h, host_ed_pub)
+    hash_len_prefixed(mut h, host_x_pub)
+    hash_len_prefixed(mut h, host_nonce)
+    h.finish()
+}
+
+priv fn hash_len_prefixed(mut h: std.crypto.Sha256, field: str) {
+    let len_buf: [u8; 4] = [0u8; 4]
+    geyser_core.protocol.put_u32_be(mut len_buf, 0u64, field.len().to_u32())
+    h.update(len_buf)
+    h.update(field)
+}
+
+pub fn compute_pin_proof(
+    shared_secret: [u8; 32],
+    transcript_hash: [u8; 32],
+    pin: str,
+    role_label: str,
+) -> str fails { geyser_core.protocol.Error } {
+    let prk = std.crypto.hkdf_sha256_extract(transcript_hash, shared_secret)
+    let pin_key: [u8; 32] = [0u8; 32]
+    try {
+        std.crypto.hkdf_sha256_expand_into(prk, "geyser-pin-auth-key", mut pin_key)?
+    } catch {
+        std.crypto.HkdfError.OutputTooLong => fail geyser_core.protocol.Error.Crypto { msg: "hkdf pin key expand failed" }
+    }
+    let m = std.crypto.HmacSha256.new(pin_key)
+    m.update(role_label)
+    m.update(pin.trim())
+    m.update(transcript_hash)
+    let tag = m.finish()
+    std.enc.base64_str(tag, std.enc.Base64.Standard)
+}
+
+pub fn verify_pin_proof(
+    shared_secret: [u8; 32],
+    transcript_hash: [u8; 32],
+    pin: str,
+    role_label: str,
+    provided_b64: str,
+) fails { geyser_core.protocol.Error } {
+    let expected_b64 = compute_pin_proof(shared_secret, transcript_hash, pin, role_label)?
+    if !std.crypto.ct_eq(expected_b64, provided_b64) {
+        fail geyser_core.protocol.Error.Auth { msg: "incorrect pairing PIN" }
+    }
+}
+
+pub struct SessionKeys {
+    pub client_to_host: [u8; 32]
+    pub host_to_client: [u8; 32]
+    pub udp_key: [u8; 32]
+}
+
+pub fn derive_session_keys(shared_secret: [u8; 32], transcript_hash: [u8; 32]) -> SessionKeys fails { geyser_core.protocol.Error } {
+    let prk = std.crypto.hkdf_sha256_extract(transcript_hash, shared_secret)
+    let c2h: [u8; 32] = [0u8; 32]
+    let h2c: [u8; 32] = [0u8; 32]
+    let udp: [u8; 32] = [0u8; 32]
+    try {
+        std.crypto.hkdf_sha256_expand_into(prk, "geyser-ctrl-c2h", mut c2h)?
+        std.crypto.hkdf_sha256_expand_into(prk, "geyser-ctrl-h2c", mut h2c)?
+        std.crypto.hkdf_sha256_expand_into(prk, "geyser-udp-media-input", mut udp)?
+    } catch {
+        std.crypto.HkdfError.OutputTooLong => fail geyser_core.protocol.Error.Crypto { msg: "hkdf session key expand failed" }
+    }
+    SessionKeys {
+        client_to_host: c2h
+        host_to_client: h2c
+        udp_key: udp
+    }
+}
+
+/// Ordered stream AEAD cipher for the TCP control channel.
+pub struct StreamCipher {
+    priv tx_key: [u8; 32]
+    priv rx_key: [u8; 32]
+    priv tx_counter: u64
+    priv rx_counter: u64
+}
+
+pub fn StreamCipher.new(tx_key: [u8; 32], rx_key: [u8; 32]) -> StreamCipher {
+    StreamCipher {
+        tx_key
+        rx_key
+        tx_counter: 0u64
+        rx_counter: 0u64
+    }
+}
+
+pub fn StreamCipher.encrypt(mut c: StreamCipher, plaintext: [u8], mut out: std.bytes.Bytes) fails { geyser_core.protocol.Error } {
+    let nonce = make_stream_nonce(c.tx_counter)
+    c.tx_counter += 1u64
+    out.clear()
+    try {
+        std.crypto.chacha20_poly1305_seal(c.tx_key, nonce, "", plaintext, mut out)?
+    } catch {
+        std.crypto.AeadSealError.InputTooLong => fail geyser_core.protocol.Error.Crypto { msg: "stream encrypt failed" }
+    }
+}
+
+pub fn StreamCipher.decrypt(mut c: StreamCipher, ciphertext: [u8], mut out: std.bytes.Bytes) fails { geyser_core.protocol.Error } {
+    let nonce = make_stream_nonce(c.rx_counter)
+    c.rx_counter += 1u64
+    out.clear()
+    try {
+        std.crypto.chacha20_poly1305_open(c.rx_key, nonce, "", ciphertext, mut out)?
+    } catch {
+        std.crypto.AeadOpenError.BadTag | std.crypto.AeadOpenError.InputTooLong => fail geyser_core.protocol.Error.Crypto { msg: "stream decrypt/auth failed" }
+    }
+}
+
+priv fn make_stream_nonce(counter: u64) -> [u8; 12] {
+    let nonce: [u8; 12] = [0u8; 12]
+    nonce[0] = 0x47u8 // 'G'
+    nonce[1] = 0x43u8 // 'C'
+    nonce[2] = 0x54u8 // 'T'
+    nonce[3] = 0x52u8 // 'R'
+    geyser_core.protocol.put_u64_be(mut nonce, 4u64, counter)
+    nonce
+}
+
+/// Out-of-order zero-allocation AEAD cipher for high-throughput UDP media & input packets.
+@derive(Copy)
+pub struct UdpCipher {
+    pub key: [u8; 32]
+}
+
+pub fn UdpCipher.new(key: [u8; 32]) -> UdpCipher {
+    UdpCipher { key }
+}
+
+pub fn UdpCipher.from_b64(key_b64: str) -> UdpCipher fails { geyser_core.protocol.Error } {
+    let raw = try {
+        std.enc.base64_decode_vec(key_b64, std.enc.Base64.Standard)?
+    } catch {
+        std.Malformed { .. } => fail geyser_core.protocol.Error.Crypto { msg: "bad udp key base64" }
+    }
+    let arr = bytes_to_32(raw)?
+    UdpCipher { key: arr }
+}
+
+pub fn UdpCipher.to_b64(c: UdpCipher) -> str {
+    std.enc.base64_str(c.key, std.enc.Base64.Standard)
+}
+
+/// Zero-allocation seal directly into caller-owned slice `out` (length must be `plain.len() + 16`).
+pub fn UdpCipher.seal_into(
+    c: UdpCipher,
+    direction: u8,
+    session_id: u32,
+    seq: u32,
+    aad: [u8],
+    plain: [u8],
+    mut out: [u8],
+) fails { geyser_core.protocol.Error } {
+    if out.len() != plain.len() + AEAD_TAG_LEN {
+        fail geyser_core.protocol.Error.Crypto { msg: "udp seal buffer size mismatch" }
+    }
+    let nonce = make_udp_nonce(direction, session_id, seq)
+    try {
+        std.crypto.chacha20_poly1305_seal_into(c.key, nonce, aad, plain, mut out)?
+    } catch {
+        std.crypto.AeadSealError.InputTooLong => fail geyser_core.protocol.Error.Crypto { msg: "udp seal failed" }
+    }
+}
+
+/// Zero-allocation open directly into caller-owned slice `out` (length must be `sealed.len() - 16`).
+pub fn UdpCipher.open_into(
+    c: UdpCipher,
+    direction: u8,
+    session_id: u32,
+    seq: u32,
+    aad: [u8],
+    sealed: [u8],
+    mut out: [u8],
+) fails { geyser_core.protocol.Error } {
+    if sealed.len() < AEAD_TAG_LEN || out.len() != sealed.len() - AEAD_TAG_LEN {
+        fail geyser_core.protocol.Error.Crypto { msg: "udp open buffer size mismatch" }
+    }
+    let nonce = make_udp_nonce(direction, session_id, seq)
+    try {
+        std.crypto.chacha20_poly1305_open_into(c.key, nonce, aad, sealed, mut out)?
+    } catch {
+        std.crypto.AeadOpenError.BadTag | std.crypto.AeadOpenError.InputTooLong => fail geyser_core.protocol.Error.Crypto { msg: "udp open/auth failed" }
+    }
+}
+
+priv fn make_udp_nonce(direction: u8, session_id: u32, seq: u32) -> [u8; 12] {
+    let nonce: [u8; 12] = [0u8; 12]
+    nonce[0] = 0x47u8 // 'G'
+    nonce[1] = 0x55u8 // 'U'
+    nonce[2] = 0x44u8 // 'D'
+    nonce[3] = direction
+    geyser_core.protocol.put_u32_be(mut nonce, 4u64, session_id)
+    geyser_core.protocol.put_u32_be(mut nonce, 8u64, seq)
+    nonce
+}
+
+pub fn bytes_to_32(src: [u8]) -> [u8; 32] fails { geyser_core.protocol.Error } {
+    if src.len() != 32u64 {
+        fail geyser_core.protocol.Error.Crypto { msg: "expected 32-byte key" }
+    }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0u64..32u64 {
+        out[i] = src[i]
+    }
+    out
+}

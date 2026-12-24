@@ -1,0 +1,459 @@
+namespace geyser_core.transport
+
+// Framed TCP control transport (plaintext during X25519/Ed25519/PIN handshake,
+// then ChaCha20-Poly1305 AEAD encrypted for every subsequent control message)
+// plus encrypted UDP media/input packet framing helpers.
+
+pub fn send_raw_frame(fd: std.os.Fd, payload: [u8]) needs { std.sys.Net } fails { geyser_core.protocol.Error } {
+    if payload.len() > geyser_core.protocol.MAX_CONTROL_FRAME_BYTES {
+        fail geyser_core.protocol.Error.Protocol { msg: "control frame exceeds max size" }
+    }
+    let hdr: [u8; 4] = [0u8; 4]
+    geyser_core.protocol.put_u32_be(mut hdr, 0u64, payload.len().to_u32())
+    try {
+        std.sys.Net.send(fd, hdr)?
+        if !payload.is_empty() {
+            std.sys.Net.send(fd, payload)?
+        }
+    } catch {
+        std.sys.IoError { .. } => fail geyser_core.protocol.Error.Io { msg: "tcp control send failed" }
+    }
+}
+
+pub fn recv_raw_frame(fd: std.os.Fd, mut out: std.bytes.Bytes) needs { std.sys.Net } fails { geyser_core.protocol.Error } {
+    let hdr = std.bytes.Bytes.with_capacity(4u64)
+    recv_exact(fd, 4u64, mut hdr)?
+    let len = geyser_core.protocol.get_u32_be(hdr.view_of(), 0u64).to_u64()
+    if len > geyser_core.protocol.MAX_CONTROL_FRAME_BYTES {
+        fail geyser_core.protocol.Error.Protocol { msg: "incoming control frame too large" }
+    }
+    out.clear()
+    if len > 0u64 {
+        recv_exact(fd, len, mut out)?
+    }
+}
+
+priv fn recv_exact(fd: std.os.Fd, need: u64, mut dst: std.bytes.Bytes) needs { std.sys.Net } fails { geyser_core.protocol.Error } {
+    while dst.len() < need {
+        let rem = need - dst.len()
+        let n = try {
+            std.sys.Net.recv_upto(fd, mut dst, rem)?
+        } catch {
+            std.sys.IoError { .. } => fail geyser_core.protocol.Error.Io { msg: "tcp control recv failed" }
+        }
+        if n == 0u64 {
+            fail geyser_core.protocol.Error.Closed
+        }
+    }
+}
+
+pub fn send_handshake(fd: std.os.Fd, msg: geyser_core.protocol.HandshakeEnvelope) needs { std.sys.Net } fails { geyser_core.protocol.Error } {
+    let json = std.json.encode(msg)
+    send_raw_frame(fd, json)?
+}
+
+pub fn recv_handshake(fd: std.os.Fd) -> geyser_core.protocol.HandshakeEnvelope needs { std.sys.Net } fails { geyser_core.protocol.Error } {
+    let buf = std.bytes.Bytes.new()
+    recv_raw_frame(fd, mut buf)?
+    let text = try {
+        buf.to_str()?
+    } catch {
+        std.Malformed { .. } => fail geyser_core.protocol.Error.Protocol { msg: "handshake bad utf8" }
+    }
+    try {
+        std.json.decode<geyser_core.protocol.HandshakeEnvelope>(text)?
+    } catch {
+        std.json.Bad { .. } => fail geyser_core.protocol.Error.Protocol { msg: "handshake bad json" }
+    }
+}
+
+/// Encrypted control channel over an established TCP socket.
+pub struct EncryptedControlConn {
+    pub cipher: geyser_core.crypto.StreamCipher
+    pub peer_id: str
+    pub peer_name: str
+    pub peer_ed25519_pub_b64: str
+    pub udp_key: [u8; 32]
+    pub newly_paired: bool
+    priv tx_buf: std.bytes.Bytes
+    priv rx_buf: std.bytes.Bytes
+    priv plain_buf: std.bytes.Bytes
+}
+
+pub fn EncryptedControlConn.send_msg(
+    mut conn: EncryptedControlConn,
+    fd: std.os.Fd,
+    msg: geyser_core.protocol.ControlEnvelope,
+) needs { std.sys.Net } fails { geyser_core.protocol.Error } {
+    let json = std.json.encode(msg)
+    conn.cipher.encrypt(json, mut conn.tx_buf)?
+    send_raw_frame(fd, conn.tx_buf.view_of())?
+}
+
+pub fn EncryptedControlConn.recv_msg(
+    mut conn: EncryptedControlConn,
+    fd: std.os.Fd,
+) -> geyser_core.protocol.ControlEnvelope needs { std.sys.Net } fails { geyser_core.protocol.Error } {
+    recv_raw_frame(fd, mut conn.rx_buf)?
+    conn.cipher.decrypt(conn.rx_buf.view_of(), mut conn.plain_buf)?
+    let text = try {
+        conn.plain_buf.to_str()?
+    } catch {
+        std.Malformed { .. } => fail geyser_core.protocol.Error.Protocol { msg: "control msg bad utf8" }
+    }
+    try {
+        std.json.decode<geyser_core.protocol.ControlEnvelope>(text)?
+    } catch {
+        std.json.Bad { .. } => fail geyser_core.protocol.Error.Protocol { msg: "control msg bad json" }
+    }
+}
+
+/// Client-side X25519 + Ed25519 (+ optional 6-digit PIN) authenticated handshake.
+pub fn client_handshake(
+    fd: std.os.Fd,
+    identity: geyser_core.crypto.DeviceIdentity,
+    mut trusted: geyser_core.crypto.TrustedPeerStore,
+    pin: Option<str>,
+) -> EncryptedControlConn needs { std.sys.Net, std.sys.Random, std.sys.Clock } fails { geyser_core.protocol.Error } {
+    let eph = geyser_core.crypto.generate_ephemeral_x25519()?
+    let client_x_b64 = std.enc.base64_str(eph.public, std.enc.Base64.Standard)
+    let client_ed_b64 = identity.pub_b64()
+    let client_nonce = geyser_core.crypto.random_nonce_b64()?
+
+    let hello = geyser_core.protocol.HandshakeEnvelope {
+        kind: "client_hello"
+        protocol_version: geyser_core.protocol.PROTOCOL_VERSION
+        peer_id: identity.device_id.clone()
+        peer_name: identity.friendly_name.clone()
+        ed25519_pub_b64: client_ed_b64.clone()
+        x25519_pub_b64: client_x_b64.clone()
+        nonce_b64: client_nonce.clone()
+        pairing_mode: pin.is_some()
+    }
+    send_handshake(fd, hello)?
+
+    let srv = recv_handshake(fd)?
+    if srv.kind != "server_hello" {
+        fail geyser_core.protocol.Error.Protocol { msg: "expected server_hello" }
+    }
+    if srv.protocol_version != geyser_core.protocol.PROTOCOL_VERSION {
+        fail geyser_core.protocol.Error.Protocol { msg: "incompatible protocol version" }
+    }
+
+    let shared = geyser_core.crypto.x25519_shared_b64(eph.secret, srv.x25519_pub_b64)?
+    let transcript = geyser_core.crypto.compute_transcript_hash(
+        geyser_core.protocol.PROTOCOL_VERSION,
+        identity.device_id,
+        client_ed_b64,
+        client_x_b64,
+        client_nonce,
+        srv.peer_id,
+        srv.ed25519_pub_b64,
+        srv.x25519_pub_b64,
+        srv.nonce_b64,
+    )
+
+    let sig_b64 = identity.sign_b64(transcript)
+    let pin_proof_b64 = if srv.requires_pin {
+        let p = match pin {
+            .Some(v) => v
+            .None => fail geyser_core.protocol.Error.Auth { msg: "host requires 6-digit pairing PIN" }
+        }
+        geyser_core.crypto.compute_pin_proof(shared, transcript, p, "client-pin")?
+    } else {
+        ""
+    }
+
+    let c_auth = geyser_core.protocol.HandshakeEnvelope {
+        kind: "client_auth"
+        signature_b64: sig_b64
+        pin_proof_b64: pin_proof_b64
+    }
+    send_handshake(fd, c_auth)?
+
+    let s_auth = recv_handshake(fd)?
+    if s_auth.kind != "server_auth" {
+        fail geyser_core.protocol.Error.Protocol { msg: "expected server_auth" }
+    }
+    if !s_auth.accepted {
+        let err_msg = if s_auth.error.is_empty() { "host rejected authentication" } else { s_auth.error }
+        fail geyser_core.protocol.Error.Auth { msg: err_msg }
+    }
+
+    // Verify host Ed25519 signature over transcript
+    geyser_core.crypto.verify_peer_sig(srv.ed25519_pub_b64, transcript, s_auth.signature_b64)?
+
+    let newly_paired = false
+    if srv.requires_pin {
+        let p = match pin {
+            .Some(v) => v
+            .None => fail geyser_core.protocol.Error.Auth { msg: "missing PIN for server verification" }
+        }
+        geyser_core.crypto.verify_pin_proof(shared, transcript, p, "host-pin", s_auth.pin_proof_b64)?
+        trusted.trust(geyser_core.crypto.TrustedPeer {
+            peer_id: srv.peer_id.clone()
+            friendly_name: srv.peer_name.clone()
+            ed25519_pub_b64: srv.ed25519_pub_b64.clone()
+            paired_at_us: geyser_core.protocol.now_us()
+        })
+        newly_paired = true
+    } else if !trusted.is_trusted(srv.peer_id, srv.ed25519_pub_b64) {
+        // Auto-trust only if server didn't require PIN (e.g., localhost loopback auto-pair) or already paired
+        trusted.trust(geyser_core.crypto.TrustedPeer {
+            peer_id: srv.peer_id.clone()
+            friendly_name: srv.peer_name.clone()
+            ed25519_pub_b64: srv.ed25519_pub_b64.clone()
+            paired_at_us: geyser_core.protocol.now_us()
+        })
+    }
+
+    let keys = geyser_core.crypto.derive_session_keys(shared, transcript)?
+    EncryptedControlConn {
+        cipher: geyser_core.crypto.StreamCipher.new(keys.client_to_host, keys.host_to_client)
+        peer_id: srv.peer_id
+        peer_name: srv.peer_name
+        peer_ed25519_pub_b64: srv.ed25519_pub_b64
+        udp_key: keys.udp_key
+        newly_paired
+        tx_buf: std.bytes.Bytes.with_capacity(4096u64)
+        rx_buf: std.bytes.Bytes.with_capacity(4096u64)
+        plain_buf: std.bytes.Bytes.with_capacity(4096u64)
+    }
+}
+
+/// Host-side X25519 + Ed25519 (+ optional 6-digit PIN) authenticated handshake.
+pub fn server_handshake(
+    fd: std.os.Fd,
+    identity: geyser_core.crypto.DeviceIdentity,
+    mut trusted: geyser_core.crypto.TrustedPeerStore,
+    active_pin: str,
+    allow_auto_trust: bool,
+) -> EncryptedControlConn needs { std.sys.Net, std.sys.Random, std.sys.Clock } fails { geyser_core.protocol.Error } {
+    let cli = recv_handshake(fd)?
+    if cli.kind != "client_hello" {
+        fail geyser_core.protocol.Error.Protocol { msg: "expected client_hello" }
+    }
+    if cli.protocol_version != geyser_core.protocol.PROTOCOL_VERSION {
+        fail geyser_core.protocol.Error.Protocol { msg: "incompatible protocol version" }
+    }
+
+    let eph = geyser_core.crypto.generate_ephemeral_x25519()?
+    let host_x_b64 = std.enc.base64_str(eph.public, std.enc.Base64.Standard)
+    let host_ed_b64 = identity.pub_b64()
+    let host_nonce = geyser_core.crypto.random_nonce_b64()?
+
+    let already_paired = trusted.is_trusted(cli.peer_id, cli.ed25519_pub_b64)
+    let requires_pin = !already_paired && !allow_auto_trust
+
+    let s_hello = geyser_core.protocol.HandshakeEnvelope {
+        kind: "server_hello"
+        protocol_version: geyser_core.protocol.PROTOCOL_VERSION
+        peer_id: identity.device_id.clone()
+        peer_name: identity.friendly_name.clone()
+        ed25519_pub_b64: host_ed_b64.clone()
+        x25519_pub_b64: host_x_b64.clone()
+        nonce_b64: host_nonce.clone()
+        already_paired
+        requires_pin
+    }
+    send_handshake(fd, s_hello)?
+
+    let shared = geyser_core.crypto.x25519_shared_b64(eph.secret, cli.x25519_pub_b64)?
+    let transcript = geyser_core.crypto.compute_transcript_hash(
+        geyser_core.protocol.PROTOCOL_VERSION,
+        cli.peer_id,
+        cli.ed25519_pub_b64,
+        cli.x25519_pub_b64,
+        cli.nonce_b64,
+        identity.device_id,
+        host_ed_b64,
+        host_x_b64,
+        host_nonce,
+    )
+
+    let c_auth = recv_handshake(fd)?
+    if c_auth.kind != "client_auth" {
+        fail geyser_core.protocol.Error.Protocol { msg: "expected client_auth" }
+    }
+
+    let sig_ok = try {
+        geyser_core.crypto.verify_peer_sig(cli.ed25519_pub_b64, transcript, c_auth.signature_b64)?
+        true
+    } catch {
+        _ => false
+    }
+    if !sig_ok {
+        let rej = geyser_core.protocol.HandshakeEnvelope {
+            kind: "server_auth"
+            accepted: false
+            error: "invalid client signature"
+        }
+        try { send_handshake(fd, rej)? } catch { _ => () }
+        fail geyser_core.protocol.Error.Auth { msg: "invalid client signature" }
+    }
+
+    let newly_paired = false
+    let host_pin_proof = ""
+    if requires_pin {
+        let pin_ok = try {
+            geyser_core.crypto.verify_pin_proof(shared, transcript, active_pin, "client-pin", c_auth.pin_proof_b64)?
+            true
+        } catch {
+            _ => false
+        }
+        if !pin_ok {
+            let rej = geyser_core.protocol.HandshakeEnvelope {
+                kind: "server_auth"
+                accepted: false
+                error: "incorrect pairing PIN"
+            }
+            try { send_handshake(fd, rej)? } catch { _ => () }
+            fail geyser_core.protocol.Error.Auth { msg: "incorrect pairing PIN" }
+        }
+        host_pin_proof = geyser_core.crypto.compute_pin_proof(shared, transcript, active_pin, "host-pin")?
+        trusted.trust(geyser_core.crypto.TrustedPeer {
+            peer_id: cli.peer_id.clone()
+            friendly_name: cli.peer_name.clone()
+            ed25519_pub_b64: cli.ed25519_pub_b64.clone()
+            paired_at_us: geyser_core.protocol.now_us()
+        })
+        newly_paired = true
+    } else if !already_paired && allow_auto_trust {
+        trusted.trust(geyser_core.crypto.TrustedPeer {
+            peer_id: cli.peer_id.clone()
+            friendly_name: cli.peer_name.clone()
+            ed25519_pub_b64: cli.ed25519_pub_b64.clone()
+            paired_at_us: geyser_core.protocol.now_us()
+        })
+        newly_paired = true
+    }
+
+    let host_sig = identity.sign_b64(transcript)
+    let ok_msg = geyser_core.protocol.HandshakeEnvelope {
+        kind: "server_auth"
+        accepted: true
+        signature_b64: host_sig
+        pin_proof_b64: host_pin_proof
+    }
+    send_handshake(fd, ok_msg)?
+
+    let keys = geyser_core.crypto.derive_session_keys(shared, transcript)?
+    EncryptedControlConn {
+        cipher: geyser_core.crypto.StreamCipher.new(keys.host_to_client, keys.client_to_host)
+        peer_id: cli.peer_id
+        peer_name: cli.peer_name
+        peer_ed25519_pub_b64: cli.ed25519_pub_b64
+        udp_key: keys.udp_key
+        newly_paired
+        tx_buf: std.bytes.Bytes.with_capacity(4096u64)
+        rx_buf: std.bytes.Bytes.with_capacity(4096u64)
+        plain_buf: std.bytes.Bytes.with_capacity(4096u64)
+    }
+}
+
+/// Seals a UDP media/feedback datagram into `out` (`[32B header][encrypted payload + 16B tag]`).
+/// Zero allocations once `out` has capacity >= `32 + payload.len() + 16`.
+pub fn seal_media_datagram(
+    cipher: geyser_core.crypto.UdpCipher,
+    direction: u8,
+    hdr: geyser_core.protocol.MediaPacketHeader,
+    payload: [u8],
+    mut out: std.bytes.Bytes,
+) fails { geyser_core.protocol.Error } {
+    let total = geyser_core.protocol.MEDIA_HEADER_SIZE + payload.len() + geyser_core.crypto.AEAD_TAG_LEN
+    out.clear()
+    out.resize(total, 0u8)
+    let hdr_arr = hdr.encode_array()
+    let dst = out.slice_mut(0u64, total)
+    for i in 0u64..32u64 {
+        dst[i] = hdr_arr[i]
+    }
+    cipher.seal_into(
+        direction,
+        hdr.session_id,
+        hdr.seq,
+        hdr_arr,
+        payload,
+        mut dst[32..total],
+    )?
+}
+
+/// Opens and authenticates a UDP media/feedback datagram, writing decrypted payload into `plain_out`.
+pub fn open_media_datagram(
+    cipher: geyser_core.crypto.UdpCipher,
+    direction: u8,
+    datagram: [u8],
+    mut plain_out: std.bytes.Bytes,
+) -> geyser_core.protocol.MediaPacketHeader fails { geyser_core.protocol.Error } {
+    let min_len = geyser_core.protocol.MEDIA_HEADER_SIZE + geyser_core.crypto.AEAD_TAG_LEN
+    if datagram.len() < min_len {
+        fail geyser_core.protocol.Error.Protocol { msg: "media datagram truncated" }
+    }
+    let hdr = geyser_core.protocol.MediaPacketHeader.decode(datagram[0..32])?
+    let plain_len = datagram.len() - min_len
+    if plain_len != hdr.payload_len.to_u64() {
+        fail geyser_core.protocol.Error.Protocol { msg: "media payload length mismatch" }
+    }
+    plain_out.clear()
+    plain_out.resize(plain_len, 0u8)
+    cipher.open_into(
+        direction,
+        hdr.session_id,
+        hdr.seq,
+        datagram[0..32],
+        datagram[32..datagram.len()],
+        mut plain_out.slice_mut(0u64, plain_len),
+    )?
+    hdr
+}
+
+/// Seals a 32-byte `InputPacket` into a 60-byte authenticated UDP datagram:
+/// `[12B plaintext header: "GI", kind, flags, session_id(4), seq(4)] [20B encrypted body + 16B tag]`.
+pub fn seal_input_datagram(
+    cipher: geyser_core.crypto.UdpCipher,
+    direction: u8,
+    pkt: geyser_core.input.InputPacket,
+    mut out: [u8; 48],
+) fails { geyser_core.protocol.Error } {
+    let full = pkt.encode_array()
+    for i in 0u64..12u64 {
+        out[i] = full[i]
+    }
+    cipher.seal_into(
+        direction,
+        pkt.session_id,
+        pkt.seq,
+        full[0..12],
+        full[12..32],
+        mut out[12..48],
+    )?
+}
+
+/// Opens and authenticates a 48-byte encrypted UDP input datagram back into `InputPacket`.
+pub fn open_input_datagram(
+    cipher: geyser_core.crypto.UdpCipher,
+    direction: u8,
+    datagram: [u8],
+) -> geyser_core.input.InputPacket fails { geyser_core.protocol.Error } {
+    if datagram.len() != 48u64 {
+        fail geyser_core.protocol.Error.Protocol { msg: "input datagram wrong length" }
+    }
+    if datagram[0] != geyser_core.protocol.INPUT_MAGIC_0 || datagram[1] != geyser_core.protocol.INPUT_MAGIC_1 {
+        fail geyser_core.protocol.Error.Protocol { msg: "invalid input datagram magic" }
+    }
+    let session_id = geyser_core.protocol.get_u32_be(datagram, 4u64)
+    let seq = geyser_core.protocol.get_u32_be(datagram, 8u64)
+    let full: [u8; 32] = [0u8; 32]
+    for i in 0u64..12u64 {
+        full[i] = datagram[i]
+    }
+    cipher.open_into(
+        direction,
+        session_id,
+        seq,
+        datagram[0..12],
+        datagram[12..48],
+        mut full[12..32],
+    )?
+    geyser_core.input.InputPacket.decode(full)?
+}

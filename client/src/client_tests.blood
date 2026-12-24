@@ -1,0 +1,21 @@
+namespace geyser_client.tests
+
+test "client parses host address formats and initializes videotoolbox hardware decoder" {
+    provide { std.sys.Host, geyser_client.native.ClientHal } {
+        let (ip1, port1) = geyser_client.session.parse_host_addr("192.168.1.50:47984")?
+        assert ip1.text() == "192.168.1.50"
+        assert port1 == 47984u16
+
+        let (ip2, port2) = geyser_client.session.parse_host_addr("127.0.0.1")?
+        assert ip2.text() == "127.0.0.1"
+        assert port2 == geyser_core.protocol.DEFAULT_CONTROL_PORT
+
+        // Verify real Apple Silicon VideoToolbox decoder initializes and shuts down cleanly for HEVC & H.264
+        assert geyser_client.native.ClientHal.video_init(1920u32, 1200u32, 2u32, 0, 1) == 0
+        assert geyser_client.native.ClientHal.video_decoded_frames() == 0u64
+        geyser_client.native.ClientHal.video_shutdown()
+
+        assert geyser_client.native.ClientHal.video_init(1920u32, 1080u32, 1u32, 0, 1) == 0
+        geyser_client.native.ClientHal.video_shutdown()
+    }
+}

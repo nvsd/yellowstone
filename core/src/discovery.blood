@@ -1,0 +1,135 @@
+namespace geyser_core.discovery
+
+// LAN UDP host discovery beacon/probe codec, Wake-on-LAN (WoL) magic packet builder,
+// and passive Valve Steam Remote Play LAN broadcast detector (UDP:27036).
+
+@derive(std.Json)
+pub struct DiscoveryBeacon {
+    pub protocol_version: u32 = 1u32
+    pub host_id: str
+    pub host_name: str
+    pub os: str
+    pub gpu_name: str
+    pub mac_address: str
+    pub control_port: u16
+    pub media_port: u16
+    pub input_port: u16
+    pub supports_hevc: bool
+    pub supports_hdr: bool
+    pub active_session: bool
+}
+
+pub const PROBE_MAGIC: str = "GYSD_PROBE_V1"
+
+pub fn encode_probe() -> Vec<u8> {
+    std.bytes.of_str(PROBE_MAGIC)
+}
+
+pub fn is_probe(packet: [u8]) -> bool {
+    let expected = std.bytes.of_str(PROBE_MAGIC)
+    if packet.len() < expected.len() {
+        return false
+    }
+    for i in 0u64..expected.len() {
+        if packet[i] != expected[i] {
+            return false
+        }
+    }
+    true
+}
+
+pub fn encode_beacon(b: DiscoveryBeacon) -> Vec<u8> {
+    let json = std.json.encode(b)
+    let out = std.bytes.Bytes.with_capacity(4u64 + json.len())
+    out.push_byte(geyser_core.protocol.DISCOVERY_MAGIC_0)
+    out.push_byte(geyser_core.protocol.DISCOVERY_MAGIC_1)
+    out.push_byte(geyser_core.protocol.DISCOVERY_MAGIC_2)
+    out.push_byte(geyser_core.protocol.DISCOVERY_MAGIC_3)
+    out.push_str(json)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn decode_beacon(packet: [u8]) -> DiscoveryBeacon fails { geyser_core.protocol.Error } {
+    if packet.len() < 6u64 {
+        fail geyser_core.protocol.Error.Protocol { msg: "discovery beacon too short" }
+    }
+    if packet[0] != geyser_core.protocol.DISCOVERY_MAGIC_0
+        || packet[1] != geyser_core.protocol.DISCOVERY_MAGIC_1
+        || packet[2] != geyser_core.protocol.DISCOVERY_MAGIC_2
+        || packet[3] != geyser_core.protocol.DISCOVERY_MAGIC_3
+    {
+        fail geyser_core.protocol.Error.Protocol { msg: "invalid discovery beacon magic" }
+    }
+    let text = try {
+        std.text.from_utf8_slice(packet[4..packet.len()])?
+    } catch {
+        std.Malformed { .. } => fail geyser_core.protocol.Error.Protocol { msg: "discovery beacon bad utf8" }
+    }
+    try {
+        std.json.decode<DiscoveryBeacon>(text)?
+    } catch {
+        std.json.Bad { .. } => fail geyser_core.protocol.Error.Protocol { msg: "discovery beacon bad json" }
+    }
+}
+
+/// Parses a colon- or hyphen-separated MAC address (`AA:BB:CC:DD:EE:FF`) into 6 raw bytes.
+pub fn parse_mac_address(mac_str: str) -> [u8; 6] fails { geyser_core.protocol.Error } {
+    let cleaned = std.bytes.Bytes.with_capacity(12u64)
+    let raw: [u8] = mac_str
+    for ch in raw {
+        if ch == 0x3Au8 || ch == 0x2Du8 || ch == 0x20u8 {
+            continue
+        }
+        cleaned.push_byte(ch)
+    }
+    if cleaned.len() != 12u64 {
+        fail geyser_core.protocol.Error.Protocol { msg: "MAC address must contain 12 hex digits" }
+    }
+    let hex_str = try {
+        cleaned.to_str()?
+    } catch {
+        std.Malformed { .. } => fail geyser_core.protocol.Error.Protocol { msg: "invalid MAC utf8" }
+    }
+    let out: [u8; 6] = [0u8; 6]
+    let decoded_len = try {
+        std.enc.hex_decode(hex_str, mut out)?
+    } catch {
+        std.Malformed { .. } => fail geyser_core.protocol.Error.Protocol { msg: "invalid MAC hex characters" }
+    }
+    if decoded_len != 6u64 {
+        fail geyser_core.protocol.Error.Protocol { msg: "MAC hex decode wrong length" }
+    }
+    out
+}
+
+/// Builds a standard 102-byte Wake-on-LAN (WoL) magic packet:
+/// 6 bytes of 0xFF followed by 16 repetitions of the 6-byte target MAC address.
+pub fn build_wol_magic_packet(mac_str: str) -> [u8; 102] fails { geyser_core.protocol.Error } {
+    let mac = parse_mac_address(mac_str)?
+    let pkt: [u8; 102] = [0u8; 102]
+    for i in 0u64..6u64 {
+        pkt[i] = 0xFFu8
+    }
+    for rep in 0u64..16u64 {
+        let base = 6u64 + rep * 6u64
+        for j in 0u64..6u64 {
+            pkt[base + j] = mac[j]
+        }
+    }
+    pkt
+}
+
+/// Detects Valve's Steam In-Home Streaming LAN discovery magic header (`FF FF FF FF 21 4C 5F A0`).
+pub fn is_steam_lan_broadcast(packet: [u8]) -> bool {
+    if packet.len() < 8u64 {
+        return false
+    }
+    packet[0] == 0xFFu8
+        && packet[1] == 0xFFu8
+        && packet[2] == 0xFFu8
+        && packet[3] == 0xFFu8
+        && packet[4] == 0x21u8
+        && packet[5] == 0x4Cu8
+        && packet[6] == 0x5Fu8
+        && packet[7] == 0xA0u8
+}

@@ -1,0 +1,133 @@
+namespace geyser_host.native
+
+// Clean Blood FFI binding to host_bridge.h (links win_host.c on Windows, mac_host.m on macOS).
+
+shareable extern service HostHal {
+    fn init() -> i32 = "geyser_host_init"
+    fn shutdown() = "geyser_host_shutdown"
+    fn elevate_thread(realtime: i32) = "geyser_host_elevate_thread"
+    fn tune_udp_socket(fd: i32, buf_bytes: i32, dscp_video: i32) -> i32 = "geyser_host_tune_udp_socket"
+    fn tune_tcp_socket(fd: i32) -> i32 = "geyser_host_tune_tcp_socket"
+    fn set_udp_broadcast(fd: i32, enable: i32) -> i32 = "geyser_host_set_udp_broadcast"
+
+    fn get_hostname(mut out: [u8]) -> i32 = "geyser_host_get_hostname"
+    fn get_os_name(mut out: [u8]) -> i32 = "geyser_host_get_os_name"
+    fn get_gpu_name(mut out: [u8]) -> i32 = "geyser_host_get_gpu_name"
+    fn get_mac_address(mut out: [u8]) -> i32 = "geyser_host_get_mac_address"
+    fn get_steam_path(mut out: [u8]) -> i32 = "geyser_host_get_steam_path"
+    fn has_vigem() -> i32 = "geyser_host_has_vigem"
+
+    fn get_display_mode(
+        @ptr mut out_w: [u32],
+        @ptr mut out_h: [u32],
+        @ptr mut out_hz: [u32],
+        @ptr mut out_hdr: [u32],
+    ) -> i32 = "geyser_host_get_display_mode"
+
+    fn match_display_mode(
+        req_w: u32,
+        req_h: u32,
+        req_hz: u32,
+        enable_match: i32,
+        @ptr mut actual_w: [u32],
+        @ptr mut actual_h: [u32],
+        @ptr mut actual_hz: [u32],
+    ) -> i32 = "geyser_host_match_display_mode"
+
+    fn restore_display_mode() = "geyser_host_restore_display_mode"
+
+    fn video_start(
+        width: u32,
+        height: u32,
+        fps: u32,
+        codec: u32,
+        bitrate_kbps: u32,
+        capture_mode: u32,
+    ) -> i32 = "geyser_host_video_start"
+
+    fn video_stop() = "geyser_host_video_stop"
+    fn video_set_bitrate(bitrate_kbps: u32) = "geyser_host_video_set_bitrate"
+    fn video_force_keyframe() = "geyser_host_video_force_keyframe"
+    fn video_encoder_name(mut out: [u8]) -> i32 = "geyser_host_video_encoder_name"
+
+    fn video_encode_frame(
+        mut out_buf: [u8],
+        @ptr mut out_is_keyframe: [u32],
+        @ptr mut out_capture_us: [u32],
+        @ptr mut out_encode_us: [u32],
+    ) -> i32 = "geyser_host_video_encode_frame"
+
+    fn audio_start(mute_host_speakers: i32) -> i32 = "geyser_host_audio_start"
+    fn audio_stop() = "geyser_host_audio_stop"
+    fn audio_read_i16(mut out_samples: [i16]) -> i32 = "geyser_host_audio_read_i16"
+
+    fn inject_key(scancode: u16, vk: u16, down: i32, extended: i32) = "geyser_host_inject_key"
+    fn inject_mouse_rel(dx: i32, dy: i32) = "geyser_host_inject_mouse_rel"
+    fn inject_mouse_abs(norm_x: u32, norm_y: u32) = "geyser_host_inject_mouse_abs"
+    fn inject_mouse_btn(button: u8, down: i32) = "geyser_host_inject_mouse_btn"
+    fn inject_mouse_wheel(wheel_y: i32, wheel_x: i32) = "geyser_host_inject_mouse_wheel"
+    fn inject_gamepad(idx: u8, buttons: u16, lt: u8, rt: u8, lx: i16, ly: i16, rx: i16, ry: i16) = "geyser_host_inject_gamepad"
+    fn inject_release_all() = "geyser_host_inject_release_all"
+
+    fn launch_steam_game(app_id: u32) -> i32 = "geyser_host_launch_steam_game"
+    fn clipboard_poll(@ptr mut io_seq: [u64], mut out_utf8: [u8]) -> i32 = "geyser_host_clipboard_poll"
+    fn clipboard_set(utf8: [u8]) = "geyser_host_clipboard_set"
+    fn tray_status(utf8_status: [u8]) = "geyser_host_tray_status"
+
+    fn poll_cursor(
+        @ptr mut out_id: [u64],
+        @ptr mut out_visible: [i32],
+        @ptr mut out_system_cursor: [i32],
+        @ptr mut out_w: [i32],
+        @ptr mut out_h: [i32],
+        @ptr mut out_hx: [i32],
+        @ptr mut out_hy: [i32],
+        mut out_rgba: [u8],
+        @ptr mut out_rgba_len: [u32],
+    ) -> i32 = "geyser_host_poll_cursor"
+}
+
+pub fn read_str_from_hal(n: i32, buf: [u8]) -> str {
+    if n <= 0 {
+        return ""
+    }
+    let len = n.to_u64()
+    let clamped = if len > buf.len() { buf.len() } else { len }
+    std.text.from_utf8_lossy(buf[0..clamped])
+}
+
+pub fn hostname() -> str needs { HostHal } {
+    let buf: [u8; 256] = [0u8; 256]
+    let n = HostHal.get_hostname(mut buf)
+    read_str_from_hal(n, buf)
+}
+
+pub fn os_name() -> str needs { HostHal } {
+    let buf: [u8; 256] = [0u8; 256]
+    let n = HostHal.get_os_name(mut buf)
+    read_str_from_hal(n, buf)
+}
+
+pub fn gpu_name() -> str needs { HostHal } {
+    let buf: [u8; 256] = [0u8; 256]
+    let n = HostHal.get_gpu_name(mut buf)
+    read_str_from_hal(n, buf)
+}
+
+pub fn mac_address() -> str needs { HostHal } {
+    let buf: [u8; 64] = [0u8; 64]
+    let n = HostHal.get_mac_address(mut buf)
+    read_str_from_hal(n, buf)
+}
+
+pub fn steam_path() -> str needs { HostHal } {
+    let buf: [u8; 512] = [0u8; 512]
+    let n = HostHal.get_steam_path(mut buf)
+    read_str_from_hal(n, buf)
+}
+
+pub fn encoder_name() -> str needs { HostHal } {
+    let buf: [u8; 128] = [0u8; 128]
+    let n = HostHal.video_encoder_name(mut buf)
+    read_str_from_hal(n, buf)
+}

@@ -1,0 +1,71 @@
+namespace geyser_host.tests
+
+test "host hardware videotoolbox encodes real hevc and h264 keyframes and survives fec loss" {
+    provide { std.sys.Host, geyser_host.native.HostHal } {
+        assert geyser_host.native.HostHal.init() == 0
+        defer geyser_host.native.HostHal.shutdown()
+
+        // Start real Apple Silicon VideoToolbox hardware HEVC encoder at 1280x800 @ 120fps
+        assert geyser_host.native.HostHal.video_start(1280u32, 800u32, 120u32, 2u32, 45000u32, 0u32) == 0
+        defer geyser_host.native.HostHal.video_stop()
+
+        let enc_name = geyser_host.native.encoder_name()
+        assert enc_name.contains("VideoToolbox")
+
+        let buf: Vec<u8> = Vec.with_capacity<u8>(524288u64)
+        for _ in 0u64..524288u64 { buf.push(0u8) }
+        let is_key: [u32; 1] = [0u32]
+        let cap_us: [u32; 1] = [0u32]
+        let enc_us: [u32; 1] = [0u32]
+
+        let gf = geyser_core.fec.Gf256.new()
+        let reasm = geyser_core.media.FrameReassembler.new()
+        let encoded_count: u64 = 0u64
+
+        for f in 0u64..15u64 {
+            // Simulate live mouse movement into the interactive scene
+            geyser_host.native.HostHal.inject_mouse_rel(8, 4)
+            let n = geyser_host.native.HostHal.video_encode_frame(mut buf.view_of_mut(), mut is_key, mut cap_us, mut enc_us)
+            assert n > 32
+            let slice = buf.view_of()[0..n.to_u64()]
+            if f == 0u64 {
+                assert is_key[0] == 1u32
+                assert geyser_core.media.is_annex_b_keyframe(slice, true)
+            }
+
+            // Packetize with 20% Reed-Solomon FEC, drop 1 data shard on every multi-shard frame, verify bit-exact recovery!
+            let flags: u8 = geyser_core.protocol.FLAG_CODEC_HEVC | (if is_key[0] != 0u32 { geyser_core.protocol.FLAG_KEYFRAME } else { 0u8 })
+            let pf = geyser_core.media.packetize_video_frame(gf, (f + 1u64).to_u32(), slice, flags, (f + 1u64) * 8333u64, 20u8)?
+            let total = pf.total_shards()
+            let k = pf.data_shards.to_u64()
+            let recovered_frame = false
+            for idx in 0u64..total {
+                if k >= 3u64 && idx == 1u64 {
+                    continue // Drop shard 1 to exercise live Reed-Solomon FEC on real HEVC bitstream!
+                }
+                let sh = pf.shard_slice(idx)
+                let hdr = geyser_core.protocol.MediaPacketHeader {
+                    packet_type: if idx < k { geyser_core.protocol.PKT_VIDEO_DATA } else { geyser_core.protocol.PKT_VIDEO_FEC }
+                    flags
+                    session_id: 1u32
+                    seq: (f * 100u64 + idx + 1u64).to_u32()
+                    frame_id: pf.frame_id
+                    shard_index: idx.to_u16()
+                    data_shards: pf.data_shards
+                    parity_shards: pf.parity_shards
+                    payload_len: sh.len().to_u16()
+                    timestamp_us: pf.timestamp_us
+                }
+                if reasm.push_shard(hdr, sh, pf.timestamp_us + 500u64) is .Some(af) {
+                    assert af.data.len() == n.to_u64()
+                    recovered_frame = true
+                    break
+                }
+            }
+            assert recovered_frame
+            encoded_count += 1u64
+        }
+        assert encoded_count == 15u64
+        assert reasm.frames_dropped == 0u64
+    }
+}

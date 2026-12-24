@@ -1,0 +1,447 @@
+namespace geyser_core.media
+
+/// MTU-aware video NAL packetizer, burst-smoothing send scheduler,
+/// jitter-tolerant FrameReassembler with GF(2^8) Reed-Solomon FEC recovery,
+/// and Annex-B H.264 / HEVC keyframe/parameter-set detector.
+pub const MAX_SHARD_DATA: u64 = 1120u64 // Leaves headroom for 32B header + 16B AEAD tag inside 1200B MTU
+pub const REASSEMBLER_SLOTS: u64 = 8u64 // Handles out-of-order Wi-Fi frames smoothly without blocking
+
+@derive(Copy, Eq)
+pub struct PacingPlan {
+    pub total_packets: u64
+    pub interval_us: u64
+    pub burst_size: u64
+}
+
+/// Computes an inter-packet pacing schedule across 65% of the frame budget so large
+/// keyframes don't burst into the Wi-Fi AP TX queue and cause tail drops.
+pub fn compute_pacing_plan(total_packets: u64, fps: u32) -> PacingPlan {
+    if total_packets <= 2u64 || fps == 0u32 {
+        return PacingPlan { total_packets, interval_us: 0u64, burst_size: total_packets }
+    }
+    let frame_us = 1000000u64 / fps.to_u64()
+    // Target 60% of frame time for spread so receiver finishes decoding before next frame arrives
+    let spread_us = (frame_us * 60u64) / 100u64
+    let burst: u64 = if total_packets > 48u64 { 4u64 } else if total_packets > 16u64 { 2u64 } else { 1u64 }
+    let groups = (total_packets + burst - 1u64) / burst
+    let interval = if groups > 1u64 { spread_us / groups } else { 0u64 }
+    // Cap pacing interval so small frames never add unnecessary latency
+    let clamped = if interval > 350u64 { 350u64 } else { interval }
+    PacingPlan {
+        total_packets
+        interval_us: clamped
+        burst_size: burst
+    }
+}
+
+/// Packetized output of a single encoded video frame: data shards + Reed-Solomon parity shards.
+/// Each shard payload is padded to `shard_len`; shard 0..data_shards prefix carries a 4-byte
+/// big-endian original frame byte length so the exact original bitstream is restored bit-for-bit.
+pub struct PacketizedFrame {
+    pub frame_id: u32
+    pub flags: u8
+    pub timestamp_us: u64
+    pub data_shards: u16
+    pub parity_shards: u16
+    pub shard_len: u16
+    /// Flat contiguous array of `(data_shards + parity_shards) * shard_len` bytes.
+    pub shards_flat: Vec<u8>
+}
+
+pub fn packetize_video_frame(
+    gf: geyser_core.fec.Gf256,
+    frame_id: u32,
+    annex_b: [u8],
+    flags: u8,
+    timestamp_us: u64,
+    fec_percent: u8,
+) -> PacketizedFrame fails { geyser_core.protocol.Error } {
+    if annex_b.is_empty() {
+        fail geyser_core.protocol.Error.Protocol { msg: "cannot packetize empty video frame" }
+    }
+    // Total logical payload = 4-byte length prefix + annex_b
+    let logical_len = 4u64 + annex_b.len()
+    let max_data_shards: u64 = 180u64 // Leaves headroom for up to 75 parity shards within GF(2^8) 255 limit
+
+    // Choose shard size <= MAX_SHARD_DATA (if huge IDR exceeds 180*1120=201KB, split into larger shard_len or cap cleanly)
+    let shard_len = MAX_SHARD_DATA
+    let data_shards = (logical_len + shard_len - 1u64) / shard_len
+    if data_shards == 1u64 {
+        // Exact size for small P-frames to save bandwidth
+        shard_len = logical_len
+    }
+    if data_shards > max_data_shards {
+        // For huge 4K keyframes, enlarge shard_len up to 4096 or cap data_shards cleanly
+        shard_len = (logical_len + max_data_shards - 1u64) / max_data_shards
+        data_shards = (logical_len + shard_len - 1u64) / shard_len
+    }
+    if data_shards > 220u64 || shard_len > 65000u64 {
+        fail geyser_core.protocol.Error.Protocol { msg: "encoded frame exceeds maximum packetizable size" }
+    }
+
+    // Boost FEC automatically on keyframes so an IDR never drops and stalls the GOP!
+    let eff_fec = if (flags & geyser_core.protocol.FLAG_KEYFRAME) != 0u8 {
+        let boosted = fec_percent.to_u64() + 10u64
+        if boosted > 40u64 { 40u8 } else { boosted.to_u8() }
+    } else {
+        fec_percent
+    }
+    let parity_shards = geyser_core.fec.parity_count_for(data_shards, eff_fec)
+    let total_shards = data_shards + parity_shards
+
+    let flat: Vec<u8> = Vec.with_capacity<u8>(total_shards * shard_len)
+    for _ in 0u64..(total_shards * shard_len) {
+        flat.push(0u8)
+    }
+
+    // Write 4-byte original frame length header at offset 0
+    geyser_core.protocol.put_u32_be(mut flat.view_of_mut(), 0u64, annex_b.len().to_u32())
+    // Copy Annex-B bytes immediately after
+    for i in 0u64..annex_b.len() {
+        flat[4u64 + i] = annex_b[i]
+    }
+
+    if parity_shards > 0u64 {
+        let data_bytes = data_shards * shard_len
+        let parity_bytes = parity_shards * shard_len
+        let parity_buf: Vec<u8> = Vec.with_capacity<u8>(parity_bytes)
+        for _ in 0u64..parity_bytes {
+            parity_buf.push(0u8)
+        }
+        geyser_core.fec.encode_parity_flat(
+            gf,
+            flat.view_of()[0..data_bytes],
+            data_shards,
+            parity_shards,
+            shard_len,
+            mut parity_buf.view_of_mut(),
+        )?
+        for i in 0u64..parity_bytes {
+            flat[data_bytes + i] = parity_buf[i]
+        }
+    }
+
+    PacketizedFrame {
+        frame_id
+        flags
+        timestamp_us
+        data_shards: data_shards.to_u16()
+        parity_shards: parity_shards.to_u16()
+        shard_len: shard_len.to_u16()
+        shards_flat: move flat
+    }
+}
+
+pub fn PacketizedFrame.total_shards(f: PacketizedFrame) -> u64 {
+    f.data_shards.to_u64() + f.parity_shards.to_u64()
+}
+
+pub fn PacketizedFrame.shard_slice(f: PacketizedFrame, idx: u64) -> [u8] from { f } {
+    let sl = f.shard_len.to_u64()
+    let off = idx * sl
+    f.shards_flat.view_of()[off..(off + sl)]
+}
+
+/// A completely assembled video access unit ready for hardware decode.
+pub struct AssembledFrame {
+    pub frame_id: u32
+    pub flags: u8
+    pub timestamp_us: u64
+    pub fec_recovered: u16
+    pub data: Vec<u8>
+}
+
+priv struct FrameSlot {
+    active: bool
+    frame_id: u32
+    flags: u8
+    timestamp_us: u64
+    first_seen_us: u64
+    data_shards: u64
+    parity_shards: u64
+    shard_len: u64
+    received_data: u64
+    received_total: u64
+    present: Vec<bool>
+    shards_flat: Vec<u8>
+}
+
+priv fn FrameSlot.empty() -> FrameSlot {
+    FrameSlot {
+        active: false
+        frame_id: 0u32
+        flags: 0u8
+        timestamp_us: 0u64
+        first_seen_us: 0u64
+        data_shards: 0u64
+        parity_shards: 0u64
+        shard_len: 0u64
+        received_data: 0u64
+        received_total: 0u64
+        present: []
+        shards_flat: []
+    }
+}
+
+/// Multi-slot receiver reassembler with automatic GF(2^8) FEC reconstruction,
+/// out-of-order tolerance, and instant IDR recovery signaling on unrecoverable loss.
+pub struct FrameReassembler {
+    priv gf: geyser_core.fec.Gf256
+    priv slots: Vec<FrameSlot>
+    pub last_completed_frame: u32
+    pub has_completed_any: bool
+    pub frames_completed: u64
+    pub frames_dropped: u64
+    pub fec_shards_recovered: u64
+    pub fec_frames_recovered: u64
+    pub needs_idr: bool
+}
+
+pub fn FrameReassembler.new() -> FrameReassembler {
+    let slots: Vec<FrameSlot> = Vec.with_capacity<FrameSlot>(REASSEMBLER_SLOTS)
+    for _ in 0u64..REASSEMBLER_SLOTS {
+        slots.push(FrameSlot.empty())
+    }
+    FrameReassembler {
+        gf: geyser_core.fec.Gf256.new()
+        slots: move slots
+        last_completed_frame: 0u32
+        has_completed_any: false
+        frames_completed: 0u64
+        frames_dropped: 0u64
+        fec_shards_recovered: 0u64
+        fec_frames_recovered: 0u64
+        needs_idr: false
+    }
+}
+
+/// Ingests one decrypted UDP video data or parity shard.
+/// Returns `.Some(AssembledFrame)` immediately once all data shards arrive OR enough data+parity shards arrive for FEC recovery.
+pub fn FrameReassembler.push_shard(
+    mut r: FrameReassembler,
+    hdr: geyser_core.protocol.MediaPacketHeader,
+    payload: [u8],
+    now_us: u64,
+) -> Option<AssembledFrame> {
+    let k = hdr.data_shards.to_u64()
+    let m = hdr.parity_shards.to_u64()
+    let total = k + m
+    let idx = hdr.shard_index.to_u64()
+    if k == 0u64 || total > geyser_core.fec.MAX_TOTAL_SHARDS || idx >= total || payload.is_empty() {
+        return .None
+    }
+
+    // Ignore stale shards for already-completed older frames
+    if r.has_completed_any && frame_is_older(hdr.frame_id, r.last_completed_frame) {
+        return .None
+    }
+
+    // Locate existing slot for this frame_id or allocate/evict oldest slot
+    let slot_idx: u64 = REASSEMBLER_SLOTS
+    let free_idx: u64 = REASSEMBLER_SLOTS
+    let oldest_idx: u64 = 0u64
+    let oldest_time: u64 = std.u64.MAX
+
+    for i in 0u64..REASSEMBLER_SLOTS {
+        if r.slots[i].active {
+            if r.slots[i].frame_id == hdr.frame_id {
+                slot_idx = i
+                break
+            }
+            if r.slots[i].first_seen_us < oldest_time {
+                oldest_time = r.slots[i].first_seen_us
+                oldest_idx = i
+            }
+        } else if free_idx == REASSEMBLER_SLOTS {
+            free_idx = i
+        }
+    }
+
+    if slot_idx == REASSEMBLER_SLOTS {
+        if free_idx < REASSEMBLER_SLOTS {
+            slot_idx = free_idx
+        } else {
+            // Evict oldest incomplete frame -> count as drop & flag IDR request
+            slot_idx = oldest_idx
+            r.frames_dropped += 1u64
+            r.needs_idr = true
+        }
+        init_slot(mut r.slots[slot_idx], hdr, payload.len(), now_us)
+    }
+
+    let sl = r.slots[slot_idx].shard_len
+    if payload.len() != sl || idx >= r.slots[slot_idx].present.len() {
+        return .None
+    }
+
+    // Ignore duplicate arrival
+    if r.slots[slot_idx].present[idx] {
+        return .None
+    }
+
+    // Copy shard payload into slot
+    let off = idx * sl
+    for b in 0u64..sl {
+        r.slots[slot_idx].shards_flat[off + b] = payload[b]
+    }
+    r.slots[slot_idx].present[idx] = true
+    r.slots[slot_idx].received_total += 1u64
+    if idx < k {
+        r.slots[slot_idx].received_data += 1u64
+    }
+
+    // Ready to complete if all k data shards arrived OR at least k total shards arrived
+    if r.slots[slot_idx].received_data == k || r.slots[slot_idx].received_total >= k {
+        let recovered: u64 = 0u64
+        if r.slots[slot_idx].received_data < k {
+            let rec = try {
+                geyser_core.fec.reconstruct_flat(
+                    r.gf,
+                    mut r.slots[slot_idx].shards_flat.view_of_mut(),
+                    mut r.slots[slot_idx].present.view_of_mut(),
+                    k,
+                    m,
+                    sl,
+                )?
+            } catch {
+                _ => return .None
+            }
+            recovered = rec
+            r.fec_shards_recovered += recovered
+            if recovered > 0u64 {
+                r.fec_frames_recovered += 1u64
+            }
+        }
+
+        let max_bytes = k * sl
+        if max_bytes < 4u64 {
+            r.slots[slot_idx].active = false
+            return .None
+        }
+        let orig_len = geyser_core.protocol.get_u32_be(r.slots[slot_idx].shards_flat.view_of(), 0u64).to_u64()
+        if orig_len == 0u64 || 4u64 + orig_len > max_bytes {
+            r.slots[slot_idx].active = false
+            r.frames_dropped += 1u64
+            r.needs_idr = true
+            return .None
+        }
+
+        let out: Vec<u8> = Vec.with_capacity<u8>(orig_len)
+        for b in 0u64..orig_len {
+            out.push(r.slots[slot_idx].shards_flat[4u64 + b])
+        }
+
+        let f_id = r.slots[slot_idx].frame_id
+        let f_flags = r.slots[slot_idx].flags
+        let f_ts = r.slots[slot_idx].timestamp_us
+        r.slots[slot_idx].active = false
+
+        // Expire any older incomplete slots once a newer frame completes
+        for i in 0u64..REASSEMBLER_SLOTS {
+            if r.slots[i].active && frame_is_older(r.slots[i].frame_id, f_id) {
+                r.slots[i].active = false
+                r.frames_dropped += 1u64
+                r.needs_idr = true
+            }
+        }
+
+        r.last_completed_frame = f_id
+        r.has_completed_any = true
+        r.frames_completed += 1u64
+        if (f_flags & geyser_core.protocol.FLAG_KEYFRAME) != 0u8 {
+            r.needs_idr = false
+        }
+
+        return .Some(AssembledFrame {
+            frame_id: f_id
+            flags: f_flags
+            timestamp_us: f_ts
+            fec_recovered: recovered.to_u16()
+            data: move out
+        })
+    }
+
+    .None
+}
+
+/// Sweeps expired incomplete slots older than `max_age_us` (e.g., 45ms) so stalls never linger.
+pub fn FrameReassembler.expire_stale(mut r: FrameReassembler, now_us: u64, max_age_us: u64) -> u64 {
+    let dropped: u64 = 0u64
+    for i in 0u64..REASSEMBLER_SLOTS {
+        if r.slots[i].active && now_us > r.slots[i].first_seen_us && (now_us - r.slots[i].first_seen_us) > max_age_us {
+            r.slots[i].active = false
+            r.frames_dropped += 1u64
+            r.needs_idr = true
+            dropped += 1u64
+        }
+    }
+    dropped
+}
+
+priv fn init_slot(mut slot: FrameSlot, hdr: geyser_core.protocol.MediaPacketHeader, shard_len: u64, now_us: u64) {
+    let k = hdr.data_shards.to_u64()
+    let m = hdr.parity_shards.to_u64()
+    let total = k + m
+    slot.active = true
+    slot.frame_id = hdr.frame_id
+    slot.flags = hdr.flags
+    slot.timestamp_us = hdr.timestamp_us
+    slot.first_seen_us = now_us
+    slot.data_shards = k
+    slot.parity_shards = m
+    slot.shard_len = shard_len
+    slot.received_data = 0u64
+    slot.received_total = 0u64
+    slot.present.clear()
+    for _ in 0u64..total {
+        slot.present.push(false)
+    }
+    let need_bytes = total * shard_len
+    slot.shards_flat.clear()
+    for _ in 0u64..need_bytes {
+        slot.shards_flat.push(0u8)
+    }
+}
+
+@overflow(wrap)
+pub fn frame_is_older(candidate: u32, reference: u32) -> bool {
+    if candidate == reference {
+        return true
+    }
+    let diff = reference - candidate
+    diff < 0x80000000u32
+}
+
+/// Scans an Annex-B H.264 or HEVC bitstream to detect whether it contains an IDR / parameter set keyframe.
+pub fn is_annex_b_keyframe(data: [u8], is_hevc: bool) -> bool {
+    let n = data.len()
+    let i: u64 = 0u64
+    while i + 4u64 < n {
+        let sc_len: u64 = 0u64
+        if data[i] == 0u8 && data[i + 1u64] == 0u8 && data[i + 2u64] == 1u8 {
+            sc_len = 3u64
+        } else if data[i] == 0u8 && data[i + 1u64] == 0u8 && data[i + 2u64] == 0u8 && data[i + 3u64] == 1u8 {
+            sc_len = 4u64
+        }
+        if sc_len > 0u64 && i + sc_len < n {
+            let nal = data[i + sc_len]
+            if is_hevc {
+                let nal_type = (nal >> 1u8) & 0x3Fu8
+                // HEVC: IDR_W_RADL(19), IDR_N_LP(20), CRA(21), VPS(32), SPS(33), PPS(34)
+                if nal_type == 19u8 || nal_type == 20u8 || nal_type == 21u8 || nal_type == 32u8 {
+                    return true
+                }
+            } else {
+                let nal_type = nal & 0x1Fu8
+                // H.264: IDR(5), SPS(7)
+                if nal_type == 5u8 || nal_type == 7u8 {
+                    return true
+                }
+            }
+            i += sc_len
+        } else {
+            i += 1u64
+        }
+    }
+    false
+}

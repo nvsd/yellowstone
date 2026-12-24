@@ -1,0 +1,18 @@
+# Blood build store & cache
+.blood/
+
+# Build outputs & bundles
+dist/
+*.app/
+*.dmg
+*.exe
+*.obj
+*.pdb
+*.air
+*.metallib
+
+# OS & Editor
+.DS_Store
+.vscode/
+.idea/
+*.log

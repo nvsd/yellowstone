@@ -1,0 +1,421 @@
+namespace geyser_core.steam
+
+// Valve VDF / ACF parser for Steam library discovery (`libraryfolders.vdf`,
+// `appmanifest_*.acf`, local `appcache/librarycache` artwork) AND live
+// Steam Remote Play diagnostics (`/tmp/streaming_client.log`, `remote_connections.txt`).
+
+pub struct VdfEntry {
+    pub key: str
+    pub value: VdfValue
+}
+
+pub enum VdfValue {
+    Text(str)
+    Table(Vec<VdfEntry>)
+}
+
+/// Parses Valve KeyValues / VDF / ACF text into a nested table.
+pub fn parse_vdf(text: str) -> Vec<VdfEntry> fails { geyser_core.protocol.Error } {
+    let bytes: [u8] = text
+    let pos: u64 = 0u64
+    parse_table(bytes, mut pos, false)?
+}
+
+priv fn parse_table(src: [u8], mut pos: u64, expect_brace: bool) -> Vec<VdfEntry> fails { geyser_core.protocol.Error } {
+    let entries: Vec<VdfEntry> = []
+    loop {
+        skip_ws_and_comments(src, mut pos)
+        if pos >= src.len() {
+            if expect_brace {
+                fail geyser_core.protocol.Error.Steam { msg: "unexpected EOF inside VDF block" }
+            }
+            break
+        }
+        if src[pos] == 0x7Du8 {
+            // '}'
+            pos += 1u64
+            break
+        }
+        let key = read_token(src, mut pos)?
+        skip_ws_and_comments(src, mut pos)
+        if pos >= src.len() {
+            fail geyser_core.protocol.Error.Steam { msg: "unexpected EOF expecting VDF value" }
+        }
+        if src[pos] == 0x7Bu8 {
+            // '{'
+            pos += 1u64
+            let children = parse_table(src, mut pos, true)?
+            entries.push(VdfEntry { key, value: VdfValue.Table(move children) })
+        } else {
+            let val = read_token(src, mut pos)?
+            entries.push(VdfEntry { key, value: VdfValue.Text(val) })
+        }
+    }
+    entries
+}
+
+priv fn skip_ws_and_comments(src: [u8], mut pos: u64) {
+    while pos < src.len() {
+        let b = src[pos]
+        if b == 0x20u8 || b == 0x09u8 || b == 0x0Au8 || b == 0x0Du8 {
+            pos += 1u64
+            continue
+        }
+        if b == 0x2Fu8 && pos + 1u64 < src.len() && src[pos + 1u64] == 0x2Fu8 {
+            // "//" line comment
+            pos += 2u64
+            while pos < src.len() && src[pos] != 0x0Au8 {
+                pos += 1u64
+            }
+            continue
+        }
+        break
+    }
+}
+
+priv fn read_token(src: [u8], mut pos: u64) -> str fails { geyser_core.protocol.Error } {
+    if pos >= src.len() {
+        fail geyser_core.protocol.Error.Steam { msg: "expected VDF token" }
+    }
+    let out = std.bytes.Bytes.new()
+    if src[pos] == 0x22u8 {
+        // Quoted string
+        pos += 1u64
+        while pos < src.len() {
+            let b = src[pos]
+            pos += 1u64
+            if b == 0x22u8 {
+                break
+            }
+            if b == 0x5Cu8 && pos < src.len() {
+                let esc = src[pos]
+                pos += 1u64
+                if esc == 0x6Eu8 {
+                    out.push_byte(0x0Au8)
+                } else if esc == 0x74u8 {
+                    out.push_byte(0x09u8)
+                } else {
+                    out.push_byte(esc)
+                }
+            } else {
+                out.push_byte(b)
+            }
+        }
+    } else {
+        // Unquoted bare token
+        while pos < src.len() {
+            let b = src[pos]
+            if b == 0x20u8 || b == 0x09u8 || b == 0x0Au8 || b == 0x0Du8 || b == 0x7Bu8 || b == 0x7Du8 || b == 0x22u8 {
+                break
+            }
+            out.push_byte(b)
+            pos += 1u64
+        }
+    }
+    try {
+        out.to_str()?
+    } catch {
+        std.Malformed { .. } => fail geyser_core.protocol.Error.Steam { msg: "invalid utf8 in VDF token" }
+    }
+}
+
+pub fn vdf_find_text(entries: [VdfEntry], key_lower: str) -> Option<str> {
+    for e in entries {
+        if ascii_lower(e.key) == key_lower {
+            if e.value is VdfValue.Text(t) {
+                return .Some(t.clone())
+            }
+        }
+    }
+    .None
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let b: [u8] = s
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    for ch in b {
+        if ch >= 0x41u8 && ch <= 0x5Au8 {
+            out.push_byte(ch + 32u8)
+        } else {
+            out.push_byte(ch)
+        }
+    }
+    try {
+        out.to_str()?
+    } catch {
+        std.Malformed { .. } => s.clone()
+    }
+}
+
+/// Extracts all library folder paths from `steamapps/libraryfolders.vdf`.
+pub fn parse_library_folders(vdf_text: str) -> Vec<str> fails { geyser_core.protocol.Error } {
+    let root = parse_vdf(vdf_text)?
+    let paths: Vec<str> = []
+    for entry in root {
+        let k = ascii_lower(entry.key)
+        if k == "libraryfolders" {
+            if entry.value is VdfValue.Table(children) {
+                for item in children {
+                    if item.value is VdfValue.Table(sub) {
+                        if vdf_find_text(sub, "path") is .Some(p) {
+                            if !p.is_empty() {
+                                paths.push(p)
+                            }
+                        }
+                    } else if item.value is VdfValue.Text(p) {
+                        // Legacy VDF layout: "1" "D:\\SteamLibrary"
+                        if is_all_digits(item.key) && !p.is_empty() {
+                            paths.push(p.clone())
+                        }
+                    }
+                }
+            }
+        }
+    }
+    paths
+}
+
+priv fn is_all_digits(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let b: [u8] = s
+    for ch in b {
+        if ch < 0x30u8 || ch > 0x39u8 {
+            return false
+        }
+    }
+    true
+}
+
+/// Parses a single `appmanifest_<appid>.acf` file into a `SteamGame`.
+/// Returns `.None` for Steamworks Common Redistributables / Proton / non-installed apps.
+pub fn parse_app_manifest(acf_text: str) -> Option<geyser_core.protocol.SteamGame> fails { geyser_core.protocol.Error } {
+    let root = parse_vdf(acf_text)?
+    for entry in root {
+        if ascii_lower(entry.key) == "appstate" {
+            if entry.value is VdfValue.Table(fields) {
+                let app_id_str = vdf_find_text(fields, "appid") ?? ""
+                let name = vdf_find_text(fields, "name") ?? ""
+                let install_dir = vdf_find_text(fields, "installdir") ?? ""
+                let size_str = vdf_find_text(fields, "sizeondisk") ?? "0"
+                let played_str = vdf_find_text(fields, "lastplayed") ?? "0"
+                let state_str = vdf_find_text(fields, "stateflags") ?? "4"
+
+                let app_id = (try { std.num.parse_u64(app_id_str)? } catch { std.Malformed { .. } | std.Overflow { .. } => 0u64 }).to_u32()
+                let state_flags = try { std.num.parse_u64(state_str)? } catch { std.Malformed { .. } | std.Overflow { .. } => 0u64 }
+                // Filter out Steamworks Common Redistributables (228980) and uninstalled manifests (bit 4 = StateFullyInstalled)
+                if app_id == 0u32 || app_id == 228980u32 || name.is_empty() || (state_flags & 4u64) == 0u64 {
+                    return .None
+                }
+                let size_on_disk = try { std.num.parse_u64(size_str)? } catch { std.Malformed { .. } | std.Overflow { .. } => 0u64 }
+                let last_played = try { std.num.parse_u64(played_str)? } catch { std.Malformed { .. } | std.Overflow { .. } => 0u64 }
+                return .Some(geyser_core.protocol.SteamGame {
+                    app_id
+                    name
+                    install_dir
+                    size_on_disk
+                    last_played
+                    is_steam_game: true
+                    has_capsule: false
+                    has_hero: false
+                    has_icon: false
+                })
+            }
+        }
+    }
+    .None
+}
+
+/// Scans a local Steam root directory (Windows or macOS) for installed Steam games
+/// and resolves available local `appcache/librarycache` artwork.
+pub fn scan_steam_library(steam_root: str) -> Vec<geyser_core.protocol.SteamGame> needs { std.sys.Fs } {
+    let games: Vec<geyser_core.protocol.SteamGame> = []
+    let lib_paths: Vec<str> = [steam_root.clone()]
+
+    let vdf_path = std.path.join(std.path.join(steam_root, "steamapps"), "libraryfolders.vdf")
+    let vdf_text = try { std.sys.Fs.read_text(vdf_path)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+    if !vdf_text.is_empty() {
+        let extra = try { parse_library_folders(vdf_text)? } catch { _ => [] }
+        for p in move extra {
+            if !lib_paths.contains(p) {
+                lib_paths.push(move p)
+            }
+        }
+    }
+
+    let seen_ids: Vec<u32> = []
+    let cache_dir = std.path.join(std.path.join(steam_root, "appcache"), "librarycache")
+
+    for lib in lib_paths {
+        let steamapps = std.path.join(lib, "steamapps")
+        let entries = try { std.sys.Fs.list(steamapps)? } catch { std.sys.IoError { .. } => [] }
+        for ent in entries {
+            let fname = ent.name
+            if fname.starts_with("appmanifest_") && fname.ends_with(".acf") {
+                let full = std.path.join(steamapps, fname)
+                let acf = try { std.sys.Fs.read_text(full)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => "" }
+                if acf.is_empty() {
+                    continue
+                }
+                let parsed = try { parse_app_manifest(acf)? } catch { _ => .None }
+                if parsed is .Some(g) {
+                    if !seen_ids.contains(g.app_id) {
+                        seen_ids.push(g.app_id)
+                        let capsule_ok = resolve_artwork_path(cache_dir, g.app_id, "capsule").is_some()
+                        let hero_ok = resolve_artwork_path(cache_dir, g.app_id, "hero").is_some()
+                        let icon_ok = resolve_artwork_path(cache_dir, g.app_id, "icon").is_some()
+                        games.push(geyser_core.protocol.SteamGame {
+                            app_id: g.app_id
+                            name: g.name
+                            install_dir: g.install_dir
+                            size_on_disk: g.size_on_disk
+                            last_played: g.last_played
+                            is_steam_game: true
+                            has_capsule: capsule_ok
+                            has_hero: hero_ok
+                            has_icon: icon_ok
+                        })
+                    }
+                }
+            }
+        }
+    }
+    games
+}
+
+/// Resolves local Steam artwork file path in `<Steam>/appcache/librarycache` (supports both flat and nested hash dirs).
+pub fn resolve_artwork_path(cache_dir: str, app_id: u32, kind: str) -> Option<str> needs { std.sys.Fs } {
+    let id_str = std.text.show(app_id)
+    let candidates: Vec<str> = match kind {
+        "capsule" => [
+            "${id_str}_library_600x900.jpg",
+            "${id_str}_library_capsule.jpg",
+            "${id_str}_header.jpg",
+        ]
+        "hero" => [
+            "${id_str}_library_hero.jpg",
+            "${id_str}_header.jpg",
+        ]
+        "logo" => [
+            "${id_str}_logo.png",
+        ]
+        _ => [
+            "${id_str}_icon.jpg",
+            "${id_str}_header.jpg",
+        ]
+    }
+
+    for c in candidates {
+        let p = std.path.join(cache_dir, c)
+        let ok = try { std.sys.Fs.exists(p)? } catch { std.sys.IoError { .. } => false }
+        if ok {
+            return .Some(p)
+        }
+    }
+
+    // Newer Steam nested folder layout: librarycache/<app_id>/library_600x900.jpg or <hash>/library_600x900.jpg
+    let app_dir = std.path.join(cache_dir, id_str)
+    let nested_names: Vec<str> = match kind {
+        "capsule" => ["library_600x900.jpg", "library_capsule.jpg", "header.jpg"]
+        "hero" => ["library_hero.jpg", "header.jpg"]
+        "logo" => ["logo.png"]
+        _ => ["header.jpg", "library_capsule.jpg"]
+    }
+    for n in nested_names {
+        let p = std.path.join(app_dir, n)
+        let ok = try { std.sys.Fs.exists(p)? } catch { std.sys.IoError { .. } => false }
+        if ok {
+            return .Some(p)
+        }
+    }
+    // Modern Steam nested hash subdir: librarycache/<app_id>/<hash>/library_600x900.jpg or library_capsule.jpg
+    let subdirs = try { std.sys.Fs.list(app_dir)? } catch { std.sys.IoError { .. } => [] }
+    for sub in subdirs {
+        let sub_path = std.path.join(app_dir, sub.name)
+        for n in nested_names {
+            let p = std.path.join(sub_path, n)
+            let ok = try { std.sys.Fs.exists(p)? } catch { std.sys.IoError { .. } => false }
+            if ok {
+                return .Some(p)
+            }
+        }
+    }
+    .None
+}
+
+/// Diagnostic findings extracted from Steam's live `/tmp/streaming_client.log` & `remote_connections.txt`.
+@derive(std.Json)
+pub struct SteamDropDiagnosis {
+    pub detected_host_ip: str = ""
+    pub detected_host_name: str = ""
+    pub detected_desktop_mode: str = ""
+    pub detected_stream_resolution: str = ""
+    pub thread_priority_failed: bool = false
+    pub resolution_downgraded: bool = false
+    pub letterboxed_16_9: bool = false
+    pub srgb_only_renderer: bool = false
+    pub findings: Vec<str> = []
+}
+
+/// Analyzes Steam's live macOS `streaming_client.log` to explain why stock Steam Remote Play drops frames
+/// and auto-discover the active Windows Steam host IP.
+pub fn diagnose_steam_client_log(log_text: str) -> SteamDropDiagnosis {
+    let diag = SteamDropDiagnosis {}
+    let saw_1440 = false
+    let saw_1080 = false
+
+    let lines = log_text.lines()
+    for line in lines {
+        if line.contains("Server available at address:") {
+            let parts = line.split("Server available at address:")
+            if parts.len() >= 2u64 {
+                let addr = parts[1].trim()
+                let host_parts = addr.split(":")
+                if host_parts.len() >= 1u64 {
+                    diag.detected_host_ip = host_parts[0].trim()
+                }
+            }
+        }
+        if line.contains("Desktop mode:") {
+            let parts = line.split("Desktop mode:")
+            if parts.len() >= 2u64 {
+                diag.detected_desktop_mode = parts[1].trim()
+            }
+        }
+        if line.contains("Warning: thread priority outside allowed range") {
+            diag.thread_priority_failed = true
+        }
+        if line.contains("Created metal renderer on cocoa using the sRGB colorspace") {
+            diag.srgb_only_renderer = true
+        }
+        if line.contains("Video size: 2560x1440") {
+            saw_1440 = true
+        }
+        if line.contains("Video size: 1920x1080") {
+            saw_1080 = true
+            diag.detected_stream_resolution = "1920x1080"
+        }
+        if line.contains("Video rect: 3456x1944 at 0,112") || line.contains("at 0,112") {
+            diag.letterboxed_16_9 = true
+        }
+    }
+
+    if saw_1440 && saw_1080 {
+        diag.resolution_downgraded = true
+    }
+
+    if diag.thread_priority_failed {
+        diag.findings.push("Steam streaming_client failed macOS real-time thread priority (range 15 warning), causing background preemption frame drops. Geyser uses Mach THREAD_TIME_CONSTRAINT_POLICY + USER_INTERACTIVE QoS.")
+    }
+    if diag.resolution_downgraded {
+        diag.findings.push("Steam dynamically dropped stream resolution from 2560x1440 -> 1920x1080 due to burst congestion/loss. Geyser paces UDP packets across the frame budget with GF(2^8) Reed-Solomon FEC + delay-gradient ABR.")
+    }
+    if diag.letterboxed_16_9 {
+        diag.findings.push("Steam renders 16:9 letterboxed with 112px black bars on MacBook Pro 16:10 Retina. Geyser negotiates aspect-matched Windows display modes and restores them cleanly on exit.")
+    }
+    if diag.srgb_only_renderer {
+        diag.findings.push("Steam uses SDL2 sRGB Metal blit. Geyser decodes zero-copy VideoToolbox IOSurface -> CVMetalTextureCache -> Display P3 / EDR HDR10 Metal shader with FidelityFX CAS sharpening.")
+    }
+    diag
+}

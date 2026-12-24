@@ -1,0 +1,591 @@
+namespace geyser_core.tests
+
+// Comprehensive unit, loopback integration, zero-allocation @budget, and benchmark tests for geyser_core.
+
+test "protocol media header and feedback roundtrip" {
+    let hdr = geyser_core.protocol.MediaPacketHeader {
+        packet_type: geyser_core.protocol.PKT_VIDEO_DATA
+        flags: geyser_core.protocol.FLAG_KEYFRAME | geyser_core.protocol.FLAG_CODEC_HEVC
+        session_id: 0x12345678u32
+        seq: 4201u32
+        frame_id: 99u32
+        shard_index: 3u16
+        data_shards: 16u16
+        parity_shards: 4u16
+        payload_len: 1120u16
+        timestamp_us: 1700000123456u64
+    }
+    let raw = hdr.encode_array()
+    let decoded = geyser_core.protocol.MediaPacketHeader.decode(raw)?
+    assert decoded == hdr
+
+    let fb = geyser_core.protocol.ClientFeedback {
+        rtt_us: 1450u32
+        jitter_us: 320u32
+        delay_gradient_us: -125
+        loss_permille: 12u16
+        fec_recovered: 4u16
+        decode_us: 980u32
+        requested_bitrate_kbps: 75000u32
+    }
+    let fb_raw = fb.encode_array()
+    let fb_dec = geyser_core.protocol.ClientFeedback.decode(fb_raw)?
+    assert fb_dec == fb
+}
+
+test "crypto x25519 pin auth and aead tamper rejection" {
+    provide { std.sys.Host } {
+        let host_id = geyser_core.crypto.DeviceIdentity.generate("WinGamingPC")?
+        let client_id = geyser_core.crypto.DeviceIdentity.generate("MacBookPro16")?
+
+        let host_eph = geyser_core.crypto.generate_ephemeral_x25519()?
+        let cli_eph = geyser_core.crypto.generate_ephemeral_x25519()?
+
+        let host_x_b64 = std.enc.base64_str(host_eph.public, std.enc.Base64.Standard)
+        let cli_x_b64 = std.enc.base64_str(cli_eph.public, std.enc.Base64.Standard)
+
+        let ss_host = geyser_core.crypto.x25519_shared_b64(host_eph.secret, cli_x_b64)?
+        let ss_cli = geyser_core.crypto.x25519_shared_b64(cli_eph.secret, host_x_b64)?
+        assert std.crypto.ct_eq(ss_host, ss_cli)
+
+        let transcript = geyser_core.crypto.compute_transcript_hash(
+            1u32,
+            client_id.device_id, client_id.pub_b64(), cli_x_b64, "c-nonce",
+            host_id.device_id, host_id.pub_b64(), host_x_b64, "h-nonce",
+        )
+        let sig = client_id.sign_b64(transcript)
+        geyser_core.crypto.verify_peer_sig(client_id.pub_b64(), transcript, sig)?
+
+        let pin = geyser_core.crypto.generate_pairing_pin()?
+        assert pin.len() == 6u64
+        let proof = geyser_core.crypto.compute_pin_proof(ss_cli, transcript, pin, "client-pin")?
+        geyser_core.crypto.verify_pin_proof(ss_host, transcript, pin, "client-pin", proof)?
+
+        // Wrong PIN must fail
+        let wrong_ok = try {
+            geyser_core.crypto.verify_pin_proof(ss_host, transcript, "999999", "client-pin", proof)?
+            true
+        } catch {
+            _ => false
+        }
+        if pin != "999999" {
+            assert !wrong_ok
+        }
+
+        // StreamCipher round-trip + tamper rejection
+        let keys = geyser_core.crypto.derive_session_keys(ss_host, transcript)?
+        let c_tx = geyser_core.crypto.StreamCipher.new(keys.client_to_host, keys.host_to_client)
+        let c_rx = geyser_core.crypto.StreamCipher.new(keys.host_to_client, keys.client_to_host)
+        let ct = std.bytes.Bytes.new()
+        let pt = std.bytes.Bytes.new()
+        c_tx.encrypt("hello native steam", mut ct)?
+        c_rx.decrypt(ct.view_of(), mut pt)?
+        assert pt.to_str()? == "hello native steam"
+
+        // Flip 1 bit in UDP ciphertext -> must fail auth
+        let udp = geyser_core.crypto.UdpCipher.new(keys.udp_key)
+        let hdr = geyser_core.protocol.MediaPacketHeader {
+            packet_type: geyser_core.protocol.PKT_VIDEO_DATA
+            flags: 0u8
+            session_id: 77u32
+            seq: 1u32
+            frame_id: 1u32
+            shard_index: 0u16
+            data_shards: 1u16
+            parity_shards: 0u16
+            payload_len: 10u16
+            timestamp_us: 1000u64
+        }
+        let dgram = std.bytes.Bytes.with_capacity(128u64)
+        geyser_core.transport.seal_media_datagram(udp, geyser_core.crypto.DIR_HOST_TO_CLIENT_MEDIA, hdr, "0123456789", mut dgram)?
+        let opened = std.bytes.Bytes.with_capacity(64u64)
+        let dec_hdr = geyser_core.transport.open_media_datagram(udp, geyser_core.crypto.DIR_HOST_TO_CLIENT_MEDIA, dgram.view_of(), mut opened)?
+        assert dec_hdr == hdr
+        assert opened.to_str()? == "0123456789"
+
+        // Tamper payload byte
+        let mut_view = dgram.slice_mut(0u64, dgram.len())
+        mut_view[35] = mut_view[35] ^ 0xFFu8
+        let tamper_ok = try {
+            geyser_core.transport.open_media_datagram(udp, geyser_core.crypto.DIR_HOST_TO_CLIENT_MEDIA, dgram.view_of(), mut opened)?
+            true
+        } catch {
+            _ => false
+        }
+        assert !tamper_ok
+    }
+}
+
+test "fec reed-solomon recovers 25 percent burst packet loss" {
+    let gf = geyser_core.fec.Gf256.new()
+    let k: u64 = 16u64
+    let m: u64 = 5u64
+    let shard_len: u64 = 256u64
+
+    let data: Vec<u8> = Vec.with_capacity<u8>(k * shard_len)
+    for i in 0u64..(k * shard_len) {
+        data.push(((i * 37u64 + 13u64) % 251u64).to_u8())
+    }
+    let parity: Vec<u8> = Vec.with_capacity<u8>(m * shard_len)
+    for _ in 0u64..(m * shard_len) {
+        parity.push(0u8)
+    }
+
+    geyser_core.fec.encode_parity_flat(gf, data.view_of(), k, m, shard_len, mut parity.view_of_mut())?
+
+    // Combine into full shard table and drop 5 data shards (burst loss of 31% of data!)
+    let total = k + m
+    let flat: Vec<u8> = Vec.with_capacity<u8>(total * shard_len)
+    let present: Vec<bool> = Vec.with_capacity<bool>(total)
+    for i in 0u64..(k * shard_len) { flat.push(data[i]) }
+    for i in 0u64..(m * shard_len) { flat.push(parity[i]) }
+    for _ in 0u64..total { present.push(true) }
+
+    // Wipe shards 0, 3, 4, 9, 15
+    let dropped: [u64; 5] = [0u64, 3u64, 4u64, 9u64, 15u64]
+    for d in dropped {
+        present[d] = false
+        for b in 0u64..shard_len {
+            flat[d * shard_len + b] = 0u8
+        }
+    }
+
+    let rec = geyser_core.fec.reconstruct_flat(gf, mut flat.view_of_mut(), mut present.view_of_mut(), k, m, shard_len)?
+    assert rec == 5u64
+
+    // Bit-exact match against original data
+    for i in 0u64..(k * shard_len) {
+        assert flat[i] == data[i]
+    }
+}
+
+test "media packetizer and reassembler recover 40KB keyframe under 20 percent loss and reordering" {
+    let gf = geyser_core.fec.Gf256.new()
+    // Synthetic 40KB Annex-B HEVC IDR frame (starts with 00 00 00 01 + HEVC IDR NAL 0x26)
+    let frame_len: u64 = 40960u64
+    let frame: Vec<u8> = Vec.with_capacity<u8>(frame_len)
+    frame.push(0u8)
+    frame.push(0u8)
+    frame.push(0u8)
+    frame.push(1u8)
+    frame.push(0x26u8) // HEVC IDR_W_RADL (type 19 << 1)
+    frame.push(0x01u8)
+    for i in 6u64..frame_len {
+        frame.push(((i * 73u64 + 7u64) % 256u64).to_u8())
+    }
+    assert geyser_core.media.is_annex_b_keyframe(frame.view_of(), true)
+
+    let pkt_frame = geyser_core.media.packetize_video_frame(
+        gf,
+        100u32,
+        frame.view_of(),
+        geyser_core.protocol.FLAG_KEYFRAME | geyser_core.protocol.FLAG_CODEC_HEVC,
+        500000u64,
+        20u8,
+    )?
+
+    let total = pkt_frame.total_shards()
+    let k = pkt_frame.data_shards.to_u64()
+    let m = pkt_frame.parity_shards.to_u64()
+    assert k >= 30u64
+    assert m >= 8u64
+
+    // Deliver shards out-of-order while dropping 7 data shards (burst loss!)
+    let reasm = geyser_core.media.FrameReassembler.new()
+    let completed: Option<geyser_core.media.AssembledFrame> = .None
+    let seq: u32 = 1u32
+    let idx = total
+    while idx > 0u64 {
+        idx -= 1u64
+        // Drop data shards 2, 5, 6, 7, 14, 21, 29
+        if idx == 2u64 || idx == 5u64 || idx == 6u64 || idx == 7u64 || idx == 14u64 || idx == 21u64 || idx == 29u64 {
+            continue
+        }
+        let shard = pkt_frame.shard_slice(idx)
+        let hdr = geyser_core.protocol.MediaPacketHeader {
+            packet_type: if idx < k { geyser_core.protocol.PKT_VIDEO_DATA } else { geyser_core.protocol.PKT_VIDEO_FEC }
+            flags: pkt_frame.flags
+            session_id: 1u32
+            seq
+            frame_id: pkt_frame.frame_id
+            shard_index: idx.to_u16()
+            data_shards: pkt_frame.data_shards
+            parity_shards: pkt_frame.parity_shards
+            payload_len: shard.len().to_u16()
+            timestamp_us: pkt_frame.timestamp_us
+        }
+        seq += 1u32
+        let res = reasm.push_shard(hdr, shard, 505000u64)
+        if res.is_some() {
+            completed = move res
+            break
+        }
+    }
+
+    assert completed.is_some()
+    if completed is .Some(af) {
+        assert af.frame_id == 100u32
+        // Because parity shards arrived first in reverse order, FEC completes early as soon as k total shards arrive!
+        assert af.fec_recovered >= 7u16
+        assert af.data.len() == frame.len()
+        for i in 0u64..frame.len() {
+            assert af.data[i] == frame[i]
+        }
+    }
+    assert reasm.frames_dropped == 0u64
+    assert reasm.fec_frames_recovered == 1u64
+}
+
+test "abr congestion controller reacts to delay gradient and packet loss" {
+    let abr = geyser_core.congestion.AbrController.new(8000u32, 120000u32, 60000u32, 15u8)
+    // Simulate clean packets -> bitrate should grow
+    let t: u64 = 1000000u64
+    for s in 1u32..=120u32 {
+        abr.on_packet_received(s, t, t + 1200u64)
+        t += 500u64
+    }
+    let fb1 = abr.step_feedback(t, 800u32)
+    let fb2 = abr.step_feedback(t + 200000u64, 800u32)
+    let fb3 = abr.step_feedback(t + 400000u64, 800u32)
+    assert fb1.loss_permille == 0u16
+    assert fb3.requested_bitrate_kbps > 60000u32
+    assert fb2.requested_bitrate_kbps >= 60000u32
+
+    // Simulate 10% packet loss -> fast multiplicative decrease + FEC boost
+    let before = abr.current_bitrate_kbps
+    abr.on_packet_received(200u32, t, t + 2000u64)
+    abr.on_packet_received(220u32, t + 5000u64, t + 12000u64)
+    let fb_loss = abr.step_feedback(t + 600000u64, 900u32)
+    assert fb_loss.loss_permille > 30u16
+    assert fb_loss.requested_bitrate_kbps < before
+    assert abr.current_fec_percent > 15u8
+
+    // 120Hz ProMotion frame pacer verification
+    let pacer = geyser_core.congestion.FramePacer.new(120u32)
+    let pt: u64 = 1000000u64
+    for _ in 0u64..60u64 {
+        pacer.on_present(pt)
+        pt += 8333u64
+    }
+    assert pacer.late_frames == 0u64
+    let fps = pacer.measured_fps()
+    assert fps > 118.0 && fps < 122.0
+}
+
+test "audio pcm16 adpcm 4-to-1 compression and drift jitter buffer" {
+    // Generate 240 stereo frames (5ms @ 48kHz) smooth triangle wave
+    let pcm: Vec<i16> = Vec.with_capacity<i16>(480u64)
+    for f in 0u64..240u64 {
+        let phase = (f % 48u64).to_i32()
+        let v: i32 = if phase < 24 { (phase - 12) * 1500 } else { (36 - phase) * 1500 }
+        pcm.push(v.to_i16())
+        pcm.push((-v).to_i16())
+    }
+
+    // Lossless PCM16 round-trip
+    let raw = std.bytes.Bytes.new()
+    geyser_core.audio.encode_pcm16_le(pcm.view_of(), mut raw)
+    assert raw.len() == 960u64
+    let dec_pcm: Vec<i16> = []
+    geyser_core.audio.decode_pcm16_le(raw.view_of(), mut dec_pcm)?
+    assert dec_pcm.len() == 480u64
+    assert dec_pcm[100] == pcm[100]
+
+    // 4:1 IMA-ADPCM round-trip (~247 bytes vs 960 bytes!)
+    let adpcm = std.bytes.Bytes.new()
+    geyser_core.audio.encode_stereo_adpcm(pcm.view_of(), mut adpcm)?
+    assert adpcm.len() == 247u64
+    let dec_adpcm: Vec<i16> = []
+    geyser_core.audio.decode_stereo_adpcm(adpcm.view_of(), mut dec_adpcm)?
+    assert dec_adpcm.len() == 480u64
+    // First stereo frame exact, subsequent within tight quantization error
+    assert dec_adpcm[0] == pcm[0]
+    assert dec_adpcm[1] == pcm[1]
+
+    // Audio jitter buffer push/pop & drift protection
+    let jb = geyser_core.audio.AudioJitterBuffer.new(10u64)
+    jb.push_i16(pcm.view_of())
+    jb.push_i16(pcm.view_of())
+    assert jb.buffered_ms() > 9.5 && jb.buffered_ms() < 10.5
+    let out: [f32; 480] = [0.0f32; 480]
+    jb.pop_f32(mut out)
+    assert jb.underruns == 0u64
+}
+
+test "input wire roundtrip gamepad and mac keycode mapping" {
+    let key: [u8; 32] = [0x42u8; 32]
+    let cipher = geyser_core.crypto.UdpCipher.new(key)
+
+    let gp = geyser_core.input.GamepadState {
+        controller_idx: 0u8
+        buttons: geyser_core.input.GP_A | geyser_core.input.GP_RIGHT_SHOULDER
+        left_trigger: 128u8
+        right_trigger: 255u8
+        left_x: -16384i16
+        left_y: 32000i16
+        right_x: 1024i16
+        right_y: -512i16
+    }
+    let pkt = geyser_core.input.pack_gamepad(999u32, 77u32, gp, 12345678u64)
+    let sealed: [u8; 48] = [0u8; 48]
+    geyser_core.transport.seal_input_datagram(cipher, geyser_core.crypto.DIR_CLIENT_TO_HOST_INPUT, pkt, mut sealed)?
+    let opened = geyser_core.transport.open_input_datagram(cipher, geyser_core.crypto.DIR_CLIENT_TO_HOST_INPUT, sealed)?
+    assert opened == pkt
+    let gp2 = geyser_core.input.unpack_gamepad(opened)
+    assert gp2 == gp
+
+    // Verify macOS Command mapping differs cleanly between Gaming (Win key) and MacNative (Ctrl key)
+    let cmd_game = geyser_core.input.mac_keycode_to_win(0x37u16, geyser_core.input.ModifierMode.Gaming)
+    let cmd_mac = geyser_core.input.mac_keycode_to_win(0x37u16, geyser_core.input.ModifierMode.MacNative)
+    assert cmd_game is .Some(m) && m.vk == 0x5Bu16 && m.extended
+    assert cmd_mac is .Some(m) && m.vk == 0xA2u16 && !m.extended
+}
+
+test "steam vdf acf parser and live drop-frame log diagnosis" {
+    let vdf = """
+"libraryfolders"
+{
+	"0"
+	{
+		"path"		"C:\\\\Program Files (x86)\\\\Steam"
+	}
+	"1"
+	{
+		"path"		"D:\\\\Games\\\\SteamLibrary"
+	}
+}
+"""
+    let libs = geyser_core.steam.parse_library_folders(vdf)?
+    assert libs.len() == 2u64
+    assert libs[0] == "C:\\Program Files (x86)\\Steam"
+    assert libs[1] == "D:\\Games\\SteamLibrary"
+
+    let acf = """
+"AppState"
+{
+	"appid"		"1091500"
+	"name"		"Cyberpunk 2077"
+	"StateFlags"		"4"
+	"installdir"		"Cyberpunk 2077"
+	"SizeOnDisk"		"75123456789"
+	"LastPlayed"		"1766500000"
+}
+"""
+    let parsed = geyser_core.steam.parse_app_manifest(acf)?
+    assert parsed.is_some()
+    if parsed is .Some(g) {
+        assert g.app_id == 1091500u32
+        assert g.name == "Cyberpunk 2077"
+        assert g.size_on_disk == 75123456789u64
+    }
+
+    // Diagnose real Steam macOS streaming_client log signature
+    let sample_log = """
+Thu Dec 24 11:11:51 2026 UTC - Desktop mode: 1728x1117@2x 120Hz
+Thu Dec 24 11:11:51 2026 UTC - Created metal renderer on cocoa using the sRGB colorspace
+Thu Dec 24 11:11:51 2026 UTC - Video size: 2560x1440, output size: 3456x1944, overlay size: 3456x1944
+Thu Dec 24 11:11:51 2026 UTC - Server available at address: 192.168.1.50:27031
+Thu Dec 24 11:11:51 2026 UTC - Warning: thread priority outside allowed range 15
+Thu Dec 24 11:11:52 2026 UTC - Video rect: 3456x1944 at 0,112
+Thu Dec 24 11:11:52 2026 UTC - Video size: 1920x1080, output size: 3456x2168, overlay size: 3456x2168
+"""
+    let diag = geyser_core.steam.diagnose_steam_client_log(sample_log)
+    assert diag.detected_host_ip == "192.168.1.50"
+    assert diag.thread_priority_failed
+    assert diag.resolution_downgraded
+    assert diag.letterboxed_16_9
+    assert diag.srgb_only_renderer
+    assert diag.findings.len() == 4u64
+}
+
+test "discovery beacon wol magic packet and steam broadcast detection" {
+    let beacon = geyser_core.discovery.DiscoveryBeacon {
+        host_id: "win-pc-01"
+        host_name: "GAMING-PC"
+        os: "Windows 11"
+        gpu_name: "NVIDIA GeForce RTX 4090"
+        mac_address: "AA:BB:CC:DD:EE:FF"
+        control_port: geyser_core.protocol.DEFAULT_CONTROL_PORT
+        media_port: geyser_core.protocol.DEFAULT_MEDIA_PORT
+        input_port: geyser_core.protocol.DEFAULT_INPUT_PORT
+        supports_hevc: true
+        supports_hdr: true
+        active_session: false
+    }
+    let raw = geyser_core.discovery.encode_beacon(beacon)
+    let dec = geyser_core.discovery.decode_beacon(raw.view_of())?
+    assert dec.host_name == "GAMING-PC"
+    assert dec.supports_hdr
+
+    let wol = geyser_core.discovery.build_wol_magic_packet("AA:BB:CC:DD:EE:FF")?
+    for i in 0u64..6u64 {
+        assert wol[i] == 0xFFu8
+    }
+    assert wol[6] == 0xAAu8
+    assert wol[11] == 0xFFu8
+    assert wol[96] == 0xAAu8
+    assert wol[101] == 0xFFu8
+
+    let steam_pkt: [u8; 8] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0x21u8, 0x4Cu8, 0x5Fu8, 0xA0u8]
+    assert geyser_core.discovery.is_steam_lan_broadcast(steam_pkt)
+}
+
+test "live tcp encrypted handshake pin pairing and control message loopback" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(
+            std.sys.SocketAddr.localhost(0u16),
+            std.sys.ListenOptions {},
+        )?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+
+        let pin = "482913"
+        let host_id = geyser_core.crypto.DeviceIdentity.generate("WinHost")?
+        let client_id = geyser_core.crypto.DeviceIdentity.generate("MacClient")?
+
+        let (srv_paired, cli_paired) = all {
+            {
+                let sfd = try {
+                    std.sys.Net.accept(listener)?
+                } catch {
+                    std.sys.IoError { .. } => fail geyser_core.protocol.Error.Io { msg: "accept failed" }
+                }
+                defer std.sys.Net.close_quiet(move sfd)
+                let srv_trusted = geyser_core.crypto.TrustedPeerStore.new()
+                let conn = geyser_core.transport.server_handshake(sfd, host_id, mut srv_trusted, pin, false)?
+                let req = conn.recv_msg(sfd)?
+                assert req.kind == "ping"
+                let resp = geyser_core.protocol.ControlEnvelope {
+                    kind: "pong"
+                    client_timestamp_us: req.client_timestamp_us
+                    host_timestamp_us: 999999u64
+                }
+                conn.send_msg(sfd, resp)?
+                conn.newly_paired
+            },
+            {
+                let cfd = try {
+                    std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+                } catch {
+                    std.sys.IoError { .. } => fail geyser_core.protocol.Error.Io { msg: "connect failed" }
+                }
+                defer std.sys.Net.close_quiet(move cfd)
+                let cli_trusted = geyser_core.crypto.TrustedPeerStore.new()
+                let conn = geyser_core.transport.client_handshake(cfd, client_id, mut cli_trusted, .Some(pin.clone()))?
+                let ping = geyser_core.protocol.ControlEnvelope {
+                    kind: "ping"
+                    client_timestamp_us: 123456u64
+                }
+                conn.send_msg(cfd, ping)?
+                let pong = conn.recv_msg(cfd)?
+                assert pong.kind == "pong"
+                assert pong.client_timestamp_us == 123456u64
+                assert pong.host_timestamp_us == 999999u64
+                conn.newly_paired
+            },
+        }
+        assert srv_paired
+        assert cli_paired
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn zero_alloc_hot_path(
+    cipher: geyser_core.crypto.UdpCipher,
+    hdr: geyser_core.protocol.MediaPacketHeader,
+    payload: [u8],
+    mut wire_buf: std.bytes.Bytes,
+    mut out_buf: std.bytes.Bytes,
+    input_pkt: geyser_core.input.InputPacket,
+    mut input_wire: [u8; 48],
+) -> u64 fails { geyser_core.protocol.Error } {
+    geyser_core.transport.seal_media_datagram(cipher, geyser_core.crypto.DIR_HOST_TO_CLIENT_MEDIA, hdr, payload, mut wire_buf)?
+    let dec = geyser_core.transport.open_media_datagram(cipher, geyser_core.crypto.DIR_HOST_TO_CLIENT_MEDIA, wire_buf.view_of(), mut out_buf)?
+    geyser_core.transport.seal_input_datagram(cipher, geyser_core.crypto.DIR_CLIENT_TO_HOST_INPUT, input_pkt, mut input_wire)?
+    let dec_in = geyser_core.transport.open_input_datagram(cipher, geyser_core.crypto.DIR_CLIENT_TO_HOST_INPUT, input_wire)?
+    dec.payload_len.to_u64() + dec_in.seq.to_u64()
+}
+
+test "hot path media and input crypto performs zero heap allocations" {
+    let key: [u8; 32] = [0x11u8; 32]
+    let cipher = geyser_core.crypto.UdpCipher.new(key)
+    let payload: [u8; 1120] = [0x5Au8; 1120]
+    let hdr = geyser_core.protocol.MediaPacketHeader {
+        packet_type: geyser_core.protocol.PKT_VIDEO_DATA
+        flags: 0u8
+        session_id: 1u32
+        seq: 10u32
+        frame_id: 2u32
+        shard_index: 0u16
+        data_shards: 10u16
+        parity_shards: 2u16
+        payload_len: 1120u16
+        timestamp_us: 1000u64
+    }
+    let wire_buf = std.bytes.Bytes.with_capacity(1400u64)
+    let out_buf = std.bytes.Bytes.with_capacity(1400u64)
+    let in_pkt = geyser_core.input.InputPacket {
+        kind: geyser_core.input.EVT_MOUSE_REL
+        flags: 0u8
+        session_id: 1u32
+        seq: 5u32
+        a: 12u32
+        b: 8u32
+        c: 0u32
+        timestamp_us: 2000u64
+    }
+    let in_wire: [u8; 48] = [0u8; 48]
+
+    // Warm buffers once then verify 0 heap allocations under Blood @budget
+    let _ = zero_alloc_hot_path(cipher, hdr, payload, mut wire_buf, mut out_buf, in_pkt, mut in_wire)?
+    let sum = zero_alloc_hot_path(cipher, hdr, payload, mut wire_buf, mut out_buf, in_pkt, mut in_wire)?
+    assert sum == 1125u64
+}
+
+pub fn bench_fec_encode_16x4_1120b(mut b: std.perf.Bencher) -> u64 {
+    let gf = geyser_core.fec.Gf256.new()
+    let data: Vec<u8> = Vec.with_capacity<u8>(16u64 * 1120u64)
+    for i in 0u64..(16u64 * 1120u64) { data.push((i % 251u64).to_u8()) }
+    let parity: Vec<u8> = Vec.with_capacity<u8>(4u64 * 1120u64)
+    for _ in 0u64..(4u64 * 1120u64) { parity.push(0u8) }
+    let acc: u64 = 0u64
+    while b.step() {
+        try {
+            geyser_core.fec.encode_parity_flat(gf, data.view_of(), 16u64, 4u64, 1120u64, mut parity.view_of_mut())?
+        } catch {
+            _ => ()
+        }
+        acc = acc + parity[0].to_u64()
+    }
+    acc
+}
+
+pub fn bench_udp_seal_open_1120b(mut b: std.perf.Bencher) -> u64 {
+    let cipher = geyser_core.crypto.UdpCipher.new([0x22u8; 32])
+    let payload: [u8; 1120] = [0x33u8; 1120]
+    let hdr = geyser_core.protocol.MediaPacketHeader {
+        packet_type: geyser_core.protocol.PKT_VIDEO_DATA
+        flags: 0u8
+        session_id: 1u32
+        seq: 1u32
+        frame_id: 1u32
+        shard_index: 0u16
+        data_shards: 1u16
+        parity_shards: 0u16
+        payload_len: 1120u16
+        timestamp_us: 1000u64
+    }
+    let wire = std.bytes.Bytes.with_capacity(1400u64)
+    let out = std.bytes.Bytes.with_capacity(1400u64)
+    let acc: u64 = 0u64
+    while b.step() {
+        try {
+            geyser_core.transport.seal_media_datagram(cipher, geyser_core.crypto.DIR_HOST_TO_CLIENT_MEDIA, hdr, payload, mut wire)?
+            let dec = geyser_core.transport.open_media_datagram(cipher, geyser_core.crypto.DIR_HOST_TO_CLIENT_MEDIA, wire.view_of(), mut out)?
+            acc = acc + dec.payload_len.to_u64()
+        } catch {
+            _ => ()
+        }
+    }
+    acc
+}

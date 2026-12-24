@@ -1,0 +1,49 @@
+Package {
+    name: "geyser_host"
+    entry: "geyser_host.main"
+    deps: [
+        Dep { name: "geyser_core", source: .Path { path: "../core" } }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "geyser_host_*",
+        ]
+        macos: Link {
+            c_sources: ["native/mac_host.m"]
+            include_dirs: ["native"]
+            c_flags: ["-fobjc-arc", "-O2"]
+            frameworks: [
+                "Foundation",
+                "CoreFoundation",
+                "CoreGraphics",
+                "CoreVideo",
+                "CoreMedia",
+                "VideoToolbox",
+                "AppKit",
+                "IOKit",
+            ]
+        }
+        windows: Link {
+            c_sources: ["native/win_host.c"]
+            include_dirs: ["native"]
+            c_flags: ["-O2", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX"]
+            libs: [
+                "d3d11",
+                "dxgi",
+                "mfplat",
+                "mf",
+                "mfuuid",
+                "ole32",
+                "avrt",
+                "ws2_32",
+                "user32",
+                "shell32",
+                "gdi32",
+                "advapi32",
+                "setupapi",
+                "iphlpapi",
+                "winmm",
+            ]
+        }
+    }
+}

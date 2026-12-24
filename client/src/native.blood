@@ -1,0 +1,93 @@
+namespace geyser_client.native
+
+// Clean Blood FFI binding to client_bridge.h (VideoToolbox + Metal + CoreAudio + Cocoa UI + GameController).
+
+shareable extern service ClientHal {
+    fn elevate_thread(realtime: i32) = "geyser_cli_elevate_thread"
+    fn tune_udp_socket(fd: i32, buf_bytes: i32, dscp_video: i32) -> i32 = "geyser_cli_tune_udp_socket"
+    fn tune_tcp_socket(fd: i32) -> i32 = "geyser_cli_tune_tcp_socket"
+    fn set_udp_broadcast(fd: i32, enable: i32) -> i32 = "geyser_cli_set_udp_broadcast"
+
+    fn video_init(width: u32, height: u32, codec: u32, hdr_enabled: i32, cas_sharpening: i32) -> i32 = "geyser_cli_video_init"
+    fn video_shutdown() = "geyser_cli_video_shutdown"
+    fn video_set_sharpening(enabled: i32) = "geyser_cli_video_set_sharpening"
+
+    fn video_decode_annexb(
+        annexb: [u8],
+        is_keyframe: i32,
+        pts_us: u64,
+        @ptr mut out_decode_us: [u32],
+        @ptr mut out_width: [u32],
+        @ptr mut out_height: [u32],
+    ) -> i32 = "geyser_cli_video_decode_annexb"
+
+    fn video_decoded_frames() -> u64 = "geyser_cli_video_decoded_frames"
+
+    fn audio_init(target_latency_ms: u32) -> i32 = "geyser_cli_audio_init"
+    fn audio_shutdown() = "geyser_cli_audio_shutdown"
+    fn audio_push_i16(samples: [i16]) = "geyser_cli_audio_push_i16"
+    fn audio_set_muted(muted: i32) = "geyser_cli_audio_set_muted"
+
+    fn input_pop(
+        @ptr mut out_kind: [u32],
+        @ptr mut out_flags: [u32],
+        @ptr mut out_a: [u32],
+        @ptr mut out_b: [u32],
+        @ptr mut out_c: [u32],
+    ) -> i32 = "geyser_cli_input_pop"
+
+    fn input_set_pointer_lock(locked: i32) = "geyser_cli_input_set_pointer_lock"
+    fn input_set_natural_scroll(translate_natural: i32) = "geyser_cli_input_set_natural_scroll"
+    fn input_apply_rumble(idx: u8, large_motor: u8, small_motor: u8) = "geyser_cli_input_apply_rumble"
+    fn input_set_cursor(
+        visible: i32,
+        system_cursor: i32,
+        w: i32,
+        h: i32,
+        hx: i32,
+        hy: i32,
+        rgba: [u8],
+    ) = "geyser_cli_input_set_cursor"
+    fn input_start_gamepads() = "geyser_cli_input_start_gamepads"
+    fn input_stop_gamepads() = "geyser_cli_input_stop_gamepads"
+
+    fn clipboard_poll(@ptr mut io_change_count: [u64], mut out_utf8: [u8]) -> i32 = "geyser_cli_clipboard_poll"
+    fn clipboard_set(utf8: [u8]) = "geyser_cli_clipboard_set"
+
+    fn ui_init(initial_diag_json: [u8]) -> i32 = "geyser_cli_ui_init"
+    fn ui_run_main_loop() = "geyser_cli_ui_run_main_loop"
+    fn ui_request_quit() = "geyser_cli_ui_request_quit"
+
+    fn ui_pop_command(
+        @ptr mut out_kind: [u32],
+        @ptr mut out_arg_u32: [u32],
+        mut out_str1: [u8],
+        @ptr mut out_str1_len: [u32],
+        mut out_str2: [u8],
+        @ptr mut out_str2_len: [u32],
+    ) -> i32 = "geyser_cli_ui_pop_command"
+
+    fn ui_set_hosts_json(json: [u8]) = "geyser_cli_ui_set_hosts_json"
+    fn ui_set_library_json(json: [u8]) = "geyser_cli_ui_set_library_json"
+    fn ui_set_artwork_file(app_id: u32, path: [u8]) = "geyser_cli_ui_set_artwork_file"
+    fn ui_set_connection_state(state: i32, status_utf8: [u8]) = "geyser_cli_ui_set_connection_state"
+    fn ui_prompt_pin(host_name: [u8], host_addr: [u8]) = "geyser_cli_ui_prompt_pin"
+    fn ui_open_stream_window(title: [u8], width: u32, height: u32, fps: u32, hdr_active: i32) = "geyser_cli_ui_open_stream_window"
+    fn ui_close_stream_window() = "geyser_cli_ui_close_stream_window"
+    fn ui_stream_should_stop() -> i32 = "geyser_cli_ui_stream_should_stop"
+
+    fn ui_update_hud(
+        fps: f32,
+        host_encode_ms: f32,
+        rtt_ms: f32,
+        decode_ms: f32,
+        bitrate_mbps: f32,
+        loss_pct: f32,
+        fec_recovered: u32,
+        dropped_frames: u64,
+        width: u32,
+        height: u32,
+        codec_utf8: [u8],
+        last_frametime_ms: f32,
+    ) = "geyser_cli_ui_update_hud"
+}

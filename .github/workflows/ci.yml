@@ -1,0 +1,38 @@
+name: Geyser Blood CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  macos-arm64:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood toolchain
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check, test, and benchmark Blood workspace
+        run: |
+          blood check --all-errors
+          blood test --show-output
+          blood bench --samples 5
+      - name: Build macOS Geyser.app bundle & run live 120Hz loopback benchmark
+        run: |
+          ./scripts/build-macos.sh
+          ./dist/bin/geyser-host --port 48984 --pin 123456 --auto-pair &
+          HOST_PID=$!
+          sleep 1
+          ./dist/bin/geyser-client --bench 127.0.0.1 48984 60 --pin 123456
+          kill $HOST_PID || true
+
+  windows-x64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Windows C11 DXGI/MF/WASAPI/ViGEm host driver compiles with MSVC/Clang
+        shell: pwsh
+        run: |
+          clang-cl /c /W3 /O2 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /Ihost/native host/native/win_host.c /Fowin_host.obj

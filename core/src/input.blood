@@ -1,0 +1,293 @@
+namespace geyser_core.input
+
+/// Compact wire-encoded low-latency input events (UDP) and complete
+/// macOS Carbon kVK_* -> Windows PS/2 Hardware Scan Code + Virtual-Key mapping.
+///
+/// Wire packet layout (before ChaCha20-Poly1305 encryption):
+///   [0..2]   "GI" magic
+///   [2]      event_kind (1=Key, 2=MouseRel, 3=MouseAbs, 4=MouseBtn, 5=MouseWheel, 6=Gamepad, 7=Rumble, 8=ReleaseAll)
+///   [3]      flags (e.g. down/up, extended scancode, controller_idx)
+///   [4..8]   session_id (u32 be)
+///   [8..12]  seq (u32 be)
+///   [12..16] arg0 (u32 be)
+///   [16..20] arg1 (u32 be)  -- optional payload bytes depending on event_kind
+///   ...
+pub const EVT_KEY: u8 = 1u8
+pub const EVT_MOUSE_REL: u8 = 2u8
+pub const EVT_MOUSE_ABS: u8 = 3u8
+pub const EVT_MOUSE_BTN: u8 = 4u8
+pub const EVT_MOUSE_WHEEL: u8 = 5u8
+pub const EVT_GAMEPAD: u8 = 6u8
+pub const EVT_RUMBLE: u8 = 7u8
+pub const EVT_RELEASE_ALL: u8 = 8u8
+
+// Key flags
+pub const KEY_FLAG_DOWN: u8 = 0x01u8
+pub const KEY_FLAG_EXTENDED: u8 = 0x02u8
+
+// Mouse button IDs
+pub const MOUSE_BTN_LEFT: u8 = 1u8
+pub const MOUSE_BTN_RIGHT: u8 = 2u8
+pub const MOUSE_BTN_MIDDLE: u8 = 3u8
+pub const MOUSE_BTN_X1: u8 = 4u8
+pub const MOUSE_BTN_X2: u8 = 5u8
+
+// Gamepad XInput button bitmask (matches Windows XINPUT_GAMEPAD_*)
+pub const GP_DPAD_UP: u16 = 0x0001u16
+pub const GP_DPAD_DOWN: u16 = 0x0002u16
+pub const GP_DPAD_LEFT: u16 = 0x0004u16
+pub const GP_DPAD_RIGHT: u16 = 0x0008u16
+pub const GP_START: u16 = 0x0010u16
+pub const GP_BACK: u16 = 0x0020u16
+pub const GP_LEFT_THUMB: u16 = 0x0040u16
+pub const GP_RIGHT_THUMB: u16 = 0x0080u16
+pub const GP_LEFT_SHOULDER: u16 = 0x0100u16
+pub const GP_RIGHT_SHOULDER: u16 = 0x0200u16
+pub const GP_GUIDE: u16 = 0x0400u16
+pub const GP_A: u16 = 0x1000u16
+pub const GP_B: u16 = 0x2000u16
+pub const GP_X: u16 = 0x4000u16
+pub const GP_Y: u16 = 0x8000u16
+
+/// Fixed 32-byte wire representation for any input event (zero-allocation encode/decode).
+pub const INPUT_PACKET_SIZE: u64 = 32u64
+
+@derive(Copy, Eq)
+pub struct InputPacket {
+    pub kind: u8
+    pub flags: u8
+    pub session_id: u32
+    pub seq: u32
+    // Interpreted per `kind`:
+    // Key:        a = scancode, b = vk_code
+    // MouseRel:   a = dx (i32 bits), b = dy (i32 bits)
+    // MouseAbs:   a = x_norm (0..65535), b = y_norm (0..65535)
+    // MouseBtn:   a = button_id, b = down (1/0)
+    // MouseWheel: a = wheel_y (i32 bits, 120=1 notch), b = wheel_x (i32 bits)
+    // Gamepad:    a = (buttons<<16 | lt<<8 | rt), b = (lx<<16 | ly), c = (rx<<16 | ry)
+    // Rumble:     a = large_motor (0..255), b = small_motor (0..255)
+    pub a: u32
+    pub b: u32
+    pub c: u32
+    pub timestamp_us: u64
+}
+
+pub fn InputPacket.encode_array(p: InputPacket) -> [u8; 32] {
+    let out: [u8; 32] = [0u8; 32]
+    out[0] = geyser_core.protocol.INPUT_MAGIC_0
+    out[1] = geyser_core.protocol.INPUT_MAGIC_1
+    out[2] = p.kind
+    out[3] = p.flags
+    geyser_core.protocol.put_u32_be(mut out, 4u64, p.session_id)
+    geyser_core.protocol.put_u32_be(mut out, 8u64, p.seq)
+    geyser_core.protocol.put_u32_be(mut out, 12u64, p.a)
+    geyser_core.protocol.put_u32_be(mut out, 16u64, p.b)
+    geyser_core.protocol.put_u32_be(mut out, 20u64, p.c)
+    geyser_core.protocol.put_u64_be(mut out, 24u64, p.timestamp_us)
+    out
+}
+
+pub fn InputPacket.decode(buf: [u8]) -> InputPacket fails { geyser_core.protocol.Error } {
+    if buf.len() < INPUT_PACKET_SIZE {
+        fail geyser_core.protocol.Error.Protocol { msg: "input packet truncated" }
+    }
+    if buf[0] != geyser_core.protocol.INPUT_MAGIC_0 || buf[1] != geyser_core.protocol.INPUT_MAGIC_1 {
+        fail geyser_core.protocol.Error.Protocol { msg: "invalid input magic" }
+    }
+    let kind = buf[2]
+    if kind < EVT_KEY || kind > EVT_RELEASE_ALL {
+        fail geyser_core.protocol.Error.Protocol { msg: "unknown input event kind" }
+    }
+    InputPacket {
+        kind
+        flags: buf[3]
+        session_id: geyser_core.protocol.get_u32_be(buf, 4u64)
+        seq: geyser_core.protocol.get_u32_be(buf, 8u64)
+        a: geyser_core.protocol.get_u32_be(buf, 12u64)
+        b: geyser_core.protocol.get_u32_be(buf, 16u64)
+        c: geyser_core.protocol.get_u32_be(buf, 20u64)
+        timestamp_us: geyser_core.protocol.get_u64_be(buf, 24u64)
+    }
+}
+
+@derive(Copy, Eq)
+pub struct GamepadState {
+    pub controller_idx: u8
+    pub buttons: u16
+    pub left_trigger: u8
+    pub right_trigger: u8
+    pub left_x: i16
+    pub left_y: i16
+    pub right_x: i16
+    pub right_y: i16
+}
+
+@overflow(wrap)
+pub fn pack_gamepad(session_id: u32, seq: u32, g: GamepadState, ts_us: u64) -> InputPacket {
+    let a = (g.buttons.to_u32() << 16u32)
+        | (g.left_trigger.to_u32() << 8u32)
+        | g.right_trigger.to_u32()
+    let b = (g.left_x.to_u16().to_u32() << 16u32) | g.left_y.to_u16().to_u32()
+    let c = (g.right_x.to_u16().to_u32() << 16u32) | g.right_y.to_u16().to_u32()
+    InputPacket {
+        kind: EVT_GAMEPAD
+        flags: g.controller_idx
+        session_id
+        seq
+        a
+        b
+        c
+        timestamp_us: ts_us
+    }
+}
+
+@overflow(wrap)
+pub fn unpack_gamepad(p: InputPacket) -> GamepadState {
+    GamepadState {
+        controller_idx: p.flags
+        buttons: ((p.a >> 16u32) & 0xFFFFu32).to_u16()
+        left_trigger: ((p.a >> 8u32) & 0xFFu32).to_u8()
+        right_trigger: (p.a & 0xFFu32).to_u8()
+        left_x: ((p.b >> 16u32) & 0xFFFFu32).to_u16().to_i16()
+        left_y: (p.b & 0xFFFFu32).to_u16().to_i16()
+        right_x: ((p.c >> 16u32) & 0xFFFFu32).to_u16().to_i16()
+        right_y: (p.c & 0xFFFFu32).to_u16().to_i16()
+    }
+}
+
+/// Windows hardware scan code + Virtual-Key pair produced from a macOS Carbon `kVK_*` keycode.
+@derive(Copy, Eq)
+pub struct WinKeyMapping {
+    pub scancode: u16
+    pub vk: u16
+    pub extended: bool
+}
+
+/// Modifier mapping mode for macOS -> Windows.
+/// - `Gaming`: Left Cmd -> Left Win, Left Ctrl -> Left Ctrl, Left Opt -> Left Alt (exact game layout)
+/// - `MacNative`: Cmd -> Windows Ctrl (so Cmd+C/V/X/Z/A/S/F feel 100% native on Mac!), Ctrl -> Left Win
+@derive(Copy, Eq)
+pub enum ModifierMode {
+    Gaming
+    MacNative
+}
+
+/// Translates a macOS virtual keycode (`NSEvent.keyCode` / Carbon `kVK_*`) to Windows Set-1 hardware scan code + VK.
+pub fn mac_keycode_to_win(mac_vk: u16, mode: ModifierMode) -> Option<WinKeyMapping> {
+    // Handle modifiers according to selected mode
+    if mac_vk == 0x37u16 {
+        // kVK_Command (Left Cmd)
+        return match mode {
+            ModifierMode.Gaming => .Some(WinKeyMapping { scancode: 0x5Bu16, vk: 0x5Bu16, extended: true }) // LWIN
+            ModifierMode.MacNative => .Some(WinKeyMapping { scancode: 0x1Du16, vk: 0xA2u16, extended: false }) // LCTRL
+        }
+    }
+    if mac_vk == 0x36u16 {
+        // kVK_RightCommand
+        return match mode {
+            ModifierMode.Gaming => .Some(WinKeyMapping { scancode: 0x5Cu16, vk: 0x5Cu16, extended: true }) // RWIN
+            ModifierMode.MacNative => .Some(WinKeyMapping { scancode: 0x1Du16, vk: 0xA3u16, extended: true }) // RCTRL
+        }
+    }
+    if mac_vk == 0x3Bu16 {
+        // kVK_Control (Left Ctrl)
+        return match mode {
+            ModifierMode.Gaming => .Some(WinKeyMapping { scancode: 0x1Du16, vk: 0xA2u16, extended: false }) // LCTRL
+            ModifierMode.MacNative => .Some(WinKeyMapping { scancode: 0x5Bu16, vk: 0x5Bu16, extended: true }) // LWIN
+        }
+    }
+
+    match mac_vk {
+        // Letters A-Z (US ANSI physical positions)
+        0x00u16 => .Some(WinKeyMapping { scancode: 0x1Eu16, vk: 0x41u16, extended: false }) // A
+        0x0Bu16 => .Some(WinKeyMapping { scancode: 0x30u16, vk: 0x42u16, extended: false }) // B
+        0x08u16 => .Some(WinKeyMapping { scancode: 0x2Eu16, vk: 0x43u16, extended: false }) // C
+        0x02u16 => .Some(WinKeyMapping { scancode: 0x20u16, vk: 0x44u16, extended: false }) // D
+        0x0Eu16 => .Some(WinKeyMapping { scancode: 0x12u16, vk: 0x45u16, extended: false }) // E
+        0x03u16 => .Some(WinKeyMapping { scancode: 0x21u16, vk: 0x46u16, extended: false }) // F
+        0x05u16 => .Some(WinKeyMapping { scancode: 0x22u16, vk: 0x47u16, extended: false }) // G
+        0x04u16 => .Some(WinKeyMapping { scancode: 0x23u16, vk: 0x48u16, extended: false }) // H
+        0x22u16 => .Some(WinKeyMapping { scancode: 0x17u16, vk: 0x49u16, extended: false }) // I
+        0x26u16 => .Some(WinKeyMapping { scancode: 0x24u16, vk: 0x4Au16, extended: false }) // J
+        0x28u16 => .Some(WinKeyMapping { scancode: 0x25u16, vk: 0x4Bu16, extended: false }) // K
+        0x25u16 => .Some(WinKeyMapping { scancode: 0x26u16, vk: 0x4Cu16, extended: false }) // L
+        0x2Eu16 => .Some(WinKeyMapping { scancode: 0x32u16, vk: 0x4Du16, extended: false }) // M
+        0x2Du16 => .Some(WinKeyMapping { scancode: 0x31u16, vk: 0x4Eu16, extended: false }) // N
+        0x1Fu16 => .Some(WinKeyMapping { scancode: 0x18u16, vk: 0x4Fu16, extended: false }) // O
+        0x23u16 => .Some(WinKeyMapping { scancode: 0x19u16, vk: 0x50u16, extended: false }) // P
+        0x0Cu16 => .Some(WinKeyMapping { scancode: 0x10u16, vk: 0x51u16, extended: false }) // Q
+        0x0Fu16 => .Some(WinKeyMapping { scancode: 0x13u16, vk: 0x52u16, extended: false }) // R
+        0x01u16 => .Some(WinKeyMapping { scancode: 0x1Fu16, vk: 0x53u16, extended: false }) // S
+        0x11u16 => .Some(WinKeyMapping { scancode: 0x14u16, vk: 0x54u16, extended: false }) // T
+        0x20u16 => .Some(WinKeyMapping { scancode: 0x16u16, vk: 0x55u16, extended: false }) // U
+        0x09u16 => .Some(WinKeyMapping { scancode: 0x2Fu16, vk: 0x56u16, extended: false }) // V
+        0x0Du16 => .Some(WinKeyMapping { scancode: 0x11u16, vk: 0x57u16, extended: false }) // W
+        0x07u16 => .Some(WinKeyMapping { scancode: 0x2Du16, vk: 0x58u16, extended: false }) // X
+        0x10u16 => .Some(WinKeyMapping { scancode: 0x15u16, vk: 0x59u16, extended: false }) // Y
+        0x06u16 => .Some(WinKeyMapping { scancode: 0x2Cu16, vk: 0x5Au16, extended: false }) // Z
+
+        // Top row digits 1-0
+        0x12u16 => .Some(WinKeyMapping { scancode: 0x02u16, vk: 0x31u16, extended: false }) // 1
+        0x13u16 => .Some(WinKeyMapping { scancode: 0x03u16, vk: 0x32u16, extended: false }) // 2
+        0x14u16 => .Some(WinKeyMapping { scancode: 0x04u16, vk: 0x33u16, extended: false }) // 3
+        0x15u16 => .Some(WinKeyMapping { scancode: 0x05u16, vk: 0x34u16, extended: false }) // 4
+        0x17u16 => .Some(WinKeyMapping { scancode: 0x06u16, vk: 0x35u16, extended: false }) // 5
+        0x16u16 => .Some(WinKeyMapping { scancode: 0x07u16, vk: 0x36u16, extended: false }) // 6
+        0x1Au16 => .Some(WinKeyMapping { scancode: 0x08u16, vk: 0x37u16, extended: false }) // 7
+        0x1Cu16 => .Some(WinKeyMapping { scancode: 0x09u16, vk: 0x38u16, extended: false }) // 8
+        0x19u16 => .Some(WinKeyMapping { scancode: 0x0Au16, vk: 0x39u16, extended: false }) // 9
+        0x1Du16 => .Some(WinKeyMapping { scancode: 0x0Bu16, vk: 0x30u16, extended: false }) // 0
+
+        // Control & punctuation keys
+        0x24u16 => .Some(WinKeyMapping { scancode: 0x1Cu16, vk: 0x0Du16, extended: false }) // Return
+        0x30u16 => .Some(WinKeyMapping { scancode: 0x0Fu16, vk: 0x09u16, extended: false }) // Tab
+        0x31u16 => .Some(WinKeyMapping { scancode: 0x39u16, vk: 0x20u16, extended: false }) // Space
+        0x33u16 => .Some(WinKeyMapping { scancode: 0x0Eu16, vk: 0x08u16, extended: false }) // Backspace
+        0x35u16 => .Some(WinKeyMapping { scancode: 0x01u16, vk: 0x1Bu16, extended: false }) // Escape
+        0x39u16 => .Some(WinKeyMapping { scancode: 0x3Au16, vk: 0x14u16, extended: false }) // CapsLock
+        0x38u16 => .Some(WinKeyMapping { scancode: 0x2Au16, vk: 0xA0u16, extended: false }) // LShift
+        0x3Cu16 => .Some(WinKeyMapping { scancode: 0x36u16, vk: 0xA1u16, extended: false }) // RShift
+        0x3Au16 => .Some(WinKeyMapping { scancode: 0x38u16, vk: 0xA4u16, extended: false }) // LAlt
+        0x3Du16 => .Some(WinKeyMapping { scancode: 0x38u16, vk: 0xA5u16, extended: true })  // RAlt
+        0x3Eu16 => .Some(WinKeyMapping { scancode: 0x1Du16, vk: 0xA3u16, extended: true })  // RCtrl
+
+        // Punctuation
+        0x1Bu16 => .Some(WinKeyMapping { scancode: 0x0Cu16, vk: 0xBDu16, extended: false }) // Minus
+        0x18u16 => .Some(WinKeyMapping { scancode: 0x0Du16, vk: 0xBBu16, extended: false }) // Equal
+        0x21u16 => .Some(WinKeyMapping { scancode: 0x1Au16, vk: 0xDBu16, extended: false }) // [
+        0x1Eu16 => .Some(WinKeyMapping { scancode: 0x1Bu16, vk: 0xDDu16, extended: false }) // ]
+        0x2Au16 => .Some(WinKeyMapping { scancode: 0x2Bu16, vk: 0xDCu16, extended: false }) // Backslash
+        0x29u16 => .Some(WinKeyMapping { scancode: 0x27u16, vk: 0xBAu16, extended: false }) // ;
+        0x27u16 => .Some(WinKeyMapping { scancode: 0x28u16, vk: 0xDEu16, extended: false }) // '
+        0x32u16 => .Some(WinKeyMapping { scancode: 0x29u16, vk: 0xC0u16, extended: false }) // Grave `
+        0x2Bu16 => .Some(WinKeyMapping { scancode: 0x33u16, vk: 0xBCu16, extended: false }) // ,
+        0x2Fu16 => .Some(WinKeyMapping { scancode: 0x34u16, vk: 0xBEu16, extended: false }) // .
+        0x2Cu16 => .Some(WinKeyMapping { scancode: 0x35u16, vk: 0xBFu16, extended: false }) // /
+
+        // Arrows & Navigation (extended scan codes)
+        0x7Bu16 => .Some(WinKeyMapping { scancode: 0x4Bu16, vk: 0x25u16, extended: true }) // Left
+        0x7Cu16 => .Some(WinKeyMapping { scancode: 0x4Du16, vk: 0x27u16, extended: true }) // Right
+        0x7Du16 => .Some(WinKeyMapping { scancode: 0x50u16, vk: 0x28u16, extended: true }) // Down
+        0x7Eu16 => .Some(WinKeyMapping { scancode: 0x48u16, vk: 0x26u16, extended: true }) // Up
+        0x73u16 => .Some(WinKeyMapping { scancode: 0x47u16, vk: 0x24u16, extended: true }) // Home
+        0x77u16 => .Some(WinKeyMapping { scancode: 0x4Fu16, vk: 0x23u16, extended: true }) // End
+        0x74u16 => .Some(WinKeyMapping { scancode: 0x49u16, vk: 0x21u16, extended: true }) // PageUp
+        0x79u16 => .Some(WinKeyMapping { scancode: 0x51u16, vk: 0x22u16, extended: true }) // PageDown
+        0x75u16 => .Some(WinKeyMapping { scancode: 0x53u16, vk: 0x2Eu16, extended: true }) // ForwardDelete
+
+        // Function keys F1-F12
+        0x7Au16 => .Some(WinKeyMapping { scancode: 0x3Bu16, vk: 0x70u16, extended: false }) // F1
+        0x78u16 => .Some(WinKeyMapping { scancode: 0x3Cu16, vk: 0x71u16, extended: false }) // F2
+        0x63u16 => .Some(WinKeyMapping { scancode: 0x3Du16, vk: 0x72u16, extended: false }) // F3
+        0x76u16 => .Some(WinKeyMapping { scancode: 0x3Eu16, vk: 0x73u16, extended: false }) // F4
+        0x60u16 => .Some(WinKeyMapping { scancode: 0x3Fu16, vk: 0x74u16, extended: false }) // F5
+        0x61u16 => .Some(WinKeyMapping { scancode: 0x40u16, vk: 0x75u16, extended: false }) // F6
+        0x62u16 => .Some(WinKeyMapping { scancode: 0x41u16, vk: 0x76u16, extended: false }) // F7
+        0x64u16 => .Some(WinKeyMapping { scancode: 0x42u16, vk: 0x77u16, extended: false }) // F8
+        0x65u16 => .Some(WinKeyMapping { scancode: 0x43u16, vk: 0x78u16, extended: false }) // F9
+        0x6Du16 => .Some(WinKeyMapping { scancode: 0x44u16, vk: 0x79u16, extended: false }) // F10
+        0x67u16 => .Some(WinKeyMapping { scancode: 0x57u16, vk: 0x7Au16, extended: false }) // F11
+        0x6Fu16 => .Some(WinKeyMapping { scancode: 0x58u16, vk: 0x7Bu16, extended: false }) // F12
+        _ => .None
+    }
+}
