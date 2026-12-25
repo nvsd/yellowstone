@@ -23,6 +23,16 @@ pub enum Msg {
     SetCap(u64)
     RedeemKey { value: str }
     Redeem
+    Menu(u64)
+    CloseLayer
+    CrashOpen
+    SendReport
+    Channel(u64, u64)
+    LibView(u64)
+    ToggleDiscord
+    SyncRoles
+    MoveUp(u64)
+    MoveDown(u64)
     Quit
 }
 
@@ -39,6 +49,12 @@ pub struct State {
     store_drm: bool = false
     redeem_key: str = ""
     redeem_note: str = ""
+    menu_open: bool = false
+    menu_game: u64 = 0
+    crash_open: bool = false
+    report_sent: bool = false
+    lib_grid: bool = false
+    roles_synced: bool = false
 }
 
 pub fn State.new() -> State { State { eng: Engine.demo() } }
@@ -58,6 +74,7 @@ priv fn act(mut g: Game) {
 }
 
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if !(msg is .Menu(_)) { s.menu_open = false }
     match msg {
         .Go(p) => s.page = p
         .Open(i) => {
@@ -77,7 +94,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                     if s.eng.games[i].price_cents == 0 { s.eng.games[i].owned = true } else { s.eng.games[i].pending = true }
                 } else if s.eng.games[i].state is .Downloading {
                     s.eng.games[i].paused = !s.eng.games[i].paused
-                } else {
+                } else if !(s.eng.offline_mode && needs_network(s.eng.games[i].state)) {
                     act(mut s.eng.games[i])
                 }
             }
@@ -103,8 +120,34 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             // The stand-in never accepts a key: only the server can verify one.
             s.redeem_note = if s.redeem_key.len() == 0 { "Enter a key first." } else { "Keys are checked by the server. Connect the engine to redeem." }
         }
+        .Menu(i) => {
+            s.menu_game = i
+            s.menu_open = true
+        }
+        .CloseLayer => {
+            s.menu_open = false
+            s.crash_open = false
+        }
+        .CrashOpen => {
+            s.crash_open = true
+            s.report_sent = false
+        }
+        // Sending needs the engine and the game's support endpoint. Nothing leaves the PC here.
+        .SendReport => s.report_sent = false
+        .Channel(i, c) => { if i < s.eng.games.len() { s.eng.games[i].channel = if c == 1 { "beta" } else { "main" } } }
+        .LibView(i) => s.lib_grid = i == 1
+        .ToggleDiscord => {
+            s.eng.discord_linked = !s.eng.discord_linked
+            s.roles_synced = false
+        }
+        .SyncRoles => s.roles_synced = s.eng.discord_linked
+        .MoveUp(i) => s.eng.move_queue(i, true)
+        .MoveDown(i) => s.eng.move_queue(i, false)
         .ToggleOffline => s.eng.offline_mode = !s.eng.offline_mode
         .Quit => cmds.quit()
     }
     move cmds
 }
+
+/// Install, Update and Repair need the server; they are disabled in offline mode.
+pub fn needs_network(st: InstallState) -> bool { st is .NotInstalled || st is .UpdateAvailable || st is .Corrupted }
