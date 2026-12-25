@@ -127,37 +127,6 @@ pub fn installed(data_dir: str, slug: str) -> Option<og_engine.plan.Manifest> ne
     try { .Some(std.json.decode<og_engine.plan.Manifest>(t)?) } catch { std.json.Bad { .. } => .None }
 }
 
-priv fn run_steps(src: Source, m: og_engine.plan.Manifest, plan: og_engine.plan.Plan, todo: Vec<u64>, root: str, staging: str, data_dir: str, mut part: og_engine.plan.Partial, mut q: og_engine.queue.Queue) needs { std.sys.Fs, std.sys.Clock, og_engine.native.Http, og_engine.native.Ossl } fails { InstallError } {
-    for i in todo {
-        let c = og_engine.plan.ChunkRef { id: plan.steps[i].chunk.id.clone(), offset: plan.steps[i].chunk.offset, len: plan.steps[i].chunk.len }
-        let bytes: Vec<u8> = []
-        let reused = false
-        match plan.steps[i].reuse {
-            .Some(s) => {
-                let got = std.bytes.Bytes.with_capacity(s.len)
-                let ok = try { og_engine.store.read_chunk(root, s.path, s.offset, s.len, mut got)?; true } catch { std.sys.IoError { .. } => false }
-                if ok && chunk_matches(c, got) {
-                    bytes = std.bytes.Bytes.into_vec(move got)
-                    reused = true
-                }
-            }
-            .None => {}
-        }
-        if !reused {
-            // Local copy missing or damaged: fall back to the source.
-            bytes = fetch_chunk_bytes(src, c, q.cap_bps)?
-            if !chunk_matches(c, bytes) {
-                fail InstallError.BadChunk { id: c.id.clone() }
-            }
-        }
-        let exec = file_is_exec(m, plan.steps[i].path)
-        try { og_engine.store.write_chunk(staging, plan.steps[i].path, c.offset, bytes, exec)? } catch { std.sys.IoError { path, .. } => fail InstallError.Disk { path } }
-        og_engine.plan.mark_done(mut part, plan.steps[i])
-        try { og_engine.store.save_partial(data_dir, part)? } catch { std.sys.IoError { path, .. } => fail InstallError.Disk { path } }
-        og_engine.queue.record_chunk(mut q, m.slug, c.len, reused)
-    }
-}
-
 /// Checks every chunk of an installed build on disk. Returns the keys
 /// (og_engine.plan.bad_key) of chunks that are missing or damaged.
 pub fn verify(root: str, m: og_engine.plan.Manifest) -> Vec<str> needs { std.sys.Fs, og_engine.native.Ossl } {
@@ -174,15 +143,45 @@ pub fn verify(root: str, m: og_engine.plan.Manifest) -> Vec<str> needs { std.sys
     bad
 }
 
+priv fn copy_source(src: Source) -> Source {
+    match src {
+        Source.Https { base, token } => Source.Https { base: base.clone(), token: token.clone() }
+        Source.LocalDir { dir } => Source.LocalDir { dir: dir.clone() }
+    }
+}
+
 priv fn staging_dir(root: str) -> str {
     "${root}.og-staging"
 }
 
-/// Installs or updates a game. Files are built in a staging folder beside the
-/// install folder (reusing chunks from the installed build), verified, and
-/// only then moved into place; files the new build dropped are pruned.
-/// An interrupted run resumes from the saved partial state.
-pub fn run(src: Source, slug: str, channel: str, version: str, publisher_pk: [u8], root: str, data_dir: str, mut q: og_engine.queue.Queue) -> og_engine.plan.Manifest needs { std.sys.Fs, std.sys.Clock, og_engine.native.Http, og_engine.native.Ossl } fails { InstallError } {
+/// An install in progress. Create with `begin`, then call `step` until it
+/// returns Done or Stopped.
+pub struct Job {
+    pub src: Source
+    pub manifest: og_engine.plan.Manifest
+    pub plan: og_engine.plan.Plan
+    /// Indexes into plan.steps still to do, and how many of them are done.
+    pub todo: Vec<u64>
+    pub next: u64
+    pub root: str
+    pub data_dir: str
+    pub partial: og_engine.plan.Partial
+}
+
+@derive(Copy, Eq)
+pub enum Progress {
+    /// A chunk was written; call `step` again.
+    More
+    /// The build is verified and in place; the queue item is Ready.
+    Done
+    /// Paused (state kept, call `step` again after resume) or cancelled
+    /// (queue item gone; staged files and saved state were deleted).
+    Stopped
+}
+
+/// Fetches and verifies the manifest and plans the work. Nothing in the
+/// install folder is touched. If `slug` is in the queue its totals are set.
+pub fn begin(src: Source, slug: str, channel: str, version: str, publisher_pk: [u8], root: str, data_dir: str, mut q: og_engine.queue.Queue) -> Job needs { std.sys.Fs, std.sys.Clock, og_engine.native.Http, og_engine.native.Ossl } fails { InstallError } {
     let signed = fetch_manifest_bytes(src, slug, channel, version)?
     let m = open_manifest(signed, publisher_pk, slug, channel, version)?
     let old = installed(data_dir, slug)
@@ -194,42 +193,121 @@ pub fn run(src: Source, slug: str, channel: str, version: str, publisher_pk: [u8
         }
         .None => {}
     }
-    let staging = staging_dir(root)
     let part = match og_engine.store.load_partial(data_dir, slug) {
         .Some(p) => if p.version == m.version { p } else { og_engine.plan.new_partial(m) }
         .None => og_engine.plan.new_partial(m)
     }
     if part.done.is_empty() {
         // Fresh attempt: never trust leftovers from another version.
+        let staging = staging_dir(root)
         try { if std.sys.Fs.exists(staging)? { std.sys.Fs.remove_tree(staging)? } } catch { std.sys.IoError { path, .. } => fail InstallError.Disk { path } }
     }
     let todo = og_engine.plan.remaining(plan, m, part)
-    run_steps(src, m, plan, todo, root, staging, data_dir, mut part, mut q)?
+    Job { src: copy_source(src), manifest: m, plan, todo, next: 0u64, root: root.clone(), data_dir: data_dir.clone(), partial: part }
+}
+
+priv fn one_chunk(mut job: Job, mut q: og_engine.queue.Queue) needs { std.sys.Fs, std.sys.Clock, og_engine.native.Http, og_engine.native.Ossl } fails { InstallError } {
+    let i = job.todo[job.next]
+    let c = og_engine.plan.ChunkRef { id: job.plan.steps[i].chunk.id.clone(), offset: job.plan.steps[i].chunk.offset, len: job.plan.steps[i].chunk.len }
+    let bytes: Vec<u8> = []
+    let reused = false
+    match job.plan.steps[i].reuse {
+        .Some(s) => {
+            let got = std.bytes.Bytes.with_capacity(s.len)
+            let ok = try { og_engine.store.read_chunk(job.root, s.path, s.offset, s.len, mut got)?; true } catch { std.sys.IoError { .. } => false }
+            if ok && chunk_matches(c, got) {
+                bytes = std.bytes.Bytes.into_vec(move got)
+                reused = true
+            }
+        }
+        .None => {}
+    }
+    if !reused {
+        // Local copy missing or damaged: fall back to the source.
+        bytes = fetch_chunk_bytes(job.src, c, q.cap_bps)?
+        if !chunk_matches(c, bytes) {
+            fail InstallError.BadChunk { id: c.id.clone() }
+        }
+    }
+    let exec = file_is_exec(job.manifest, job.plan.steps[i].path)
+    try { og_engine.store.write_chunk(staging_dir(job.root), job.plan.steps[i].path, c.offset, bytes, exec)? } catch { std.sys.IoError { path, .. } => fail InstallError.Disk { path } }
+    og_engine.plan.mark_done(mut job.partial, job.plan.steps[i])
+    try { og_engine.store.save_partial(job.data_dir, job.partial)? } catch { std.sys.IoError { path, .. } => fail InstallError.Disk { path } }
+    og_engine.queue.record_chunk(mut q, job.manifest.slug, c.len, reused)
+    job.next += 1u64
+}
+
+priv fn finish(job: Job, mut q: og_engine.queue.Queue) needs { std.sys.Fs, og_engine.native.Ossl } fails { InstallError } {
+    let staging = staging_dir(job.root)
+    let slug = job.manifest.slug.clone()
     // Verify the complete staged build before it replaces anything.
-    let bad = verify(staging, m)
+    let bad = verify(staging, job.manifest)
     if !bad.is_empty() {
-        og_engine.store.clear_partial(data_dir, slug)
+        og_engine.store.clear_partial(job.data_dir, slug)
         og_engine.queue.finish_verify(mut q, slug, false)
         fail InstallError.BadChunk { id: bad[0].clone() }
     }
     try {
-        std.sys.Fs.make_dir_all(root)?
-        for f in m.files {
-            let dst = og_engine.paths.safe_join(root, f.path)?
+        std.sys.Fs.make_dir_all(job.root)?
+        for f in job.manifest.files {
+            let dst = og_engine.paths.safe_join(job.root, f.path)?
             std.sys.Fs.make_dir_all(std.path.parent(dst)?)?
             std.sys.Fs.rename(og_engine.paths.safe_join(staging, f.path)?, dst)?
         }
-        og_engine.store.prune(root, plan.prune)?
+        og_engine.store.prune(job.root, job.plan.prune)?
         std.sys.Fs.remove_tree(staging)?
-        std.sys.Fs.make_dir_all("${data_dir}/installed")?
-        std.sys.Fs.write_atomic(installed_path(data_dir, slug), std.json.encode(m))?
+        std.sys.Fs.make_dir_all("${job.data_dir}/installed")?
+        std.sys.Fs.write_atomic(installed_path(job.data_dir, slug), std.json.encode(job.manifest))?
     } catch {
         std.sys.IoError { path, .. } => fail InstallError.Disk { path }
-        _ => fail InstallError.Disk { path: root.clone() }
+        _ => fail InstallError.Disk { path: job.root.clone() }
     }
-    og_engine.store.clear_partial(data_dir, slug)
-    og_engine.queue.finish_verify(mut q, slug, true)
-    m
+    og_engine.store.clear_partial(job.data_dir, slug)
+    let _ = og_engine.queue.finish_verify(mut q, slug, true)
+}
+
+/// Does one unit of work: one chunk, or the final verify-and-swap. Pause and
+/// cancel are read from the queue before each chunk, so the caller only needs
+/// to hold the queue for the length of one call.
+/// `tracked` says whether the game has a queue item (false for a direct run).
+pub fn step(mut job: Job, mut q: og_engine.queue.Queue, tracked: bool) -> Progress needs { std.sys.Fs, std.sys.Clock, og_engine.native.Http, og_engine.native.Ossl } fails { InstallError } {
+    if tracked {
+        match og_engine.queue.index_of(q, job.manifest.slug) {
+            .None => {
+                // Cancelled: throw away staged files and saved state.
+                let staging = staging_dir(job.root)
+                try { if std.sys.Fs.exists(staging)? { std.sys.Fs.remove_tree(staging)? } } catch { std.sys.IoError { .. } => {} }
+                og_engine.store.clear_partial(job.data_dir, job.manifest.slug)
+                return Progress.Stopped
+            }
+            .Some(i) => {
+                if q.items[i].paused {
+                    return Progress.Stopped
+                }
+            }
+        }
+    }
+    if job.next < job.todo.len() {
+        one_chunk(mut job, mut q)?
+        return Progress.More
+    }
+    finish(job, mut q)?
+    Progress.Done
+}
+
+/// Installs or updates a game in one blocking call. Files are built in a
+/// staging folder beside the install folder (reusing chunks from the
+/// installed build), verified, and only then moved into place; files the new
+/// build dropped are pruned. An interrupted run resumes from saved state.
+/// For a UI, use `begin` and `step` instead so it can pause and cancel.
+pub fn run(src: Source, slug: str, channel: str, version: str, publisher_pk: [u8], root: str, data_dir: str, mut q: og_engine.queue.Queue) -> og_engine.plan.Manifest needs { std.sys.Fs, std.sys.Clock, og_engine.native.Http, og_engine.native.Ossl } fails { InstallError } {
+    let job = begin(src, slug, channel, version, publisher_pk, root, data_dir, mut q)?
+    loop {
+        if step(mut job, mut q, false)? == Progress.Done {
+            break
+        }
+    }
+    job.manifest
 }
 
 /// Verify/Repair: re-fetches only the chunks that fail their hash and writes
@@ -250,4 +328,60 @@ pub fn repair(src: Source, root: str, m: og_engine.plan.Manifest, cap_bps: u64) 
         try { og_engine.store.set_len(root, f.path, f.size)? } catch { std.sys.IoError { path, .. } => fail InstallError.Disk { path } }
     }
     fixed
+}
+
+// ---- Sample depot builder (demos and tests only) ---------------------------
+
+pub struct SampleFile {
+    pub path: str
+    pub executable: bool
+    /// Each entry becomes one chunk of the file.
+    pub parts: Vec<str>
+}
+
+/// Writes a signed build into a local depot folder that `Source.LocalDir`
+/// can install from, and returns the publisher public key to verify it with.
+/// A fresh ML-DSA-65 key is made for every call and its private half is
+/// thrown away, so this is for demos and tests, not for publishing.
+/// Fails with Untrusted when this machine's OpenSSL cannot sign.
+pub fn publish_sample(depot: str, slug: str, channel: str, version: str, files: Vec<SampleFile>) -> Vec<u8> needs { std.sys.Fs, og_engine.native.Ossl } fails { InstallError } {
+    if !og_engine.trust.pq_ready() {
+        fail InstallError.Untrusted { why: "this OpenSSL cannot sign with ML-DSA-65 (needs 3.5 or newer)" }
+    }
+    let entries: Vec<og_engine.plan.FileEntry> = []
+    try {
+        std.sys.Fs.make_dir_all("${depot}/chunks")?
+        for f in files {
+            let chunks: Vec<og_engine.plan.ChunkRef> = []
+            let at: u64 = 0u64
+            for part in f.parts {
+                let bytes = std.bytes.of_str(part)
+                let id = og_engine.trust.sha256_hex(bytes)?
+                std.sys.Fs.write("${depot}/chunks/${id}", bytes)?
+                chunks.push(og_engine.plan.ChunkRef { id, offset: at, len: bytes.len() })
+                at += bytes.len()
+            }
+            entries.push(og_engine.plan.FileEntry { path: f.path.clone(), size: at, executable: f.executable, chunks })
+        }
+    } catch {
+        std.sys.IoError { path, .. } => fail InstallError.Disk { path }
+        og_engine.trust.TrustError.NotVerified { why } => fail InstallError.Untrusted { why }
+    }
+    let m = og_engine.plan.Manifest { slug: slug.clone(), channel: channel.clone(), version: version.clone(), files: entries }
+    if !og_engine.plan.manifest_shape_ok(m) {
+        fail InstallError.Untrusted { why: "sample files have unsafe paths or empty parts" }
+    }
+    let body = std.json.encode(m)
+    let pk = std.Vec.zeroed_u8(og_engine.trust.MLDSA65_PK_LEN)
+    let sig = std.Vec.zeroed_u8(og_engine.trust.MLDSA65_SIG_LEN)
+    if og_engine.native.Ossl.mldsa65_keygen_sign(body, mut pk, mut sig) != 1 {
+        fail InstallError.Untrusted { why: "signing failed" }
+    }
+    let env = SignedManifestV1 { format: FORMAT_V1, manifest: body, signature_b64: std.enc.base64_str(sig, std.enc.Base64.Standard) }
+    let dir = "${depot}/${slug}/${channel}/${version}"
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write("${dir}/manifest", std.bytes.of_str(std.json.encode(env)))?
+    } catch { std.sys.IoError { path, .. } => fail InstallError.Disk { path } }
+    pk
 }

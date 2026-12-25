@@ -1,0 +1,327 @@
+/// Store browse (`/`) and search (`/search`): the catalogue with the spec's filters
+/// (query, OS, DRM-free, price, tag), collections, sorting and every empty state.
+namespace og.web
+
+/// A query string built from `pairs`, leaving out empty values. Starts with `?` unless empty.
+pub fn qs(pairs: Vec<(str, str)>) -> str {
+    let s: str = ""
+    for p in pairs {
+        if p.1.len() == 0 { continue }
+        s.push(if s.len() == 0 { "?" } else { "&amp;" })
+        s.push("${p.0}=${enc(p.1)}")
+    }
+    s
+}
+
+/// Whole percent taken off, or 0 when the game is not discounted.
+pub fn discount_pct(g: Game) -> u64 {
+    if g.was_cents <= g.price_cents || g.was_cents == 0 { return 0 }
+    (g.was_cents - g.price_cents) * 100 / g.was_cents
+}
+
+/// The price, with the struck-through list price and a discount badge when on sale.
+pub fn price_html(g: Game, size: str) -> str {
+    let s: str = "<span class='og-price og-price--${size}'><span class='mono og-price__now'>${money(g.price_cents)}</span>"
+    let off: u64 = discount_pct(g)
+    if off > 0 {
+        s.push("<s class='mono'>${money(g.was_cents)}</s><span class='badge mono'><span class='dot dot--ok'></span>-${off}%</span>")
+    }
+    s.push("</span>")
+    s
+}
+
+pub fn cta_label(g: Game) -> str {
+    if g.price_cents == 0 { "Claim" } else { "Buy" }
+}
+
+pub fn os_line(g: Game) -> str {
+    let s: str = ""
+    for os in g.os {
+        if s.len() > 0 { s.push(", ") }
+        s.push(os_label(os))
+    }
+    s
+}
+
+priv fn first_tag(g: Game) -> str {
+    if g.tags.len() > 0 { esc(g.tags[0]) } else { "" }
+}
+
+priv fn seg_a(href: str, label: str, on: bool) -> str {
+    let pressed: str = if on { "true" } else { "false" }
+    "<a class='seg__item' aria-pressed='${pressed}' href='${href}'>${label}</a>"
+}
+
+priv fn chip_a(href: str, label: str, on: bool) -> str {
+    let pressed: str = if on { "true" } else { "false" }
+    "<a class='chip' aria-pressed='${pressed}' href='${href}'>${label}</a>"
+}
+
+priv fn all_tags(all: Vec<Game>) -> Vec<str> {
+    let tags: Vec<str> = []
+    for g in all {
+        for t in g.tags {
+            if !tags.contains(t) { tags.push(t.clone()) }
+        }
+    }
+    tags
+}
+
+priv fn in_collection(g: Game, tab: str) -> bool {
+    if tab == "sale" { return discount_pct(g) > 0 }
+    if tab == "free" { return g.price_cents == 0 }
+    if tab == "drm-free" { return g.drm_mode == "DrmFree" }
+    true
+}
+
+priv fn grid_card(g: Game) -> str {
+    let href: str = "/g/${enc(g.slug)}"
+    let off: u64 = discount_pct(g)
+    let s: str = "<article class='tray og-gcard'><a class='og-art' href='${href}' aria-label='${esc(g.title)}' style='${art_style(g)}'>"
+    if off > 0 { s.push("<span class='badge mono og-art__badge'><span class='dot dot--ok'></span>-${off}%</span>") }
+    s.push("</a><div class='card og-gcard__body'><div><a class='og-title' href='${href}'>${esc(g.title)}</a><div class='t-small muted truncate'>${esc(g.developer)} · ${first_tag(g)}</div>")
+    s.push("<div class='og-pills og-gcard__pills'><span class='tag'>${os_line(g)}</span><span class='tag'>${drm_label(g.drm_mode)}</span></div></div>")
+    s.push("<div class='og-gcard__foot'>${price_html(g, "md")}<a class='btn btn--primary' href='${href}'>${cta_label(g)}</a></div></div></article>")
+    s
+}
+
+/// `/`: featured game, sale and redeem cards, then the catalogue by collection and tag.
+pub fn home_page(ctx: Ctx, req: http.Request) -> http.Response needs { Backend } {
+    // Older links and the launcher send searches to `/`; they belong to the search page.
+    if query(req, "q").len() > 0 || query(req, "os").len() > 0 || query(req, "price").len() > 0 || query(req, "drm_free").len() > 0 {
+        return redirect("/search${qs([("q", query(req, "q")), ("os", query(req, "os")), ("price", query(req, "price")), ("drm_free", query(req, "drm_free")), ("tag", query(req, "tag"))]).replace("&amp;", "&")}")
+    }
+    let all: Vec<Game> = Backend.games(GameQuery {}) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let tab: str = query(req, "tab")
+    let tag: str = query(req, "tag")
+    let s: str = notice(req)
+    s.push("<h1 class='sr-only'>Store</h1>")
+    if all.len() == 0 {
+        s.push("<section class='tray'><div class='card og-empty'><p class='t-title'>The store is empty</p><p class='muted'>No games have been published yet. If you have a key, you can still redeem it.</p><a class='btn' href='/redeem'>Redeem a key</a></div></section>")
+        return html(200, shell(ctx, "Store", "/", "", s))
+    }
+    // Featured: the first four listings, one at a time.
+    let n_feat: u64 = if all.len() < 4 { all.len() } else { 4 }
+    let fi: u64 = (std.num.parse_u64(query(req, "f")) ?? 0) % n_feat
+    let f: Game = all[fi].clone()
+    let fhref: str = "/g/${enc(f.slug)}"
+    let keep: str = qs([("tab", tab.clone()), ("tag", tag.clone())])
+    let join: str = if keep.len() == 0 { "?" } else { "${keep}&amp;" }
+    let prev: u64 = (fi + n_feat - 1) % n_feat
+    let next: u64 = (fi + 1) % n_feat
+    s.push("<div class='og-lead'><section class='tray og-feat' aria-label='Featured'><div class='card og-feat__card'><a class='og-feat__art' href='${fhref}' aria-label='${esc(f.title)}' style='${art_style(f)}'></a><div class='og-feat__text'>${eyebrow("violet", "Featured this week")}")
+    s.push("<h2 class='og-feat__title'><a href='${fhref}'>${esc(f.title)}</a></h2><p class='muted og-feat__blurb'>${esc(f.description)}</p><div class='og-pills'><span class='tag'>${first_tag(f)}</span><span class='tag'>${esc(f.developer)}</span><span class='badge'><span class='dot dot--ok'></span>${drm_label(f.drm_mode)}</span></div>")
+    s.push("<div class='og-feat__price'>${price_html(f, "xl")}</div><div class='og-two-btn'><a class='btn btn--primary btn--xl' href='${fhref}'><span class='truncate'>${cta_label(f)} ${esc(f.title)}</span></a><a class='btn btn--xl' href='${fhref}'>View game</a></div></div></div>")
+    s.push("<div class='og-pager'><span class='mono muted t-small'>${fi + 1} / ${n_feat}</span><a class='icon-btn' href='/${join}f=${prev}' aria-label='Previous featured game'><span class='i i-chevron-left' aria-hidden='true'></span></a><a class='icon-btn' href='/${join}f=${next}' aria-label='Next featured game'><span class='i i-chevron-right' aria-hidden='true'></span></a></div></section>")
+    let on_sale: u64 = 0
+    let best: u64 = 0
+    for g in all {
+        let off: u64 = discount_pct(g)
+        if off > 0 { on_sale += 1 }
+        if off > best { best = off }
+    }
+    s.push("<div class='og-lead__side'>")
+    if on_sale > 0 {
+        let noun: str = if on_sale == 1 { "game" } else { "games" }
+        s.push("<section class='tray og-side-card'><div class='tray__head'>${eyebrow("info", "On sale now")}</div><div class='card og-stack'><div class='og-split'><span class='mono og-big'>${on_sale} ${noun}</span><span class='badge mono'><span class='dot dot--ok'></span>up to -${best}%</span></div><p class='muted'>Developers set their own prices. Checkout happens on the developer's site.</p><div><a class='btn' href='/?tab=sale#browse'>See what's on sale</a></div></div></section>")
+    }
+    s.push("<section class='tray og-side-card'><div class='tray__head'>${eyebrow("danger", "Have a key?")}</div><div class='card og-stack'><div class='mono og-key-hint'>XXXXX-XXXXX-XXXXX</div><p class='muted'>Keys from a developer, bundle or giveaway add the game to your library.</p><div><a class='btn' href='/redeem'>Redeem a key</a></div></div></section></div></div>")
+    // Collections and tags.
+    s.push("<div class='og-bar' id='browse'><div class='seg' role='group' aria-label='Collection'>")
+    s.push(seg_a("/${qs([("tag", tag.clone())])}#browse", "All games", tab.len() == 0))
+    if on_sale > 0 { s.push(seg_a("/${qs([("tab", "sale"), ("tag", tag.clone())])}#browse", "On sale", tab == "sale")) }
+    s.push(seg_a("/${qs([("tab", "free"), ("tag", tag.clone())])}#browse", "Free", tab == "free"))
+    s.push(seg_a("/${qs([("tab", "drm-free"), ("tag", tag.clone())])}#browse", "DRM-free", tab == "drm-free"))
+    s.push("</div><div class='og-pills' role='group' aria-label='Tag'>")
+    s.push(chip_a("/${qs([("tab", tab.clone())])}#browse", "All", tag.len() == 0))
+    for t in all_tags(all) {
+        let on: bool = t == tag
+        let to: str = if on { "" } else { t.clone() }
+        s.push(chip_a("/${qs([("tab", tab.clone()), ("tag", to)])}#browse", esc(t), on))
+    }
+    s.push("</div></div>")
+    let shown: u64 = 0
+    let grid: str = ""
+    for g in all {
+        if !in_collection(g, tab) { continue }
+        if tag.len() > 0 && !g.tags.contains(tag) { continue }
+        shown += 1
+        grid.push(grid_card(g))
+    }
+    if shown == 0 {
+        s.push("<div class='tray'><div class='card og-empty'><p class='t-title'>Nothing in this collection with that tag</p><p class='muted'>Pick another tag, or look at the whole store.</p><a class='btn' href='/#browse'>Clear filters</a></div></div>")
+    } else {
+        s.push("<div class='og-grid'>${grid}</div>")
+    }
+    html(200, shell(ctx, "Store", "/", "", s))
+}
+
+/// What the search page was asked for.
+priv struct SearchState {
+    q: str
+    sort: str
+    price: str
+    tag: str
+    os: str
+    drm_free: bool
+}
+
+priv fn pick(k: str, key: str, value: str, cur: str) -> str {
+    if k == key { value.clone() } else { cur.clone() }
+}
+
+/// The search URL for `st` with one field replaced.
+priv fn search_url(st: SearchState, key: str, value: str) -> str {
+    let drm: str = if st.drm_free { "1" } else { "" }
+    "/search${qs([("q", pick("q", key, value, st.q)), ("sort", pick("sort", key, value, st.sort)), ("price", pick("price", key, value, st.price)), ("tag", pick("tag", key, value, st.tag)), ("os", pick("os", key, value, st.os)), ("drm_free", pick("drm_free", key, value, drm))])}"
+}
+
+priv fn sort_label(sort: str) -> str {
+    if sort == "price-low" { return "Price: low to high" }
+    if sort == "price-high" { return "Price: high to low" }
+    if sort == "rating" { return "Best reviewed" }
+    if sort == "title" { return "Title" }
+    "Relevance"
+}
+
+/// True when `a` should come before `b` under `sort`.
+priv fn before(a: Game, b: Game, sort: str) -> bool {
+    if sort == "price-low" { return a.price_cents < b.price_cents }
+    if sort == "price-high" { return a.price_cents > b.price_cents }
+    if sort == "rating" {
+        if a.review_count == 0 { return false }
+        if b.review_count == 0 { return true }
+        return a.rating > b.rating
+    }
+    if sort == "title" { return std.text.ascii_lower_str(a.title) < std.text.ascii_lower_str(b.title) }
+    false
+}
+
+/// `games` in `sort` order. A stable insertion sort: catalogues pages are short.
+pub fn sorted_games(games: Vec<Game>, sort: str) -> Vec<Game> {
+    let out: Vec<Game> = []
+    for g in games {
+        let at: u64 = out.len()
+        while at > 0 && before(g, out[at - 1], sort) {
+            at -= 1
+        }
+        out.insert(at, g.clone()) catch { std.NotFound {} => out.push(g.clone()) }
+    }
+    out
+}
+
+priv fn sort_item(st: SearchState, value: str, sub: str) -> str {
+    let on: bool = st.sort == value || (value == "" && sort_label(st.sort) == "Relevance")
+    let checked: str = if on { "true" } else { "false" }
+    let tick: str = if on { "<span class='i i-check' aria-hidden='true'></span>" } else { "" }
+    "<a class='menu__item og-menu2' role='menuitemradio' aria-checked='${checked}' href='${search_url(st, "sort", value)}'><span class='og-grow'><span class='og-block'>${sort_label(value)}</span><span class='og-block t-small muted'>${sub}</span></span>${tick}</a>"
+}
+
+priv fn result_row(g: Game) -> str {
+    let href: str = "/g/${enc(g.slug)}"
+    let s: str = "<article class='card og-result'><a class='og-art og-art--sm' href='${href}' aria-label='${esc(g.title)}' style='${art_style(g)}'></a><div class='og-result__main'><a class='og-title' href='${href}'>${esc(g.title)}</a><div class='t-small muted truncate'>${esc(g.developer)} · ${first_tag(g)}</div><div class='og-pills og-result__pills'>"
+    if g.review_count > 0 { s.push("<span class='badge mono'><span class='dot dot--info'></span>${g.rating}% positive</span>") }
+    s.push("<span class='tag'>${os_line(g)}</span>")
+    if g.drm_mode == "DrmFree" { s.push("<span class='badge'><span class='dot dot--ok'></span>DRM-free</span>") }
+    s.push("</div></div><div class='og-result__price'><div class='mono og-result__now'>${money(g.price_cents)}</div>")
+    if discount_pct(g) > 0 { s.push("<s class='mono t-caption muted'>${money(g.was_cents)}</s>") }
+    s.push("</div><a class='btn btn--primary og-result__cta' href='${href}'>${cta_label(g)}</a></article>")
+    s
+}
+
+/// `/search`: `GET /api/games?q=&drm_free=&os=` plus price, tag and sort.
+pub fn search_page(ctx: Ctx, req: http.Request) -> http.Response needs { Backend } {
+    let st: SearchState = SearchState {
+        q: query(req, "q"),
+        sort: query(req, "sort"),
+        price: query(req, "price"),
+        tag: query(req, "tag"),
+        os: query(req, "os"),
+        drm_free: query(req, "drm_free") == "1",
+    }
+    let found: Vec<Game> = Backend.games(GameQuery { q: st.q.clone(), os: st.os.clone(), drm_free: st.drm_free, price: st.price.clone(), tag: st.tag.clone() }) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    // Tag counts ignore the tag filter itself, so each row says what picking it would give.
+    let untagged: Vec<Game> = Backend.games(GameQuery { q: st.q.clone(), os: st.os.clone(), drm_free: st.drm_free, price: st.price.clone() }) catch {
+        ApiError { .. } => []
+    }
+    let games: Vec<Game> = sorted_games(found, st.sort)
+    let filtered: bool = st.price.len() > 0 || st.tag.len() > 0 || st.os.len() > 0 || st.drm_free
+    let s: str = "<h1 class='t-heading'>Search</h1>"
+    // Query and sort. The form carries the current filters along.
+    s.push("<form class='tray og-searchbar' action='/search' method='get' role='search'><label class='card og-searchbox'><span class='i i-search i--lg' aria-hidden='true'></span><span class='sr-only'>Search games, developers and tags</span><input id='q' type='search' name='q' value='${esc(st.q)}' placeholder='Search games, developers and tags' autocomplete='off'></label>")
+    for kv in [("sort", st.sort.clone()), ("price", st.price.clone()), ("tag", st.tag.clone()), ("os", st.os.clone()), ("drm_free", if st.drm_free { "1" } else { "" })] {
+        if kv.1.len() > 0 { s.push("<input type='hidden' name='${kv.0}' value='${esc(kv.1)}'>") }
+    }
+    s.push("<button class='btn btn--primary btn--xl og-searchbar__go' type='submit'>Search</button><details class='og-menu og-sort'><summary class='btn btn--xl'><span class='i i-chevron-updown' aria-hidden='true'></span>${sort_label(st.sort)}</summary><div class='menu og-menu__pop' role='menu'><div class='menu__panel'>")
+    s.push(sort_item(st, "", "Best match for your search"))
+    s.push(sort_item(st, "price-low", "Free games first"))
+    s.push(sort_item(st, "price-high", "Most expensive first"))
+    s.push(sort_item(st, "rating", "Share of players who recommend it"))
+    s.push(sort_item(st, "title", "A to Z"))
+    s.push("</div></div></details></form>")
+    // Filters.
+    s.push("<div class='og-search-cols'><aside class='tray og-filters2' aria-label='Filters'><div class='card og-fcard'>${eyebrow("info", "Price")}<div class='seg' role='group' aria-label='Price'>")
+    s.push(seg_a(search_url(st, "price", ""), "Any", st.price.len() == 0))
+    s.push(seg_a(search_url(st, "price", "free"), "Free", st.price == "free"))
+    s.push(seg_a(search_url(st, "price", "paid"), "Paid", st.price == "paid"))
+    s.push("</div></div><div class='card og-fcard og-fcard--list'>${eyebrow("violet", "Tags")}")
+    let any_tag: bool = false
+    for t in all_tags(untagged) {
+        any_tag = true
+        let n: u64 = 0
+        for g in untagged {
+            if g.tags.contains(t) { n += 1 }
+        }
+        let on: bool = t == st.tag
+        let to: str = if on { "" } else { t.clone() }
+        let checked: str = if on { "true" } else { "false" }
+        s.push("<a class='og-check' role='checkbox' aria-checked='${checked}' href='${search_url(st, "tag", to)}'><span class='og-check__box' aria-hidden='true'></span><span class='og-grow truncate'>${esc(t)}</span><span class='mono t-caption muted'>${n}</span></a>")
+    }
+    if !any_tag { s.push("<span class='t-small muted'>No tags for this search.</span>") }
+    s.push("</div><div class='card og-fcard'>${eyebrow("warn", "Runs on")}<div class='seg og-seg-wrap' role='group' aria-label='Operating system'>")
+    s.push(seg_a(search_url(st, "os", ""), "Any", st.os.len() == 0))
+    s.push(seg_a(search_url(st, "os", "windows"), "Windows", st.os == "windows"))
+    s.push(seg_a(search_url(st, "os", "macos"), "macOS", st.os == "macos"))
+    s.push(seg_a(search_url(st, "os", "linux"), "Linux", st.os == "linux"))
+    let drm_checked: str = if st.drm_free { "true" } else { "false" }
+    let drm_to: str = if st.drm_free { "" } else { "1" }
+    s.push("</div></div><div class='card og-fcard'><a class='og-check' role='checkbox' aria-checked='${drm_checked}' href='${search_url(st, "drm_free", drm_to)}'><span class='og-check__box' aria-hidden='true'></span><span class='og-grow'>DRM-free only</span><span class='dot dot--ok'></span></a></div>")
+    if filtered { s.push("<a class='btn' href='/search${qs([("q", st.q.clone()), ("sort", st.sort.clone())])}'>Clear filters</a>") }
+    s.push("</aside><section class='og-results' aria-live='polite'>")
+    let noun: str = if games.len() == 1 { "game" } else { "games" }
+    let for_q: str = if st.q.len() > 0 { " for \"${esc(st.q)}\"" } else { "" }
+    s.push("<div class='og-split og-results__count'><span><span class='mono'>${games.len()}</span> <span class='muted'>${noun}${for_q}</span></span><span class='t-small muted'>Sorted by ${sort_label(st.sort)}</span></div><div class='tray'>")
+    for g in games {
+        s.push(result_row(g))
+    }
+    if games.len() == 0 {
+        let what: str = if st.q.len() > 0 { "No games match \"${esc(st.q)}\"" } else { "No games match these filters" }
+        s.push("<div class='card og-empty og-empty--lg'><p class='t-title'>${what}</p><p class='muted'>Check the spelling, or clear the filters to search the whole store.</p><a class='btn' href='/search'>Clear search and filters</a></div>")
+    }
+    s.push("</div></section></div>")
+    let title: str = if st.q.len() > 0 { "Search: ${st.q}" } else { "Search" }
+    html(200, shell(ctx, title, "/", "", s))
+}
+
+test "discounts round down to a whole percent" {
+    assert discount_pct(Game { price_cents: 1799, was_cents: 2999 }) == 40
+    assert discount_pct(Game { price_cents: 1799 }) == 0
+    assert discount_pct(Game { price_cents: 1799, was_cents: 999 }) == 0
+}
+
+test "query strings skip empty values and encode the rest" {
+    assert qs([("q", ""), ("tag", "")]) == ""
+    assert qs([("q", "a b"), ("os", ""), ("tag", "RPG")]) == "?q=a%20b&amp;tag=RPG"
+}
+
+test "sorting by price keeps catalogue order for ties" {
+    let games: Vec<Game> = [Game { slug: "a", price_cents: 500 }, Game { slug: "b", price_cents: 0 }, Game { slug: "c", price_cents: 500 }]
+    let low: Vec<Game> = sorted_games(games, "price-low")
+    assert low[0].slug == "b" && low[1].slug == "a" && low[2].slug == "c"
+    let high: Vec<Game> = sorted_games(games, "price-high")
+    assert high[0].slug == "a" && high[1].slug == "c" && high[2].slug == "b"
+}

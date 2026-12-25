@@ -59,7 +59,7 @@ pub fn css_hex(s: str) -> str {
 }
 
 pub fn art_style(g: Game) -> str {
-    "background:linear-gradient(180deg,${css_hex(g.art_from)},${css_hex(g.art_to)})"
+    "background:radial-gradient(circle at 78% 18%,rgba(255,255,255,.34),transparent 42%),linear-gradient(150deg,${css_hex(g.art_from)},${css_hex(g.art_to)})"
 }
 
 pub fn os_label(os: str) -> str {
@@ -151,7 +151,7 @@ pub fn shell(ctx: Ctx, title: str, section: str, head: str, body: str) -> str {
     if ctx.mock {
         s.push("<span class='badge og-mockbadge' title='Sample data only. Nothing here is purchased, signed or verified.'><span class='dot dot--warn'></span>Mock data</span>")
     }
-    s.push("<form class='field og-search' action='/' method='get' role='search'><span class='i i-search' aria-hidden='true'></span><input type='search' name='q' placeholder='Search the store' aria-label='Search the store'></form><a class='icon-btn og-searchbtn' href='/#q' aria-label='Search the store'><span class='i i-search' aria-hidden='true'></span></a>")
+    s.push("<form class='field og-search' action='/search' method='get' role='search'><span class='i i-search' aria-hidden='true'></span><input type='search' name='q' placeholder='Search the store' aria-label='Search the store'></form><a class='icon-btn og-searchbtn' href='/search' aria-label='Search the store'><span class='i i-search' aria-hidden='true'></span></a>")
     if ctx.user is .Some(u) {
         s.push("<details class='og-menu'><summary class='topbar__account' aria-label='Account: ${esc(u.display_name)}'><span class='avatar'></span><span class='og-acct truncate'>${esc(u.display_name)}</span><span class='i i-chevron-updown i--sm' aria-hidden='true'></span></summary>")
         s.push("<div class='menu og-menu__pop'><div class='menu__panel'><div class='menu__label truncate'>${esc(u.email)}</div><a class='menu__item' href='/library'><span class='i i-library' aria-hidden='true'></span>Library</a><a class='menu__item' href='/settings'><span class='i i-settings' aria-hidden='true'></span>Settings</a><div class='menu__sep'></div>")
