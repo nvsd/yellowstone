@@ -43,3 +43,78 @@ test "safe_join refuses escapes" {
     assert join_bad("C:\\x")
     assert join_bad("")
 }
+
+test "queue order, pause, reorder and cancel" {
+    let q = og_engine.queue.new_queue()
+    assert og_engine.queue.enqueue(mut q, "a", 2u64, 200u64)
+    assert og_engine.queue.enqueue(mut q, "b", 1u64, 50u64)
+    assert og_engine.queue.enqueue(mut q, "c", 1u64, 50u64)
+    assert !og_engine.queue.enqueue(mut q, "a", 2u64, 200u64)
+    assert og_engine.queue.next_active(q) == .Some(0u64)
+    assert og_engine.queue.set_paused(mut q, "a", true)
+    assert og_engine.queue.next_active(q) == .Some(1u64)
+    assert og_engine.queue.move_to(mut q, "c", 0u64)
+    assert q.items[0].slug == "c"
+    assert q.items[1].slug == "a"
+    assert og_engine.queue.move_to(mut q, "c", 99u64)
+    assert q.items[2].slug == "c"
+    assert og_engine.queue.cancel(mut q, "b")
+    assert q.items.len() == 2u64
+    assert !og_engine.queue.cancel(mut q, "zzz")
+}
+
+test "queue progress reaches ready only through verify" {
+    let q = og_engine.queue.new_queue()
+    og_engine.queue.enqueue(mut q, "a", 2u64, 200u64)
+    assert og_engine.queue.record_chunk(mut q, "a", 120u64, false)
+    assert q.items[0].state == og_engine.queue.InstallState.Downloading
+    assert !og_engine.queue.finish_verify(mut q, "a", true)
+    assert og_engine.queue.record_chunk(mut q, "a", 80u64, true)
+    assert q.items[0].state == og_engine.queue.InstallState.Verifying
+    assert q.items[0].bytes_downloaded == 120u64
+    assert q.items[0].bytes_reused == 80u64
+    assert !og_engine.queue.record_chunk(mut q, "a", 1u64, false)
+    assert og_engine.queue.finish_verify(mut q, "a", false)
+    assert q.items[0].state == og_engine.queue.InstallState.Corrupted
+}
+
+test "queue survives a save and reload" {
+    let q = og_engine.queue.new_queue()
+    og_engine.queue.enqueue(mut q, "a", 4u64, 400u64)
+    og_engine.queue.record_chunk(mut q, "a", 100u64, false)
+    let saved = std.json.encode(q)
+    let back = std.json.decode<og_engine.queue.Queue>(saved)?
+    assert back.items[0].chunks_done == 1u64
+    assert back.items[0].bytes_downloaded == 100u64
+    assert back.items[0].state == og_engine.queue.InstallState.Downloading
+}
+
+test "eta, bandwidth cap and backoff" {
+    let q = og_engine.queue.new_queue()
+    og_engine.queue.enqueue(mut q, "a", 4u64, 1000u64)
+    assert og_engine.queue.eta_secs(q.items[0]).is_none()
+    q.items[0].speed_bps = 300u64
+    assert og_engine.queue.eta_secs(q.items[0]) == .Some(4u64)
+    assert og_engine.queue.allowance(0u64, 10u64, 0u64, 777u64) == 777u64
+    assert og_engine.queue.allowance(1000u64, 500u64, 100u64, 9999u64) == 400u64
+    assert og_engine.queue.allowance(1000u64, 500u64, 500u64, 10u64) == 0u64
+    assert og_engine.queue.backoff_ms(0u64) == 500u64
+    assert og_engine.queue.backoff_ms(3u64) == 4000u64
+    assert og_engine.queue.backoff_ms(50u64) == 30000u64
+}
+
+test "trust stand-ins fail closed" {
+    let k: Vec<u8> = [1u8, 2u8]
+    assert !og_engine.trust.may_write_files(k, k, k)
+    let opened = try { og_engine.trust.unwrap_drm_key(k, k)?; true } catch { og_engine.trust.TrustError.NotVerified { .. } => false }
+    assert !opened
+}
+
+test "crash report only for non-zero exit" {
+    assert og_engine.crash.report_for("a", "1.0", 0, "fine").is_none()
+    let .Some(r) = og_engine.crash.report_for("a", "1.0", 3, "boom") else { assert false; return }
+    assert r.exit_code == 3
+    assert r.output_tail == "boom"
+    assert og_engine.crash.endpoint_ok("https://dev.example/bugs")
+    assert !og_engine.crash.endpoint_ok("http://dev.example/bugs")
+}

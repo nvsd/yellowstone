@@ -1,0 +1,25 @@
+namespace og_engine.trust
+
+// STAND-IN. The real checks belong to pqcrypto.Crypto (audited OpenSSL) and
+// pkg/depot, which are not in this repository yet. Until they are wired in,
+// every signature and decryption check here FAILS CLOSED: nothing is ever
+// reported as verified. Do not replace these with std.crypto.
+
+pub enum TrustError {
+    NotVerified { why: str }
+}
+
+/// ML-DSA-65 verification of a SignedManifest or EntitlementTicket.
+pub fn verify_mldsa65(public_key: [u8], message: [u8], signature: [u8]) fails { TrustError } {
+    fail TrustError.NotVerified { why: "ML-DSA-65 verifier (pqcrypto.Crypto) is not linked; refusing" }
+}
+
+/// X25519MLKEM768 unwrap of a DrmEnvelope followed by AES-256-GCM chunk decrypt.
+pub fn unwrap_drm_key(device_secret: [u8], envelope: [u8]) -> Vec<u8> fails { TrustError } {
+    fail TrustError.NotVerified { why: "X25519MLKEM768 unwrap (pqcrypto.Crypto) is not linked; refusing" }
+}
+
+/// Gate used before any file is written: no verified manifest, no install.
+pub fn may_write_files(public_key: [u8], manifest: [u8], signature: [u8]) -> bool {
+    try { verify_mldsa65(public_key, manifest, signature)?; true } catch { TrustError.NotVerified { .. } => false }
+}
