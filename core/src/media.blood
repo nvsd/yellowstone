@@ -3,7 +3,7 @@ namespace geyser_core.media
 /// MTU-aware video NAL packetizer, burst-smoothing send scheduler,
 /// jitter-tolerant FrameReassembler with GF(2^8) Reed-Solomon FEC recovery,
 /// and Annex-B H.264 / HEVC keyframe/parameter-set detector.
-pub const MAX_SHARD_DATA: u64 = 1120u64 // Leaves headroom for 32B header + 16B AEAD tag inside 1200B MTU
+pub const MAX_SHARD_DATA: u64 = 1350u64 // Leaves headroom for 32B header + 16B AEAD tag + 28B IP/UDP inside 1500B MTU
 pub const REASSEMBLER_SLOTS: u64 = 8u64 // Handles out-of-order Wi-Fi frames smoothly without blocking
 
 @derive(Copy, Eq)
@@ -61,7 +61,7 @@ pub fn packetize_video_frame(
     }
     // Total logical payload = 4-byte length prefix + annex_b
     let logical_len = 4u64 + annex_b.len()
-    let max_data_shards: u64 = 180u64 // Leaves headroom for up to 75 parity shards within GF(2^8) 255 limit
+    let max_data_shards: u64 = 195u64 // Leaves headroom for up to 60 parity shards within GF(2^8) 255 limit (~263KB unfragmented!)
 
     // Choose shard size <= MAX_SHARD_DATA (if huge IDR exceeds 180*1120=201KB, split into larger shard_len or cap cleanly)
     let shard_len = MAX_SHARD_DATA

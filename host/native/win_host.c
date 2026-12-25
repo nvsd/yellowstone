@@ -278,6 +278,8 @@ static char g_encoder_name[128] = "Windows Media Foundation Hardware Encoder";
 
 // Cursor tracking state extracted from DXGI Desktop Duplication
 static CRITICAL_SECTION g_cursor_lock;
+static CRITICAL_SECTION g_video_lock;
+static volatile LONG g_video_stopping = 0;
 static uint64_t g_cursor_seq = 0;
 static uint64_t g_cursor_last_polled = 0;
 static int32_t g_cursor_visible = 1;
@@ -527,6 +529,40 @@ static int annexb_is_keyframe(const uint8_t *data, size_t len, uint32_t codec) {
     return 0;
 }
 
+static void apply_codec_api_settings(uint32_t fps, uint32_t bitrate_kbps) {
+    if (!g_codec_api) return;
+    VARIANT v;
+    VariantInit(&v);
+    v.vt = VT_BOOL; v.boolVal = VARIANT_TRUE;
+    ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVLowLatencyMode, &v);
+
+    v.vt = VT_UI4; v.ulVal = eAVEncCommonRateControlMode_CBR;
+    ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncCommonRateControlMode, &v);
+
+    v.vt = VT_UI4; v.ulVal = bitrate_kbps * 1000;
+    ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncCommonMeanBitRate, &v);
+
+    v.vt = VT_UI4; v.ulVal = bitrate_kbps * 1000;
+    ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncCommonMaxBitRate, &v);
+
+    // Tight low-latency VBV buffer (1.5 frames, capped at 180 KB) so 1440p/4K IDR keyframes
+    // never spike past ~200 KB and trigger IP fragmentation over Wi-Fi!
+    UINT32 vbv_bytes = (UINT32)(((uint64_t)bitrate_kbps * 1000ULL / 8ULL) * 3ULL / (fps > 0 ? (uint64_t)fps * 2ULL : 120ULL));
+    if (vbv_bytes < 65536u) vbv_bytes = 65536u;
+    if (vbv_bytes > 180000u) vbv_bytes = 180000u;
+    v.vt = VT_UI4; v.ulVal = vbv_bytes;
+    ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncCommonBufferSize, &v);
+
+    v.vt = VT_UI4; v.ulVal = 0; // Zero B-frame reorder latency!
+    ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncMPVDefaultBPictureCount, &v);
+
+    v.vt = VT_UI4; v.ulVal = fps * 2; // 2-second GOP (plus instant on-demand IDR)
+    ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncMPVGOPSize, &v);
+
+    v.vt = VT_UI4; v.ulVal = 0; // Fastest low-latency hardware encoder preset
+    ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncCommonQualityVsSpeed, &v);
+}
+
 static int init_mf_hardware_encoder(uint32_t w, uint32_t h, uint32_t fps, uint32_t codec, uint32_t bitrate_kbps) {
     g_mft_is_async = 0;
     g_mft_d3d11_aware = 0;
@@ -621,6 +657,12 @@ static int init_mf_hardware_encoder(uint32_t w, uint32_t h, uint32_t fps, uint32
         }
     }
 
+    // Query ICodecAPI and apply low-latency + tight VBV settings BEFORE SetOutputType/SetInputType
+    // (NVIDIA MFT bakes BufferSize & QualityVsSpeed into its NVENC session when media types are set!)
+    if (SUCCEEDED(IMFTransform_QueryInterface(g_mft, &IID_ICodecAPI, (void **)&g_codec_api)) && g_codec_api) {
+        apply_codec_api_settings(fps, bitrate_kbps);
+    }
+
     // Set output media type (H.264 or HEVC Annex-B, BT.709 video range)
     IMFMediaType *out_type = NULL;
     MFCreateMediaType(&out_type);
@@ -660,28 +702,8 @@ static int init_mf_hardware_encoder(uint32_t w, uint32_t h, uint32_t fps, uint32
         return -13;
     }
 
-    // Configure ultra-low-latency CBR + zero B-frames via ICodecAPI after media types are set
-    if (SUCCEEDED(IMFTransform_QueryInterface(g_mft, &IID_ICodecAPI, (void **)&g_codec_api)) && g_codec_api) {
-        VARIANT v;
-        VariantInit(&v);
-        v.vt = VT_BOOL; v.boolVal = VARIANT_TRUE;
-        ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVLowLatencyMode, &v);
-
-        v.vt = VT_UI4; v.ulVal = eAVEncCommonRateControlMode_CBR;
-        ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncCommonRateControlMode, &v);
-
-        v.vt = VT_UI4; v.ulVal = bitrate_kbps * 1000;
-        ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncCommonMeanBitRate, &v);
-
-        v.vt = VT_UI4; v.ulVal = 0; // Zero B-frame reorder latency!
-        ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncMPVDefaultBPictureCount, &v);
-
-        v.vt = VT_UI4; v.ulVal = fps * 2; // 2-second GOP (plus instant on-demand IDR)
-        ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncMPVGOPSize, &v);
-
-        v.vt = VT_UI4; v.ulVal = 0; // Fastest low-latency hardware encoder preset
-        ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncCommonQualityVsSpeed, &v);
-    }
+    // Re-apply ICodecAPI settings after media types (some MFTs reset CBR bitrate on SetOutputType)
+    apply_codec_api_settings(fps, bitrate_kbps);
 
     hr = IMFTransform_ProcessMessage(g_mft, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
     if (FAILED(hr)) {
@@ -733,9 +755,14 @@ static void bgra_to_nv12_bt709(const uint8_t *bgra, uint32_t pitch, uint32_t w, 
     }
 }
 
+static void video_stop_locked(void);
+
 int32_t geyser_host_video_start(uint32_t width, uint32_t height, uint32_t fps,
                                 uint32_t codec, uint32_t bitrate_kbps, uint32_t capture_mode) {
-    geyser_host_video_stop();
+    InterlockedExchange(&g_video_stopping, 1);
+    EnterCriticalSection(&g_video_lock);
+    video_stop_locked();
+    InterlockedExchange(&g_video_stopping, 0);
 
     uint32_t dw = width, dh = height, dhz = fps, dhdr = 0;
     if (capture_mode != 2 && geyser_host_get_display_mode(&dw, &dh, &dhz, &dhdr) == 0) {
@@ -761,7 +788,7 @@ int32_t geyser_host_video_start(uint32_t width, uint32_t height, uint32_t fps,
     InterlockedExchange(&g_force_idr, 1);
 
     if (g_capture_mode == 2) {
-        if (init_d3d11_device_only() != 0) return -1;
+        if (init_d3d11_device_only() != 0) { LeaveCriticalSection(&g_video_lock); return -1; }
         dw = g_vid_w;
         dh = g_vid_h;
         D3D11_TEXTURE2D_DESC sdesc;
@@ -775,14 +802,19 @@ int32_t geyser_host_video_start(uint32_t width, uint32_t height, uint32_t fps,
         sdesc.Usage = D3D11_USAGE_DEFAULT;
         sdesc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         if (FAILED(ID3D11Device_CreateTexture2D(g_d3d_dev, &sdesc, NULL, &g_synth_bgra_tex))) {
+            LeaveCriticalSection(&g_video_lock);
             return -1;
         }
         g_synth_bgra_buf = (uint8_t *)malloc((size_t)g_vid_w * (size_t)g_vid_h * 4);
-        if (!g_synth_bgra_buf) return -4;
+        if (!g_synth_bgra_buf) { LeaveCriticalSection(&g_video_lock); return -4; }
     } else {
-        if (init_dxgi_duplication() != 0) return -1;
+        if (init_dxgi_duplication() != 0) { LeaveCriticalSection(&g_video_lock); return -1; }
     }
-    if (init_mf_hardware_encoder(g_vid_w, g_vid_h, g_vid_fps, g_vid_codec, g_vid_bitrate) != 0) return -2;
+    if (init_mf_hardware_encoder(g_vid_w, g_vid_h, g_vid_fps, g_vid_codec, g_vid_bitrate) != 0) {
+        video_stop_locked();
+        LeaveCriticalSection(&g_video_lock);
+        return -2;
+    }
 
     // Pre-initialize GPU VideoProcessor for desktop -> NV12 conversion & scaling
     if (dw >= 320 && dh >= 240) {
@@ -804,10 +836,13 @@ int32_t geyser_host_video_start(uint32_t width, uint32_t height, uint32_t fps,
 
     g_nv12_cap = (size_t)g_vid_w * (size_t)g_vid_h * 3 / 2;
     g_nv12_buf = (uint8_t *)malloc(g_nv12_cap);
-    return g_nv12_buf ? 0 : -4;
+    int32_t rc = g_nv12_buf ? 0 : -4;
+    if (rc != 0) video_stop_locked();
+    LeaveCriticalSection(&g_video_lock);
+    return rc;
 }
 
-void geyser_host_video_stop(void) {
+static void video_stop_locked(void) {
     if (g_mft) {
         IMFTransform_ProcessMessage(g_mft, MFT_MESSAGE_COMMAND_FLUSH, 0);
         IMFTransform_ProcessMessage(g_mft, MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
@@ -836,7 +871,15 @@ void geyser_host_video_stop(void) {
     g_frames_out = 0;
 }
 
+void geyser_host_video_stop(void) {
+    InterlockedExchange(&g_video_stopping, 1);
+    EnterCriticalSection(&g_video_lock);
+    video_stop_locked();
+    LeaveCriticalSection(&g_video_lock);
+}
+
 void geyser_host_video_set_bitrate(uint32_t bitrate_kbps) {
+    EnterCriticalSection(&g_video_lock);
     g_vid_bitrate = bitrate_kbps;
     if (g_codec_api) {
         VARIANT v;
@@ -845,6 +888,7 @@ void geyser_host_video_set_bitrate(uint32_t bitrate_kbps) {
         v.ulVal = bitrate_kbps * 1000;
         ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncCommonMeanBitRate, &v);
     }
+    LeaveCriticalSection(&g_video_lock);
 }
 
 void geyser_host_video_force_keyframe(void) {
@@ -852,15 +896,24 @@ void geyser_host_video_force_keyframe(void) {
 }
 
 int32_t geyser_host_video_encoder_name(uint8_t *out, size_t cap) {
-    return copy_str_out(g_encoder_name, out, cap);
+    EnterCriticalSection(&g_video_lock);
+    int32_t n = copy_str_out(g_encoder_name, out, cap);
+    LeaveCriticalSection(&g_video_lock);
+    return n;
 }
 
 uint32_t geyser_host_video_actual_codec(void) {
-    return g_vid_codec;
+    EnterCriticalSection(&g_video_lock);
+    uint32_t c = g_vid_codec;
+    LeaveCriticalSection(&g_video_lock);
+    return c;
 }
 
 int32_t geyser_host_video_is_full_range(void) {
-    return g_vid_full_range;
+    EnterCriticalSection(&g_video_lock);
+    int32_t fr = g_vid_full_range;
+    LeaveCriticalSection(&g_video_lock);
+    return fr;
 }
 
 // Returns >0 bytes written, 0 if no output ready, -99 on STREAM_CHANGE (re-negotiated), or <0 on error.
@@ -955,10 +1008,11 @@ static int copy_gpu_nv12_to_cpu_buf(ID3D11Texture2D *nv12_tex) {
     return 0;
 }
 
-int32_t geyser_host_video_encode_frame(uint8_t *out_buf, size_t out_cap,
-                                       uint32_t *out_is_keyframe,
-                                       uint32_t *out_capture_us,
-                                       uint32_t *out_encode_us) {
+static int32_t video_encode_frame_locked(uint8_t *out_buf, size_t out_cap,
+                                         uint32_t *out_is_keyframe,
+                                         uint32_t *out_capture_us,
+                                         uint32_t *out_encode_us) {
+    if (InterlockedCompareExchange(&g_video_stopping, 0, 0) != 0) return 0;
     if ((!g_dupl && g_capture_mode != 2) || !g_mft || !g_nv12_buf) return -1;
     if (g_async_error) return -6;
 
@@ -1122,7 +1176,7 @@ int32_t geyser_host_video_encode_frame(uint8_t *out_buf, size_t out_cap,
     // For Async MFTs, wait for METransformNeedInput before calling ProcessInput
     if (g_mft_is_async) {
         uint64_t wait_start = now_us_qpc();
-        while (g_async_need_input == 0 && !g_async_error) {
+        while (g_async_need_input == 0 && !g_async_error && InterlockedCompareExchange(&g_video_stopping, 0, 0) == 0) {
             drain_mf_async_events();
             if (g_async_need_input > 0) break;
             if (g_async_have_output > 0) {
@@ -1204,7 +1258,7 @@ int32_t geyser_host_video_encode_frame(uint8_t *out_buf, size_t out_cap,
     int32_t written = 0;
     if (g_mft_is_async) {
         uint64_t wait_start = now_us_qpc();
-        while (!g_async_error) {
+        while (!g_async_error && InterlockedCompareExchange(&g_video_stopping, 0, 0) == 0) {
             drain_mf_async_events();
             if (g_async_have_output > 0) {
                 g_async_have_output--;
@@ -1249,6 +1303,17 @@ int32_t geyser_host_video_encode_frame(uint8_t *out_buf, size_t out_cap,
         g_frames_out++;
     }
     return written;
+}
+
+int32_t geyser_host_video_encode_frame(uint8_t *out_buf, size_t out_cap,
+                                       uint32_t *out_is_keyframe,
+                                       uint32_t *out_capture_us,
+                                       uint32_t *out_encode_us) {
+    if (InterlockedCompareExchange(&g_video_stopping, 0, 0) != 0) return 0;
+    EnterCriticalSection(&g_video_lock);
+    int32_t res = video_encode_frame_locked(out_buf, out_cap, out_is_keyframe, out_capture_us, out_encode_us);
+    LeaveCriticalSection(&g_video_lock);
+    return res;
 }
 
 int32_t geyser_host_poll_cursor(uint64_t *out_id, int32_t *out_visible,
@@ -1872,6 +1937,8 @@ int32_t geyser_host_init(void) {
     if (g_initialized) return 0;
     QueryPerformanceFrequency(&g_qpc_freq);
     InitializeCriticalSection(&g_cursor_lock);
+    InitializeCriticalSection(&g_video_lock);
+    InterlockedExchange(&g_video_stopping, 0);
     timeBeginPeriod(1);
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     MFStartup(MF_VERSION, MFSTARTUP_FULL);
@@ -1903,6 +1970,7 @@ void geyser_host_shutdown(void) {
     MFShutdown();
     CoUninitialize();
     timeEndPeriod(1);
+    DeleteCriticalSection(&g_video_lock);
     DeleteCriticalSection(&g_cursor_lock);
     g_initialized = 0;
 }
