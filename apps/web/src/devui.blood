@@ -1,0 +1,220 @@
+/// Developer portal building blocks: small parsers and the HTML pieces the portal pages
+/// share (trays, stats, dialogs, drawers, option cards). The site has no JavaScript, so a
+/// dialog or drawer is part of the page the server sends when the query string asks for it,
+/// and closing one is a link back to the page without that query.
+namespace og.web
+
+/// A channel name: 2 to 24 lowercase letters, digits or hyphens.
+pub fn valid_channel(name: str) -> bool {
+    if name.len() < 2 || name.len() > 24 { return false }
+    for i in 0..name.len() {
+        let b: u8 = name.byte(i)
+        let ok: bool = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// A redeem key with everything after its first group hidden: `LANT-••••-••••`.
+pub fn mask_key(code: str) -> str {
+    let out: str = ""
+    let group: u64 = 0
+    for i in 0..code.len() {
+        let b: u8 = code.byte(i)
+        if b == '-' {
+            group += 1
+            out.push("-")
+        } else if group == 0 {
+            out.push(code[i..i + 1])
+        } else if i == 0 || code.byte(i - 1) == '-' {
+            out.push("••••")
+        }
+    }
+    if group == 0 { return "••••" }
+    out
+}
+
+/// The base64 text of a pasted key: PEM armour lines and all white space removed.
+pub fn key_body(text: str) -> str {
+    let out: str = ""
+    for line in text.replace("\r", "").split("\n") {
+        let t: str = line.trim()
+        if t.starts_with("-----") { continue }
+        for i in 0..t.len() {
+            let b: u8 = t.byte(i)
+            if b != ' ' && b != '\t' { out.push(t[i..i + 1]) }
+        }
+    }
+    out
+}
+
+/// What a pasted public key looks like before it is sent anywhere. `state` is `empty`,
+/// `private`, `malformed`, `wrong_algorithm`, `wrong_length` or `parsed`. This only reads
+/// the text's shape and length: it is not a cryptographic check.
+pub struct KeyShape {
+    pub state: str
+    pub bytes: u64
+}
+
+/// ML-DSA-65 public keys are 1952 bytes (FIPS 204).
+pub const MLDSA65_PUBLIC_BYTES: u64 = 1952
+
+pub fn key_shape(text: str) -> KeyShape {
+    let raw: str = text.trim()
+    if raw.len() == 0 { return KeyShape { state: "empty", bytes: 0 } }
+    if raw.contains("PRIVATE") { return KeyShape { state: "private", bytes: 0 } }
+    if raw.starts_with("ssh-") || raw.contains("BEGIN RSA") || raw.contains("BEGIN EC") || raw.contains("BEGIN PGP") || raw.contains("BEGIN CERTIFICATE") {
+        return KeyShape { state: "wrong_algorithm", bytes: 0 }
+    }
+    let body: str = key_body(raw)
+    let pad: u64 = 0
+    for i in 0..body.len() {
+        let b: u8 = body.byte(i)
+        let ok: bool = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '+' || b == '/' || b == '-' || b == '_'
+        if b == '=' {
+            pad += 1
+        } else if !ok || pad > 0 {
+            return KeyShape { state: "malformed", bytes: 0 }
+        }
+    }
+    let chars: u64 = body.len() - pad
+    if pad > 2 || chars % 4 == 1 { return KeyShape { state: "malformed", bytes: 0 } }
+    let bytes: u64 = chars * 3 / 4
+    if bytes == MLDSA65_PUBLIC_BYTES { return KeyShape { state: "parsed", bytes } }
+    // Sizes of other public keys people paste by mistake: Ed25519, ML-DSA-44, ML-DSA-87.
+    if bytes == 32 || bytes == 1312 || bytes == 2592 { return KeyShape { state: "wrong_algorithm", bytes } }
+    KeyShape { state: "wrong_length", bytes }
+}
+
+/// `12840` as `12,840`.
+pub fn dp_num(n: u64) -> str {
+    let digits: str = "${n}"
+    let out: str = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// `part` of `whole` as a whole percentage, 0 when `whole` is 0.
+pub fn dp_pct(part: u64, whole: u64) -> u64 {
+    if whole == 0 { return 0 }
+    std.num.min(part * 100 / whole, 100)
+}
+
+pub fn dp_dot(kind: str) -> str {
+    "<span class='dot dot--${kind}'></span>"
+}
+
+/// A tray: eyebrow head with `extra` on the right, then `body` and an optional `foot`.
+/// `label` is escaped; `extra`, `body` and `foot` are trusted markup.
+pub fn dp_tray(label: str, kind: str, extra: str, body: str, foot: str) -> str {
+    "<section class='tray'><div class='tray__head'>${eyebrow(kind, label)}${extra}</div>${body}${foot}</section>"
+}
+
+pub fn dp_stat(label: str, kind: str, value: str, note: str) -> str {
+    dp_tray(label, kind, "", "<div class='card'><div class='stat__row'><span class='stat__value'>${esc(value)}</span></div><div class='t-small muted dp-stat__note'>${esc(note)}</div></div>", "")
+}
+
+/// A note with a status dot. `markup` is trusted.
+pub fn dp_banner(kind: str, markup: str) -> str {
+    "<div class='dp-banner'>${dp_dot(kind)}<span>${markup}</span></div>"
+}
+
+/// A read-only mono strip. The text can be selected in one click to copy it.
+pub fn dp_code(label: str, code: str) -> str {
+    "<div class='code-strip dp-strip'><span class='dp-strip__label'>${esc(label)}</span><span class='mono dp-strip__code'>${esc(code)}</span></div>"
+}
+
+/// One `<dt>`/`<dd>` pair of a `.dp-kv` list. `value` is trusted markup.
+pub fn dp_kv(label: str, value: str) -> str {
+    "<dt>${esc(label)}</dt><dd>${value}</dd>"
+}
+
+pub fn dp_kv_mono(label: str, value: str) -> str {
+    "<dt>${esc(label)}</dt><dd class='mono'>${esc(value)}</dd>"
+}
+
+/// A radio card. It sits in a form: `name`/`value` are what the form posts.
+pub fn dp_opt(name: str, value: str, current: str, title: str, text: str) -> str {
+    let on: str = if value == current { " checked" } else { "" }
+    "<label class='dp-opt'><input class='dp-opt__input' type='radio' name='${name}' value='${value}'${on}><span><span class='dp-opt__title'>${esc(title)}</span><span class='t-small muted'>${esc(text)}</span></span></label>"
+}
+
+/// A segmented row of links. Each item is `(href, label)`; `current` is the href shown as pressed.
+pub fn dp_seg(label: str, items: Vec<(str, str)>, current: str) -> str {
+    let s: str = "<nav class='seg dp-sections' aria-label='${esc(label)}'>"
+    for it in items {
+        let on: str = if it.0 == current { " aria-current='true'" } else { "" }
+        s.push("<a class='seg__item' href='${esc(it.0)}'${on}>${esc(it.1)}</a>")
+    }
+    s.push("</nav>")
+    s
+}
+
+/// A modal dialog holding one form. `body` and `fields` (hidden inputs) are trusted markup.
+/// `close` is where Cancel and the scrim lead. When `action` is empty the dialog has no
+/// form and `confirm` is used as trusted markup for the second footer button.
+pub fn dp_dialog(title: str, art: str, body: str, close: str, action: str, fields: str, confirm: str) -> str {
+    let s: str = "<div class='dp-scrim'><a class='dp-scrim__close' href='${esc(close)}' aria-label='Close'></a>"
+    let head: str = "<div class='dp-dialog__head'><span class='tile tile--lg' style='${art}'></span><div class='t-title og-grow'>${esc(title)}</div><a class='icon-btn icon-btn--ghost' href='${esc(close)}' aria-label='Close'><span class='i i-close' aria-hidden='true'></span></a></div>"
+    if action.len() == 0 {
+        s.push("<div class='tray dp-dialog' role='dialog' aria-modal='true' aria-label='${esc(title)}'><div class='card'>${head}${body}</div><div class='dp-dialog__foot'><a class='btn btn--xl' href='${esc(close)}'>Cancel</a>${confirm}</div></div></div>")
+        return s
+    }
+    s.push("<form class='tray dp-dialog' role='dialog' aria-modal='true' aria-label='${esc(title)}' action='${esc(action)}' method='post'>${fields}<div class='card'>${head}${body}</div><div class='dp-dialog__foot'><a class='btn btn--xl' href='${esc(close)}'>Cancel</a><button class='btn btn--primary btn--xl' type='submit'>${esc(confirm)}</button></div></form></div>")
+    s
+}
+
+/// A detail panel from the right edge. `body` is trusted markup.
+pub fn dp_drawer(title: str, close: str, body: str) -> str {
+    "<div class='dp-scrim dp-scrim--drawer'><a class='dp-scrim__close' href='${esc(close)}' aria-label='Close'></a></div><aside class='dp-drawer' role='dialog' aria-label='${esc(title)}'><div class='dp-drawer__head'><h2 class='t-heading mono og-grow'>${esc(title)}</h2><a class='icon-btn' href='${esc(close)}' aria-label='Close'><span class='i i-close' aria-hidden='true'></span></a></div>${body}</aside>"
+}
+
+pub fn dp_empty(title: str, text: str, action: str) -> str {
+    let t: str = if title.len() > 0 { "<div class='t-title dp-empty__title'>${esc(title)}</div>" } else { "" }
+    "<div class='card'><div class='dp-empty'>${t}<div class='dp-empty__text'>${text}</div>${action}</div></div>"
+}
+
+/// The notice for a 501 from `DevApi.Offline`, or the API's own message otherwise.
+pub fn not_reported(what: str, e: ApiError) -> str {
+    if e.status == 501 { return dp_banner("idle", "${esc(what)} is not reported by this API yet.") }
+    dp_banner("danger", esc(e.message))
+}
+
+test "num groups thousands" {
+    assert dp_num(0) == "0"
+    assert dp_num(999) == "999"
+    assert dp_num(12840) == "12,840"
+    assert dp_num(1234567) == "1,234,567"
+}
+
+test "mask_key hides everything after the first group" {
+    assert mask_key("LANT-7Q2M-X0D4") == "LANT-••••-••••"
+    assert mask_key("MOCK-101-3") == "MOCK-••••-••••"
+    assert mask_key("NODASHES") == "••••"
+}
+
+test "key_shape names each paste mistake" {
+    assert key_shape("  ").state == "empty"
+    assert key_shape("-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----").state == "private"
+    assert key_shape("ssh-ed25519 AAAAC3Nza").state == "wrong_algorithm"
+    assert key_shape("not base64 !!").state == "malformed"
+    assert key_shape("AAAAAAAA").state == "wrong_length"
+    assert key_shape("AAAAAAAA").bytes == 6
+    // 1952 bytes is 2603 base64 characters plus one pad.
+    let good: str = "-----BEGIN PUBLIC KEY-----\n${std.text.repeat("A", 2603)}=\n-----END PUBLIC KEY-----"
+    assert key_shape(good).state == "parsed"
+    assert key_shape(good).bytes == 1952
+    // 32 bytes is an Ed25519 key.
+    assert key_shape("${std.text.repeat("A", 43)}=").state == "wrong_algorithm"
+}
+
+test "valid_channel allows lowercase names only" {
+    assert valid_channel("nightly")
+    assert valid_channel("play-test2")
+    assert !valid_channel("Beta")
+    assert !valid_channel("a")
+    assert !valid_channel("has space")
+}

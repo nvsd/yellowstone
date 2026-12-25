@@ -36,6 +36,8 @@ pub enum Msg {
     FocusSearch
     AccountMenu
     LogOut
+    /// One step of the download worker (see worker.blood).
+    Tick
     LibTab(u64)
     Quit
     StoreTab(u64)
@@ -74,6 +76,11 @@ pub struct State {
     redeem_note: str = ""
     menu_open: bool = false
     account_open: bool = false
+    src: Sources = Sources {}
+    job: Option<og_engine.install.Job> = .None
+    ticking: bool = false
+    /// Last thing the download worker has to tell the user, empty for nothing.
+    work_note: str = ""
     /// Why the catalog could not be loaded from the server, empty when it was.
     load_error: str = ""
     menu_game: u64 = 0
@@ -200,6 +207,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.menu_open = true
         }
         .AccountMenu => s.account_open = true
+        .Tick => {}
         // Signing out needs the engine's session; the stand-in only closes the menu.
         .LogOut => s.account_open = false
         .CloseLayer => {

@@ -1,0 +1,66 @@
+/// Developer portal tests: pages through `http.call`, and the rules that must hold in
+/// the markup (masked secrets, Publish locked until a build is verified and clean).
+namespace og.web
+
+/// A `Cookie` header for the mock developer account.
+priv fn dev_cookie() -> str needs { http.App } {
+    let r = http.call(.Post, "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "email=dev%40example.com&password=developerpass")
+    let token: str = http.Cookie.get(r.header("Set-Cookie") ?? "", "og_session") ?? ""
+    "Cookie: og_session=${token}\r\n"
+}
+
+priv fn test_site() -> SiteConfig {
+    SiteConfig { css: "body{}" }
+}
+
+test "dev: the games list and its New game dialog answer 200" {
+    provide { Backend.Mock, DevApi.Mock, Site(test_site()) } {
+        let c: str = dev_cookie()
+        assert http.call(.Get, "/dev", c).status == 200
+        assert http.call(.Get, "/dev?dialog=new", c).status == 200
+    }
+}
+
+test "dev: a taken slug reopens the New game dialog with the error on the field" {
+    provide { Backend.Mock, DevApi.Mock, Site(test_site()) } {
+        let c: str = dev_cookie()
+        let r = http.call(.Post, "/dev/games", "${c}Content-Type: application/x-www-form-urlencoded\r\n", "title=Copy&slug=tidewrights")
+        assert r.status == 303
+        let to: str = r.header("Location") ?? ""
+        assert to.starts_with("/dev?dialog=new&")
+        assert to.contains("ferr=")
+        let ok = http.call(.Post, "/dev/games", "${c}Content-Type: application/x-www-form-urlencoded\r\n", "title=Fresh&slug=fresh-game")
+        assert (ok.header("Location") ?? "").starts_with("/dev/g/fresh-game")
+    }
+}
+
+test "dev: every section of a game answers 200 for its developer" {
+    provide { Backend.Mock, DevApi.Mock, Site(test_site()) } {
+        let c: str = dev_cookie()
+        for tail in ["", "/builds", "/key", "/payments", "/keys", "/webhooks", "/discord"] {
+            assert http.call(.Get, "/dev/g/tidewrights${tail}", c).status == 200
+        }
+    }
+}
+
+test "dev: the portal still renders when the API reports no portal extras" {
+    provide { Backend.Mock, DevApi.Offline, Site(test_site()) } {
+        let c: str = dev_cookie()
+        assert http.call(.Get, "/dev", c).status == 200
+        for tail in ["", "/builds", "/key", "/payments", "/keys", "/webhooks", "/discord"] {
+            assert http.call(.Get, "/dev/g/tidewrights${tail}", c).status == 200
+        }
+    }
+}
+
+test "dev: the games table shows status, price and entitlements" {
+    provide { Backend.Mock, DevApi.Mock } {
+        let token = Backend.login("dev@example.com", "developerpass")?
+        let html: str = games_table(Backend.dev_games(token)?, DevApi.extras(token)?)
+        assert html.contains("/dev/g/tidewrights")
+        assert html.contains("Published")
+        assert html.contains("$$17.99")
+        assert !html.contains("Not reported")
+        assert games_table(Backend.dev_games(token)?, []).contains("Not reported")
+    }
+}

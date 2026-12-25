@@ -75,10 +75,11 @@ pub fn add_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Get, "/health", 37)?
     b.add(.Get, "/register", 38)?
     b.add(.Get, "/favicon.ico", 39)?
+    dev_routes(mut b)?
     b.add(.Get, "/search", 100)?
 }
 
-pub fn dispatch(cfg: SiteConfig, req: http.Request) -> http.Response needs { Backend } {
+pub fn dispatch(cfg: SiteConfig, req: http.Request) -> http.Response needs { Backend, DevApi } {
     let id: u32 = req.route_id()
     if id == 34 {
         return http.Response.text(200, cfg.css.clone())
@@ -92,6 +93,7 @@ pub fn dispatch(cfg: SiteConfig, req: http.Request) -> http.Response needs { Bac
         return error_page(ctx, 403, "This form was sent from another site, so it was not accepted.")
     }
     let slug: str = req.param(0) ?? ""
+    if id >= 200 { return dev_dispatch(ctx, req, slug, id) }
     match id {
         0 => home_page(ctx, req),
         1 => game_page(ctx, req, slug),
@@ -136,7 +138,7 @@ pub fn dispatch(cfg: SiteConfig, req: http.Request) -> http.Response needs { Bac
 }
 
 /// The web client as an `http.App`. Provide a `Backend` beside it.
-pub layer Site(move cfg: SiteConfig): http.App needs { Backend } {
+pub layer Site(move cfg: SiteConfig): http.App needs { Backend, DevApi } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         add_routes(mut b)?
     }

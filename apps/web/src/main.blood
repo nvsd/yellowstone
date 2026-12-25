@@ -6,14 +6,14 @@
 ///   OG_WEB_PORT      port to listen on (default 8787; 8788 for --mock-api), loopback only
 ///   OG_API_URL       base URL of a real API, such as http://127.0.0.1:8788. When set, the
 ///                    site calls it instead of the mock. Plain http:// only: see remote.blood.
-///   OG_WEB_ASSETS    folder holding tokens.css, icons.css, components.css, site.css
+///   OG_WEB_ASSETS    folder holding tokens.css, icons.css, components.css, site.css, dev.css
 ///   OG_WEB_SECURE    set to 1 behind HTTPS so the session cookie is marked Secure
 ///   OG_API_PUBLIC    public base URL of the API, for direct download links
 namespace og.web
 
 priv fn load_css(dir: str) -> str needs { std.sys.Fs } {
     let css: str = ""
-    for name in ["tokens.css", "icons.css", "components.css", "site.css"] {
+    for name in ["tokens.css", "icons.css", "components.css", "site.css", "dev.css"] {
         css.push(std.sys.Fs.read_text(std.path.join(dir, name)) ?? "")
         css.push("\n")
     }
@@ -59,7 +59,7 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("warning: no stylesheets found in ${dir}; set OG_WEB_ASSETS")
         }
         if api.len() == 0 {
-            return provide { Backend.Mock, Site(move cfg) } {
+            return provide { Backend.Mock, DevApi.Mock, Site(move cfg) } {
                 std.sys.Stdio.eprintln("Open Games web client (MOCK backend) on http://127.0.0.1:${port}")
                 serve_app(port)
             }
@@ -69,7 +69,7 @@ pub fn main() -> u8 {
             return 3u8
         }
         let fetch: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
-        provide { http.DnsLookup, http.ClientFetch(fetch), Backend.Remote(move api), Site(move cfg) } {
+        provide { http.DnsLookup, http.ClientFetch(fetch), Backend.Remote(move api), DevApi.Offline, Site(move cfg) } {
             std.sys.Stdio.eprintln("Open Games web client (API over HTTP) on http://127.0.0.1:${port}")
             serve_app(port)
         }

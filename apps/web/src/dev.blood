@@ -54,6 +54,19 @@ priv fn https_or_empty(url: str) -> bool {
     url.len() == 0 || (url.starts_with("https://") && url.len() > 8)
 }
 
+/// Portal routes added after the first version. Their ids start at 200 so they never
+/// collide with the ids in `add_routes`.
+pub fn dev_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Post, "/dev/g/{slug}/support-test", 200)?
+}
+
+pub fn dev_dispatch(ctx: Ctx, req: http.Request, slug: str, id: u32) -> http.Response needs { Backend, DevApi } {
+    match id {
+        200 => dev_support_test_action(ctx, slug),
+        _ => error_page(ctx, 404, "That page does not exist."),
+    }
+}
+
 /// The listing `slug` when the signed-in user manages it.
 priv fn dev_game(ctx: Ctx, slug: str) -> Game needs { Backend } fails { ApiError } {
     let mine: Vec<Game> = Backend.dev_games(ctx.token)?
@@ -63,50 +76,152 @@ priv fn dev_game(ctx: Ctx, slug: str) -> Game needs { Backend } fails { ApiError
     fail api_err(404, "You do not manage a game with that address.")
 }
 
-priv fn sub_link(slug: str, tail: str, label: str, current: str) -> str {
+/// Everything a game page's header needs: the game, the developer's other games for the
+/// picker, and the portal extras (`has_extra` is false when the API does not report them).
+pub struct DevPage {
+    pub g: Game
+    pub mine: Vec<Game>
+    pub extra: GameExtra
+    pub has_extra: bool
+}
+
+pub fn dev_load(ctx: Ctx, slug: str) -> DevPage needs { Backend, DevApi } fails { ApiError } {
+    let mine: Vec<Game> = Backend.dev_games(ctx.token)?
+    let found: Option<Game> = .None
+    for g in mine {
+        if g.slug == slug { found = .Some(g.clone()) }
+    }
+    let .Some(g) = found else { fail api_err(404, "You do not manage a game with that address.") }
+    let extra: GameExtra = GameExtra { slug: slug.clone(), published: g.latest_version.len() > 0 }
+    let has_extra: bool = false
+    let all: Vec<GameExtra> = try { DevApi.extras(ctx.token)? } catch { ApiError { .. } => [] }
+    for e in all {
+        if e.slug == slug {
+            extra = e.clone()
+            has_extra = true
+        }
+    }
+    DevPage { g, mine, extra, has_extra }
+}
+
+pub fn published_badge(published: bool) -> str {
+    if published { badge("active", "Published") } else { badge("queued", "Draft") }
+}
+
+priv fn section_link(slug: str, tail: str, label: str, current: str, count: u64) -> str {
     let on: str = if tail == current { " aria-current='page'" } else { "" }
-    "<a class='seg__item dp-seg__item' href='/dev/g/${enc(slug)}${tail}'${on}>${label}</a>"
+    let n: str = if count > 0 { "<span class='dp-count'>${count}</span>" } else { "" }
+    "<a class='seg__item' href='/dev/g/${enc(slug)}${tail}'${on}>${label}${n}</a>"
 }
 
-/// A portal page for one game: crumb, heading, the section row, then `body`.
-/// There is no side menu: the sections are a segmented row under the title.
-priv fn dev_shell(ctx: Ctx, req: http.Request, g: Game, tail: str, title: str, intro: str, body: str) -> http.Response {
-    let key_state: str = if g.publisher_key.len() > 0 { badge("active", "Key registered") } else { badge("pending", "No publisher key") }
-    let s: str = "<div class='og-col'><header class='dp-head'><div><div class='dp-crumb'><a href='/dev'>Games</a><span aria-hidden='true'>/</span><span class='tile dp-crumb__tile' style='${art_style(g)}'></span><span>${esc(g.title)}</span><span class='mono muted'>${esc(g.slug)}</span></div><h1 class='t-display'>${title}</h1><p class='muted'>${intro}</p></div>${key_state}</header>"
-    s.push("<nav class='seg dp-seg' aria-label='Game sections'>")
-    s.push(sub_link(g.slug, "", "Listing", tail))
-    s.push(sub_link(g.slug, "/builds", "Builds", tail))
-    s.push(sub_link(g.slug, "/key", "Publisher key", tail))
-    s.push(sub_link(g.slug, "/payments", "Payments", tail))
-    s.push(sub_link(g.slug, "/keys", "Redeem keys", tail))
-    s.push(sub_link(g.slug, "/webhooks", "Webhooks", tail))
-    s.push(sub_link(g.slug, "/discord", "Discord", tail))
-    s.push("</nav>${notice(req)}${body}</div>")
-    html(200, shell(ctx, "${title}: ${g.title}", "/dev", "", s))
+/// The three header rows of a game page. `tail` is the section's path after the slug.
+/// `actions` is trusted markup for the right of row 1.
+pub fn dev_header(p: DevPage, tail: str, title: str, intro: str, actions: str) -> str {
+    let g: Game = p.g.clone()
+    let s: str = "<div class='dp-head dp-head--game'><div class='dp-ident'><a class='icon-btn' href='/dev' aria-label='All games'><span class='i i-chevron-left' aria-hidden='true'></span></a>"
+    s.push("<details class='dp-pick'><summary class='dp-switch' aria-label='Game: ${esc(g.title)}'><span class='tile' style='${art_style(g)}'></span><span class='t-heading truncate'>${esc(g.title)}</span><span class='i i-chevron-updown' aria-hidden='true'></span></summary><div class='menu dp-pop'><div class='menu__panel'>")
+    for x in p.mine {
+        let on: str = if x.slug == g.slug { " aria-current='true'" } else { "" }
+        let tick: str = if x.slug == g.slug { "<span class='i i-check' aria-hidden='true'></span>" } else { "" }
+        s.push("<a class='menu__item' href='/dev/g/${enc(x.slug)}${tail}'${on}><span class='tile' style='${art_style(x)}'></span><span class='truncate'>${esc(x.title)}</span>${tick}</a>")
+    }
+    s.push("<div class='menu__sep'></div><a class='menu__item' href='/dev?dialog=new'><span class='i i-plus' aria-hidden='true'></span><span>New game</span></a></div></div></details>")
+    s.push("<span class='mono muted'>/g/${esc(g.slug)}</span>${published_badge(p.extra.published)}")
+    s.push(if g.publisher_key.len() > 0 { badge("active", "Publisher key active") } else { badge("pending", "No publisher key") })
+    s.push("</div><div class='dp-actions'>${actions}</div></div><nav class='seg dp-sections' aria-label='Game sections'>")
+    s.push(section_link(g.slug, "", "Listing", tail, 0))
+    s.push(section_link(g.slug, "/builds", "Builds and channels", tail, p.extra.pending_builds))
+    s.push(section_link(g.slug, "/key", "Publisher key", tail, 0))
+    s.push(section_link(g.slug, "/payments", "Payments", tail, 0))
+    s.push(section_link(g.slug, "/keys", "Redeem keys", tail, 0))
+    s.push(section_link(g.slug, "/webhooks", "Webhooks", tail, 0))
+    s.push(section_link(g.slug, "/discord", "Discord", tail, 0))
+    s.push("</nav><div class='dp-subhead'><h1 class='dp-sub'>${title}</h1><p>${intro}</p></div>")
+    s
 }
 
-/// `/dev`: the developer's games and the new-game form.
-pub fn dev_home_page(ctx: Ctx, req: http.Request) -> http.Response needs { Backend } {
+/// A whole game page: header rows, the notice a redirect left, `body`, then `overlay`
+/// (a dialog or drawer, or empty).
+pub fn dev_frame(ctx: Ctx, req: http.Request, p: DevPage, tail: str, title: str, intro: str, actions: str, body: str, overlay: str) -> http.Response {
+    let s: str = "<div class='dp-page'>${dev_header(p, tail, title, intro, actions)}${notice(req)}${body}</div>${overlay}"
+    html(200, shell(ctx, "${title}: ${p.g.title}", "/dev", "", s))
+}
+
+/// The older page wrapper, for sections that have not moved to `dev_frame` yet.
+priv fn dev_shell(ctx: Ctx, req: http.Request, g: Game, tail: str, title: str, intro: str, body: str) -> http.Response needs { Backend, DevApi } {
+    let p: DevPage = dev_load(ctx, g.slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    dev_frame(ctx, req, p, tail, title, intro, "", body, "")
+}
+
+pub fn price_label(g: Game) -> str {
+    if g.pwyw { "Pay what you want" } else { money(g.price_cents) }
+}
+
+/// The games table. `extras` may be empty when the API does not report them.
+pub fn games_table(mine: Vec<Game>, extras: Vec<GameExtra>) -> str {
+    let s: str = "<div class='card card--flush'><div class='table-wrap'><table class='table'><thead><tr><th>Game</th><th>Status</th><th>DRM mode</th><th>Price</th><th>Latest build</th><th class='num'>Entitlements</th><th></th></tr></thead><tbody>"
+    for g in mine {
+        let ents: str = "<span class='muted'>Not reported</span>"
+        let published: bool = g.latest_version.len() > 0
+        for e in extras {
+            if e.slug == g.slug {
+                ents = dp_num(e.entitlements)
+                published = e.published
+            }
+        }
+        let build: str = if g.latest_version.len() > 0 { esc(g.latest_version) } else { "<span class='muted'>No builds</span>" }
+        let href: str = "/dev/g/${enc(g.slug)}"
+        s.push("<tr><td><div class='dp-game'><span class='tile' style='${art_style(g)}'></span><div><a class='dp-rowlink dp-strong' href='${href}'>${esc(g.title)}</a><div class='mono muted dp-sm'>/g/${esc(g.slug)}</div></div></div></td>")
+        s.push("<td>${published_badge(published)}</td><td>${drm_label(g.drm_mode)}</td><td class='mono'>${price_label(g)}</td><td class='mono'>${build}</td><td class='num'>${ents}</td>")
+        s.push("<td class='dp-right'><a class='icon-btn icon-btn--sm icon-btn--ghost' href='${href}' aria-label='Open ${esc(g.title)}'><span class='i i-chevron-right' aria-hidden='true'></span></a></td></tr>")
+    }
+    s.push("</tbody></table></div></div>")
+    s
+}
+
+priv fn new_game_dialog(req: http.Request) -> str {
+    let ferr: str = query(req, "ferr")
+    let bad: str = if ferr.len() > 0 { " data-invalid='1'" } else { "" }
+    let body: str = "<div class='form'><div class='form__row'><label class='label' for='d-title'>Title</label><input class='input' id='d-title' name='title' required maxlength='80' placeholder='My game' value='${esc(query(req, "title"))}' autofocus></div>"
+    body.push("<div class='form__row'><label class='label' for='d-slug'>Slug</label><div class='dp-affix'${bad}><span>/g/</span><input id='d-slug' name='slug' required pattern='(?:[a-z0-9]|-){2,48}' placeholder='my-game' value='${esc(query(req, "slug"))}'></div>")
+    if ferr.len() > 0 {
+        body.push("<span class='help help--error'>${esc(ferr)}</span>")
+    } else {
+        body.push("<span class='help'>Lowercase letters, digits and hyphens. It is the address of the store page and of <span class='mono'>opengames://install/</span> links, and it cannot be changed later.</span>")
+    }
+    body.push("</div></div>")
+    dp_dialog("New game", "background:var(--g3)", body, "/dev", "/dev/games", "", "Create draft")
+}
+
+/// `/dev`: summary, the developer's games and the New game dialog (`?dialog=new`).
+pub fn dev_home_page(ctx: Ctx, req: http.Request) -> http.Response needs { Backend, DevApi } {
     if ctx.user is .None { return need_login("/dev") }
     let mine: Vec<Game> = Backend.dev_games(ctx.token) catch {
         ApiError { status, message } => return error_page(ctx, status, message)
     }
-    let s: str = "<header><h1 class='t-display'>Developer portal</h1><p class='muted'>Listings, builds, keys and payments for the games you publish.</p></header>${notice(req)}"
-    s.push("<section class='tray'><div class='tray__head'>${eyebrow("info", "Your games")}<span class='mono muted'>${mine.len()}</span></div>")
+    let s: str = "<div class='dp-page'><div class='dp-head'><div><h1 class='t-display'>Your games</h1><p>Listings you publish on Open Games. Pick one to manage its builds, keys and payments.</p></div><div class='dp-actions'><a class='btn btn--primary' href='/dev?dialog=new'><span class='i i-plus' aria-hidden='true'></span>New game</a></div></div>${notice(req)}"
     if mine.len() == 0 {
-        s.push("<div class='card og-empty'><p class='t-title'>No games yet</p><p class='muted'>Create a listing below, then push a build with <span class='mono'>og push</span>.</p></div>")
+        s.push(dp_tray("Games", "idle", "", dp_empty("Publish your first game", "Create a listing, register a publisher key, then push a build with <span class='mono'>og push</span>.", "<a class='btn btn--primary' href='/dev?dialog=new'><span class='i i-plus' aria-hidden='true'></span>New game</a>"), ""))
     } else {
-        s.push("<div class='card card--flush'><div class='table-wrap'><table class='table'><thead><tr><th>Game</th><th>Slug</th><th>DRM</th><th>Price</th><th>Latest build</th><th>Publisher key</th></tr></thead><tbody>")
-        for g in mine {
-            let key: str = if g.publisher_key.len() > 0 { badge("active", "Registered") } else { badge("pending", "Missing") }
-            s.push("<tr><td><a href='/dev/g/${enc(g.slug)}'>${esc(g.title)}</a></td><td class='mono'>${esc(g.slug)}</td><td>${drm_label(g.drm_mode)}</td><td class='num'>${money(g.price_cents)}</td><td class='mono'>${esc(g.latest_version)}</td><td>${key}</td></tr>")
+        try {
+            let sum: DevSummary = DevApi.summary(ctx.token)?
+            let ok_pct: str = if sum.hook_total == 0 { "None" } else { "${dp_pct(sum.hook_total - sum.hook_failed, sum.hook_total)}%" }
+            s.push("<div class='dp-grid dp-g4'>")
+            s.push(dp_stat("Active entitlements", "ok", dp_num(sum.entitlements), "Across ${sum.published_games} published games"))
+            s.push(dp_stat("Keys redeemed", "violet", dp_num(sum.keys_redeemed), "Of ${dp_num(sum.keys_generated)} generated"))
+            s.push(dp_stat("Builds live", "info", dp_num(sum.builds_live), "On all channels"))
+            s.push(dp_stat("Webhook success", "warn", ok_pct, "${sum.hook_failed} of ${sum.hook_total} failed"))
+            s.push("</div>")
+        } catch {
+            ApiError { status, message } => s.push(not_reported("The account summary", api_err(status, message)))
         }
-        s.push("</tbody></table></div></div>")
+        let extras: Vec<GameExtra> = try { DevApi.extras(ctx.token)? } catch { ApiError { .. } => [] }
+        s.push(dp_tray("Games", "info", "<span class='mono muted dp-sm'>${mine.len()} games</span>", games_table(mine, extras), ""))
     }
-    s.push("</section><section class='tray og-narrow'><div class='tray__head'>${eyebrow("violet", "New game")}</div><form class='card form' action='/dev/games' method='post'>")
-    s.push("<div class='form__row'><label class='label' for='title'>Title</label><input class='input' id='title' name='title' required maxlength='80'></div>")
-    s.push("<div class='form__row'><label class='label' for='slug'>Slug</label><input class='input input--mono' id='slug' name='slug' required pattern='(?:[a-z0-9]|-){2,48}' placeholder='my-game'><span class='help'>The address of the game page: <span class='mono'>/g/my-game</span>. Lowercase letters, digits and hyphens. It cannot be changed later.</span></div>")
-    s.push("<div><button class='btn btn--primary' type='submit'>Create listing</button></div></form></section>")
+    s.push("</div>")
+    if query(req, "dialog") == "new" { s.push(new_game_dialog(req)) }
     html(200, shell(ctx, "Developer portal", "/dev", "", s))
 }
 
@@ -115,9 +230,10 @@ pub fn dev_create_action(ctx: Ctx, req: http.Request) -> http.Response needs { B
     if ctx.user is .None { return need_login("/dev") }
     let form: Vec<(str, str)> = form_of(req)
     let slug: str = field(form, "slug").trim()
+    let title: str = field(form, "title").trim()
     let game: Game = Game {
         slug: slug.clone(),
-        title: field(form, "title").trim(),
+        title: title.clone(),
         developer: if ctx.user is .Some(u) { u.display_name.clone() } else { "" },
         description: "",
         tags: [],
@@ -142,9 +258,9 @@ pub fn dev_create_action(ctx: Ctx, req: http.Request) -> http.Response needs { B
         discord_release_webhook: "",
     }
     Backend.dev_save_game(ctx.token, game, true) catch {
-        ApiError { message, .. } => return redirect_note("/dev", "err", message)
+        ApiError { message, .. } => return redirect("/dev?dialog=new&title=${enc(title)}&slug=${enc(slug)}&ferr=${enc(message)}")
     }
-    redirect_note("/dev/g/${enc(slug)}", "ok", "Listing created. Fill in the details and save.")
+    redirect_note("/dev/g/${enc(slug)}", "ok", "Draft created. Add details, then push a build.")
 }
 
 priv fn checked(on: bool) -> str {
@@ -170,59 +286,6 @@ priv fn split_list(text: str, sep: str, max: u64) -> Vec<str> {
     out
 }
 
-/// `/dev/g/{slug}`: the listing editor.
-pub fn dev_listing_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
-    let here: str = "/dev/g/${enc(slug)}"
-    if ctx.user is .None { return need_login(here) }
-    let g: Game = dev_game(ctx, slug) catch {
-        ApiError { status, message } => return error_page(ctx, status, message)
-    }
-    let s: str = "<section class='tray'><form class='card form' action='${here}' method='post'>"
-    s.push("<div class='form__row'><label class='label' for='title'>Title</label><input class='input' id='title' name='title' required maxlength='80' value='${esc(g.title)}'></div>")
-    s.push("<div class='form__row'><span class='label'>Slug</span><span class='mono muted'>/g/${esc(g.slug)}</span></div>")
-    s.push("<div class='form__row'><label class='label' for='description'>Description</label><textarea class='textarea' id='description' name='description' maxlength='4000'>${esc(g.description)}</textarea></div>")
-    s.push("<div class='form__row'><label class='label' for='tags'>Tags</label><input class='input' id='tags' name='tags' value='${esc(join_lines(g.tags, ", "))}'><span class='help'>Up to 8, separated by commas.</span></div>")
-    s.push("<div class='form__row'><label class='label' for='media'>Media</label><textarea class='textarea input--mono' id='media' name='media' placeholder='https://...'>${esc(join_lines(g.media, "\n"))}</textarea><span class='help'>One screenshot address per line. The first is the cover.</span></div>")
-    s.push("<fieldset class='og-fieldset'><legend class='label'>Runs on</legend><label class='check'><input type='checkbox' name='os_windows' value='1'${checked(g.os.contains("windows"))}>Windows</label><label class='check'><input type='checkbox' name='os_macos' value='1'${checked(g.os.contains("macos"))}>macOS</label><label class='check'><input type='checkbox' name='os_linux' value='1'${checked(g.os.contains("linux"))}>Linux</label></fieldset>")
-    s.push("<fieldset class='og-fieldset'><legend class='label'>DRM mode</legend><label class='check'><input type='radio' name='drm_mode' value='DrmFree'${checked(g.drm_mode == "DrmFree")}>DRM-free: files run standalone and owners can download builds directly</label><label class='check'><input type='radio' name='drm_mode' value='PlatformLicense'${checked(g.drm_mode != "DrmFree")}>Platform licence: chunks are encrypted and the launcher checks a signed ticket</label></fieldset>")
-    s.push("<div class='form__row'><label class='label' for='discord_invite'>Discord invite link</label><input class='input input--mono' id='discord_invite' name='discord_invite' type='url' value='${esc(g.discord_invite)}' placeholder='https://discord.gg/...'></div>")
-    s.push("<div class='form__row'><label class='label' for='support_webhook'>Support and bug report webhook</label><input class='input input--mono' id='support_webhook' name='support_webhook' type='url' value='${esc(g.support_webhook)}' placeholder='https://...'><span class='help'>Crash reports that players choose to send from the launcher are posted here.</span></div>")
-    s.push("<div><button class='btn btn--primary' type='submit'>Save listing</button></div></form></section>")
-    dev_shell(ctx, req, g, "", "Listing", "What players see on the game page. Price is set under Payments.", s)
-}
-
-/// `POST /dev/g/{slug}`: `POST /api/games`.
-pub fn dev_listing_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
-    let here: str = "/dev/g/${enc(slug)}"
-    if ctx.user is .None { return need_login(here) }
-    let g: Game = dev_game(ctx, slug) catch {
-        ApiError { status, message } => return error_page(ctx, status, message)
-    }
-    let form: Vec<(str, str)> = form_of(req)
-    let invite: str = field(form, "discord_invite").trim()
-    let support: str = field(form, "support_webhook").trim()
-    if !https_or_empty(invite) || !https_or_empty(support) {
-        return redirect_note(here, "err", "Links must start with https://.")
-    }
-    let os: Vec<str> = []
-    if field(form, "os_windows") == "1" { os.push("windows") }
-    if field(form, "os_macos") == "1" { os.push("macos") }
-    if field(form, "os_linux") == "1" { os.push("linux") }
-    if os.len() == 0 { return redirect_note(here, "err", "Choose at least one operating system.") }
-    g.title = field(form, "title").trim()
-    g.description = field(form, "description")
-    g.tags = split_list(field(form, "tags"), ",", 8)
-    g.media = split_list(field(form, "media").replace("\r", ""), "\n", 12)
-    g.os = os
-    g.drm_mode = if field(form, "drm_mode") == "PlatformLicense" { "PlatformLicense" } else { "DrmFree" }
-    g.discord_invite = invite
-    g.support_webhook = support
-    Backend.dev_save_game(ctx.token, g, false) catch {
-        ApiError { message, .. } => return redirect_note(here, "err", message)
-    }
-    redirect_note(here, "ok", "Listing saved.")
-}
-
 priv fn signature_badge(signature: str) -> str {
     if signature == "verified" { return badge("active", "Verified") }
     if signature == "invalid" { return badge("failed", "Invalid") }
@@ -237,7 +300,7 @@ priv fn scan_badge(scan: str) -> str {
 }
 
 /// `/dev/g/{slug}/builds`: uploaded builds per channel, with publish and promote.
-pub fn dev_builds_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+pub fn dev_builds_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
     let here: str = "/dev/g/${enc(slug)}/builds"
     if ctx.user is .None { return need_login(here) }
     let g: Game = dev_game(ctx, slug) catch {
@@ -275,7 +338,7 @@ pub fn dev_builds_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response 
     dev_shell(ctx, req, g, "/builds", "Builds and channels", "Builds uploaded with <span class='mono'>og push</span>, by channel.", s)
 }
 
-pub fn dev_publish_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+pub fn dev_publish_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
     let here: str = "/dev/g/${enc(slug)}/builds"
     if ctx.user is .None { return need_login(here) }
     let form: Vec<(str, str)> = form_of(req)
@@ -286,7 +349,7 @@ pub fn dev_publish_action(ctx: Ctx, req: http.Request, slug: str) -> http.Respon
 }
 
 /// `/dev/g/{slug}/key`: register or rotate the ML-DSA-65 public key.
-pub fn dev_key_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+pub fn dev_key_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
     let here: str = "/dev/g/${enc(slug)}/key"
     if ctx.user is .None { return need_login(here) }
     let g: Game = dev_game(ctx, slug) catch {
@@ -310,7 +373,7 @@ pub fn dev_key_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response nee
 }
 
 /// `POST /dev/g/{slug}/key`: `POST /api/dev/games/{slug}/keys`.
-pub fn dev_key_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+pub fn dev_key_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
     let here: str = "/dev/g/${enc(slug)}/key"
     if ctx.user is .None { return need_login(here) }
     let form: Vec<(str, str)> = form_of(req)
@@ -325,7 +388,7 @@ pub fn dev_key_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response n
 }
 
 /// `/dev/g/{slug}/payments`: pricing model, external checkout and webhook secret.
-pub fn dev_payments_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+pub fn dev_payments_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
     let here: str = "/dev/g/${enc(slug)}/payments"
     if ctx.user is .None { return need_login(here) }
     let g: Game = dev_game(ctx, slug) catch {
@@ -343,7 +406,7 @@ pub fn dev_payments_page(ctx: Ctx, req: http.Request, slug: str) -> http.Respons
     dev_shell(ctx, req, g, "/payments", "Payments", "Open Games never takes card details. Paid games use your own checkout and a signed webhook.", s)
 }
 
-pub fn dev_payments_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+pub fn dev_payments_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
     let here: str = "/dev/g/${enc(slug)}/payments"
     if ctx.user is .None { return need_login(here) }
     let form: Vec<(str, str)> = form_of(req)
@@ -370,7 +433,7 @@ pub fn dev_payments_action(ctx: Ctx, req: http.Request, slug: str) -> http.Respo
 }
 
 /// `/dev/g/{slug}/keys`: batches of single-use redeem keys.
-pub fn dev_keys_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+pub fn dev_keys_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
     let here: str = "/dev/g/${enc(slug)}/keys"
     if ctx.user is .None { return need_login(here) }
     let g: Game = dev_game(ctx, slug) catch {
@@ -395,7 +458,7 @@ pub fn dev_keys_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response ne
     dev_shell(ctx, req, g, "/keys", "Redeem keys", "Single-use keys. Each one adds the game to one player's library.", s)
 }
 
-pub fn dev_keys_create_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+pub fn dev_keys_create_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
     let here: str = "/dev/g/${enc(slug)}/keys"
     if ctx.user is .None { return need_login(here) }
     let form: Vec<(str, str)> = form_of(req)
@@ -406,7 +469,7 @@ pub fn dev_keys_create_action(ctx: Ctx, req: http.Request, slug: str) -> http.Re
     redirect_note(here, "ok", "Generated ${batch.count} keys. Export the batch to see them.")
 }
 
-pub fn dev_keys_revoke_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+pub fn dev_keys_revoke_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
     let here: str = "/dev/g/${enc(slug)}/keys"
     if ctx.user is .None { return need_login(here) }
     let form: Vec<(str, str)> = form_of(req)
@@ -419,7 +482,7 @@ pub fn dev_keys_revoke_action(ctx: Ctx, req: http.Request, slug: str) -> http.Re
 }
 
 /// `GET /dev/g/{slug}/keys/export?batch=N`: the batch's keys as a CSV download.
-pub fn dev_keys_export(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+pub fn dev_keys_export(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
     if ctx.user is .None { return need_login("/dev/g/${enc(slug)}/keys") }
     let batch: u64 = std.num.parse_u64(query(req, "batch")) ?? 0
     let keys: Vec<str> = Backend.dev_export_keys(ctx.token, slug, batch) catch {
@@ -445,7 +508,7 @@ pub fn dev_keys_export(ctx: Ctx, req: http.Request, slug: str) -> http.Response 
 }
 
 /// `/dev/g/{slug}/webhooks`: the payment webhook delivery log.
-pub fn dev_webhooks_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+pub fn dev_webhooks_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
     let here: str = "/dev/g/${enc(slug)}/webhooks"
     if ctx.user is .None { return need_login(here) }
     let g: Game = dev_game(ctx, slug) catch {
@@ -470,7 +533,7 @@ pub fn dev_webhooks_page(ctx: Ctx, req: http.Request, slug: str) -> http.Respons
 }
 
 /// `/dev/g/{slug}/discord`: server, owner role and release-notes webhook.
-pub fn dev_discord_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+pub fn dev_discord_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
     let here: str = "/dev/g/${enc(slug)}/discord"
     if ctx.user is .None { return need_login(here) }
     let g: Game = dev_game(ctx, slug) catch {
@@ -484,7 +547,7 @@ pub fn dev_discord_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response
     dev_shell(ctx, req, g, "/discord", "Discord", "Connect the game to your Discord server.", s)
 }
 
-pub fn dev_discord_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+pub fn dev_discord_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
     let here: str = "/dev/g/${enc(slug)}/discord"
     if ctx.user is .None { return need_login(here) }
     let g: Game = dev_game(ctx, slug) catch {
