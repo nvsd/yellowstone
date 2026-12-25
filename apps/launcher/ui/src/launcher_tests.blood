@@ -89,3 +89,16 @@ test "sheets open and close, queue reorders, tabs and offline draw" {
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert s.eng.offline_mode && s.lib_grid
 }
+
+test "account menu opens, toggles offline and closes" {
+    let s = State.new()
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let _ = on(mut s, Msg.AccountMenu, ui.Cmds.new<Msg>())
+    assert s.account_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = on(mut s, Msg.ToggleOffline, ui.Cmds.new<Msg>())
+    assert s.eng.offline_mode && s.account_open
+    let _ = on(mut s, Msg.Go(.Settings), ui.Cmds.new<Msg>())
+    assert !s.account_open && s.page == .Settings
+}
