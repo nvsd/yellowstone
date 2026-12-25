@@ -38,6 +38,11 @@ pub enum Msg {
     LogOut
     LibTab(u64)
     Quit
+    StoreTab(u64)
+    StoreTag(u64)
+    StoreSort(u64)
+    Feat(bool)
+    ClearFilters
 }
 
 pub struct State {
@@ -62,6 +67,14 @@ pub struct State {
     roles_synced: bool = false
     /// The first catalog and library fetch has not finished: pages draw skeletons.
     loading: bool = false
+    /// Store collection tab: 0 Featured, 1 New, 2 Top rated, 3 On sale, 4 Free.
+    store_tab: u64 = 0
+    /// Store tag chip, an index into `STORE_TAGS` (0 is All).
+    store_tag: u64 = 0
+    /// Search sort: 0 Relevance, 1 Price, 2 Rating, 3 Discount.
+    store_sort: u64 = 0
+    /// Position of the featured pager.
+    feat: u64 = 0
 }
 
 pub fn State.new() -> State { State { eng: Engine.demo() } }
@@ -149,6 +162,21 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .MoveDown(i) => s.eng.move_queue(i, false)
         .ToggleOffline => s.eng.offline_mode = !s.eng.offline_mode
         .Quit => cmds.quit()
+        .StoreTab(i) => s.store_tab = i
+        .StoreTag(i) => s.store_tag = if s.store_tag == i { 0 } else { i }
+        .StoreSort(i) => s.store_sort = i
+        .Feat(next) => {
+            let n = featured(s.eng).len()
+            if n > 0 { s.feat = if next { (s.feat + 1) % n } else { (s.feat + n - 1) % n } }
+        }
+        .ClearFilters => {
+            s.query = ""
+            s.store_tab = 0
+            s.store_tag = 0
+            s.store_filter = 0
+            s.store_os = 0
+            s.store_drm = false
+        }
     }
     move cmds
 }

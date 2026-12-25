@@ -122,3 +122,50 @@ test "home draws empty, offline, loading and crashed states" {
     assert continue_game(s.eng) is .None && s.eng.owned() == 0
     let _ = on(mut s, Msg.Verify(8), ui.Cmds.new<Msg>())
 }
+
+test "store browse, search, sort, filters and empty results" {
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let s = State.new()
+    s.page = .Store
+    assert featured(s.eng).len() == 3
+    let _ = on(mut s, Msg.Feat(false), ui.Cmds.new<Msg>())
+    assert s.feat == 2
+    for tab in 0..5 {
+        let _ = on(mut s, Msg.StoreTab(tab), ui.Cmds.new<Msg>())
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+    let _ = on(mut s, Msg.StoreTag(4), ui.Cmds.new<Msg>())
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = on(mut s, Msg.ClearFilters, ui.Cmds.new<Msg>())
+    assert s.store_tab == 0 && s.store_tag == 0
+
+    // Search is case-insensitive and covers developer and tags.
+    let _ = on(mut s, Msg.Search { value: "MOSSWORK" }, ui.Cmds.new<Msg>())
+    assert store_results(s).len() == 1
+    let _ = on(mut s, Msg.Search { value: "a" }, ui.Cmds.new<Msg>())
+    let _ = on(mut s, Msg.StoreSort(1), ui.Cmds.new<Msg>())
+    let r = store_results(s)
+    assert r.len() > 2
+    for k in 1..r.len() { assert s.eng.games[r[k - 1]].now_cents() <= s.eng.games[r[k]].now_cents() }
+    let _ = on(mut s, Msg.StoreFilter(1), ui.Cmds.new<Msg>())
+    for i in store_results(s) { assert s.eng.games[i].price_cents == 0 }
+    for dark in [false, true] {
+        s.dark = dark
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+    let _ = on(mut s, Msg.Search { value: "zzzz" }, ui.Cmds.new<Msg>())
+    assert store_results(s).len() == 0
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    for variant in ["offline", "loading"] {
+        let s2 = State.new()
+        s2.page = .Store
+        apply_variant(mut s2, variant)
+        w.invalidate()
+        let _ = w.step_with(s2, mut sh, ui.OutlineText {}, draw)
+    }
+}

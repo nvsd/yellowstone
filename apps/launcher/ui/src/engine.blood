@@ -64,6 +64,8 @@ pub struct Game {
     sig_failed: bool = false
     /// Date of the latest build's patch notes, as shown.
     updated: str = "Dec 22"
+    /// Share of positive reviews in percent, 0 when there are no reviews yet.
+    rating: u64 = 0
 }
 
 /// Price after any discount.
@@ -129,7 +131,7 @@ pub struct Engine {
 }
 
 priv fn game(slug: str, title: str, developer: str, blurb: str, tags: str, price_cents: u64, drm_free: bool, size_mb: u64, owned: bool, state: InstallState, progress: u64, hours_tenths: u64) -> Game {
-    Game { slug: slug.clone(), title: title.clone(), developer: developer.clone(), blurb: blurb.clone(), tags: tags.clone(), price_cents, drm_free, size_mb, version: "1.4.2", owned, state, progress, hours_tenths, last_played: "Yesterday", note: "Fixes save sync and adds controller remapping.", macos: drm_free, linux: drm_free, off_pct: if price_cents == 1799 { 40 } else if price_cents == 999 { 25 } else { 0 }, chunks_total: size_mb / 4, chunks_done: size_mb / 4 * progress / 1000, reused_mb: if progress > 0 { size_mb / 5 } else { 0 } }
+    Game { slug: slug.clone(), title: title.clone(), developer: developer.clone(), blurb: blurb.clone(), tags: tags.clone(), price_cents, drm_free, size_mb, version: "1.4.2", owned, state, progress, hours_tenths, last_played: "Yesterday", note: "Fixes save sync and adds controller remapping.", macos: drm_free, linux: drm_free, off_pct: if price_cents == 1799 { 40 } else if price_cents == 999 { 25 } else { 0 }, chunks_total: size_mb / 4, chunks_done: size_mb / 4 * progress / 1000, reused_mb: if progress > 0 { size_mb / 5 } else { 0 }, rating: 80 + size_mb % 17 }
 }
 
 /// Invented sample catalog so the shell runs before the engine exists.
