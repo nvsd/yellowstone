@@ -18,3 +18,5 @@ blood run launcher.main
 Status: scaffold. `blood check`, `blood test` and `blood build launcher.main` pass on Blood 0.0.22. `launcher --shot out.png --page N [--dark]` renders a page to a PNG.
 
 Queue contents, the action each install state offers and what an action does come from `og_engine` (see `ui/src/bridge.blood`). The catalog is still sample data and no download is started yet. On Linux the engine links libcrypto and libcurl (install `libcurl4-openssl-dev`).
+
+`launcher --server https://host` loads the catalog from the server's `/api/games`; with `OG_TOKEN` set it also loads the account and library. Only https servers are accepted, so the plain-http mock API server cannot be used directly. Without `--server` the launcher shows the sample catalog.

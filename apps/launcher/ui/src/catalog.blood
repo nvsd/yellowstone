@@ -1,0 +1,140 @@
+/// Catalog and library from the Open Games server (section 3 of the spec).
+///
+/// Bodies follow the shapes the web client and its mock server agreed on
+/// (`apps/web/src/wire.blood`, `apps/web/API-GAPS.md`); the spec does not define them yet.
+/// Transport is the engine's HTTPS GET (libcurl or WinHTTP with certificate checks). Nothing
+/// here uses Blood's own TLS. Sign-in, claim, redeem and checkout need POST, which the
+/// engine's transport does not offer yet, so the launcher reads but does not write.
+namespace launcher
+
+@derive(std.Json)
+pub struct ApiGame {
+    pub slug: str
+    pub title: str
+    pub developer: str
+    pub description: str
+    pub tags: Vec<str>
+    pub os: Vec<str>
+    pub drm_mode: str
+    pub price_cents: u64
+    pub pwyw: bool
+    pub download_bytes: u64
+    pub installed_bytes: u64
+    pub latest_version: str
+    pub discord_invite: str
+    pub media: Vec<str>
+    pub art_from: str
+    pub art_to: str
+    pub owner_id: u64
+    pub publisher_key: str
+    pub support_webhook: str
+    pub checkout_url_template: str
+    pub webhook_secret_set: bool
+    pub discord_server_id: str
+    pub discord_owner_role_id: str
+    pub discord_release_webhook: str
+}
+
+@derive(std.Json)
+pub struct ApiEntitlement {
+    pub slug: str
+    pub title: str
+    pub developer: str
+    pub status: str
+    pub drm_mode: str
+    pub latest_version: str
+    pub ticket: str
+}
+
+@derive(std.Json)
+pub struct ApiUser {
+    pub id: u64
+    pub email: str
+    pub display_name: str
+    pub is_dev: bool
+}
+
+pub enum CatalogError {
+    /// The server could not be reached or the address is not https.
+    Unreachable
+    /// The server answered with this status.
+    Status { code: u64 }
+    /// The answer was not the expected JSON.
+    BadAnswer
+}
+
+pub fn CatalogError.text(e: CatalogError) -> str {
+    match e {
+        .Unreachable => "The Open Games server could not be reached."
+        .Status { code } => if code == 401 || code == 403 { "Sign in to see your library." } else { "The Open Games server refused the request (${code})." }
+        .BadAnswer => "The Open Games server sent an answer the launcher did not understand."
+    }
+}
+
+priv fn has(list: Vec<str>, want: str) -> bool {
+    for s in list { if s == want { return true } }
+    false
+}
+
+/// A server listing as the views show it. Install state starts as not installed; the
+/// engine's installed-manifest lookup sets it once downloads are wired.
+pub fn game_of(a: ApiGame) -> Game {
+    let tags = ""
+    for i in 0..a.tags.len() {
+        if i > 0 { tags = "${tags} · " }
+        tags = "${tags}${a.tags[i]}"
+    }
+    Game {
+        slug: a.slug.clone(), title: a.title.clone(), developer: a.developer.clone(), blurb: a.description.clone(), tags,
+        price_cents: a.price_cents, drm_free: a.drm_mode == "DrmFree", size_mb: a.installed_bytes / 1000000,
+        version: a.latest_version.clone(), owned: false, state: .NotInstalled,
+        windows: has(a.os, "windows"), macos: has(a.os, "macos"), linux: has(a.os, "linux"), updated: "",
+    }
+}
+
+pub fn decode_games(body: str) -> Vec<Game> fails { CatalogError } {
+    let list: Vec<ApiGame> = try { std.json.decode<Vec<ApiGame>>(body)? } catch { _ => fail CatalogError.BadAnswer }
+    let out: Vec<Game> = []
+    for a in list { out.push(game_of(a)) }
+    out
+}
+
+pub fn decode_entitlements(body: str) -> Vec<ApiEntitlement> fails { CatalogError } {
+    try { std.json.decode<Vec<ApiEntitlement>>(body)? } catch { _ => fail CatalogError.BadAnswer }
+}
+
+/// Marks the games the account owns. Only entitlements the server reports as active count.
+pub fn mark_owned(mut games: Vec<Game>, owned: Vec<ApiEntitlement>) {
+    for i in 0..games.len() {
+        games[i].owned = false
+        for e in owned { if e.slug == games[i].slug && e.status == "active" { games[i].owned = true } }
+    }
+}
+
+priv fn get_text(url: str, token: str) -> str needs { og_engine.native.Http } fails { CatalogError } {
+    let mb: u64 = 1048576
+    let r = try { og_engine.http.get(url, token, 4 * mb, 0)? } catch { _ => fail CatalogError.Unreachable }
+    if r.status != 200 { fail CatalogError.Status { code: r.status } }
+    try { std.text.from_utf8_slice(r.body.view_of())? } catch { _ => fail CatalogError.BadAnswer }
+}
+
+/// Loads the catalog and, with a session token, the account's name and library.
+/// `base` is like `https://games.example`. The sample catalog is replaced only on success.
+pub fn Engine.load(mut e: Engine, base: str, token: str) needs { og_engine.native.Http } fails { CatalogError } {
+    let games = decode_games(get_text("${base}/api/games", "")?)?
+    let user = ""
+    if token.len() > 0 {
+        let me: ApiUser = try { std.json.decode<ApiUser>(get_text("${base}/api/auth/me", token)?)? } catch { _ => fail CatalogError.BadAnswer }
+        mark_owned(mut games, decode_entitlements(get_text("${base}/api/me/entitlements", token)?)?)
+        user = me.display_name.clone()
+    }
+    e.games = move games
+    e.q = og_engine.queue.new_queue()
+    e.user = move user
+    e.online = true
+    e.crash_code = 0
+    e.crash_game = 0
+    e.crash_tail = ""
+    e.speed_kbps = 0
+    e.server = base.clone()
+}

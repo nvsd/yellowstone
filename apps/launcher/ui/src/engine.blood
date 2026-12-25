@@ -132,6 +132,8 @@ pub struct Engine {
     device_key: str = ""
     free_mb: u64 = 0
     total_mb: u64 = 0
+    /// Server the catalog came from, empty while showing the sample catalog.
+    server: str = ""
     /// The engine's download queue: the source of truth for queued and downloading games.
     q: og_engine.queue.Queue = og_engine.queue.new_queue()
 }
