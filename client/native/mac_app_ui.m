@@ -20,6 +20,7 @@
 #include "client_bridge.h"
 
 extern void geyser_cli_metal_attach_layer(void *layer_ptr, int32_t hdr_enabled);
+extern void geyser_cli_metal_get_video_size(uint32_t *out_w, uint32_t *out_h);
 extern void geyser_cli_input_push_internal(uint32_t kind, uint32_t flags, uint32_t a, uint32_t b, uint32_t c);
 extern int32_t geyser_cli_input_is_pointer_locked(void);
 extern int32_t geyser_cli_input_natural_scroll_enabled(void);
@@ -233,7 +234,7 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
         ml.drawableSize = CGSizeMake(frame.size.width * scale, frame.size.height * scale);
         geyser_cli_metal_attach_layer((__bridge void *)ml, hdr ? 1 : 0);
 
-        _hudView = [[GeyserHudView alloc] initWithFrame:NSMakeRect(16, frame.size.height - 92, 500, 74)];
+        _hudView = [[GeyserHudView alloc] initWithFrame:NSMakeRect(16, frame.size.height - 92, 590, 74)];
         _hudView.autoresizingMask = NSViewMaxXMargin | NSViewMinYMargin;
         [self addSubview:_hudView];
 
@@ -337,8 +338,23 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
         NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
         CGFloat w = self.bounds.size.width > 1 ? self.bounds.size.width : 1;
         CGFloat h = self.bounds.size.height > 1 ? self.bounds.size.height : 1;
-        double nx = p.x / w;
-        double ny = 1.0 - (p.y / h);
+        // Map cursor strictly within the aspect-fitted video rect (ignoring letterbox/pillarbox bars)
+        uint32_t vw = 0, vh = 0;
+        geyser_cli_metal_get_video_size(&vw, &vh);
+        CGFloat vx = 0, vy = 0, vrectW = w, vrectH = h;
+        if (vw > 0 && vh > 0) {
+            double vidAspect = (double)vw / (double)vh;
+            double dstAspect = (double)w / (double)h;
+            if (vidAspect > dstAspect) {
+                vrectH = w / vidAspect;
+                vy = (h - vrectH) * 0.5;
+            } else {
+                vrectW = h * vidAspect;
+                vx = (w - vrectW) * 0.5;
+            }
+        }
+        double nx = (p.x - vx) / (vrectW > 1 ? vrectW : 1);
+        double ny = 1.0 - ((p.y - vy) / (vrectH > 1 ? vrectH : 1));
         if (nx < 0.0) nx = 0.0; if (nx > 1.0) nx = 1.0;
         if (ny < 0.0) ny = 0.0; if (ny > 1.0) ny = 1.0;
         geyser_cli_input_push_internal(3, 0, (uint32_t)(nx * 65535.0), (uint32_t)(ny * 65535.0), 0);

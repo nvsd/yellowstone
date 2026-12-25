@@ -169,16 +169,19 @@ int32_t geyser_host_match_display_mode(uint32_t req_w, uint32_t req_h, uint32_t 
         double aspect = (double)cand.dmPelsWidth / (double)cand.dmPelsHeight;
         double aspect_diff = aspect - target_aspect;
         if (aspect_diff < 0) aspect_diff = -aspect_diff;
+        // Treat notched MacBook 16:10 (~1.547) and standard 16:10 (1.600) as equivalent aspect ratios
+        // so we pick crisp 1920x1200 / 2560x1440 instead of legacy 1600x1024!
+        double eff_aspect_diff = (aspect_diff <= 0.06) ? 0.0 : (aspect_diff - 0.06);
 
         double w_diff = (double)cand.dmPelsWidth - (double)req_w;
-        if (w_diff < 0) w_diff = -w_diff;
+        double under_w_pen = (w_diff < 0) ? (-w_diff * 3.0) : w_diff;
         double h_diff = (double)cand.dmPelsHeight - (double)req_h;
-        if (h_diff < 0) h_diff = -h_diff;
+        double under_h_pen = (h_diff < 0) ? (-h_diff * 3.0) : h_diff;
+        double low_res_pen = (cand.dmPelsWidth < 1920 || cand.dmPelsHeight < 1080) ? 4000.0 : 0.0;
         double hz_diff = (double)cand.dmDisplayFrequency - (double)req_hz;
-        if (hz_diff < 0) hz_diff = -hz_diff * 1.5;
+        if (hz_diff < 0) hz_diff = -hz_diff * 25.0; else hz_diff = hz_diff * 5.0;
 
-        // Heavily prioritize aspect ratio match so MacBook Pro 16:10 has zero black bars!
-        double score = aspect_diff * 50000.0 + w_diff * 1.0 + h_diff * 1.0 + hz_diff * 40.0;
+        double score = eff_aspect_diff * 12000.0 + under_w_pen + under_h_pen + low_res_pen + hz_diff;
         if (score < best_score) {
             best_score = score;
             best = cand;
@@ -675,6 +678,9 @@ static int init_mf_hardware_encoder(uint32_t w, uint32_t h, uint32_t fps, uint32
 
         v.vt = VT_UI4; v.ulVal = fps * 2; // 2-second GOP (plus instant on-demand IDR)
         ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncMPVGOPSize, &v);
+
+        v.vt = VT_UI4; v.ulVal = 0; // Fastest low-latency hardware encoder preset
+        ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncCommonQualityVsSpeed, &v);
     }
 
     hr = IMFTransform_ProcessMessage(g_mft, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
@@ -1010,7 +1016,7 @@ int32_t geyser_host_video_encode_frame(uint8_t *out_buf, size_t out_cap,
     IDXGIResource *res = NULL;
     HRESULT hr = S_OK;
     if (!use_cached) {
-        UINT acquire_ms = g_has_cached_frame ? 8u : 50u;
+        UINT acquire_ms = g_has_cached_frame ? 2u : 50u;
         hr = IDXGIOutputDuplication_AcquireNextFrame(g_dupl, acquire_ms, &info, &res);
         if (hr == DXGI_ERROR_WAIT_TIMEOUT) {
             if (g_has_cached_frame && need_frame_now) {
@@ -1220,7 +1226,7 @@ int32_t geyser_host_video_encode_frame(uint8_t *out_buf, size_t out_cap,
             if (elapsed > 50000ULL) {
                 break;
             }
-            if (elapsed < 2000ULL) {
+            if (elapsed < 5500ULL) {
                 SwitchToThread();
             } else {
                 Sleep(1);
@@ -1847,6 +1853,19 @@ int32_t geyser_host_set_udp_broadcast(int32_t fd, int32_t enable) {
     SOCKET s = (SOCKET)fd;
     setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const char *)&enable, sizeof(enable));
     return 0;
+}
+
+int32_t geyser_host_wait_sockets(int32_t fd1, int32_t fd2, int32_t timeout_ms) {
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    if (fd1 >= 0) FD_SET((SOCKET)fd1, &rfds);
+    if (fd2 >= 0) FD_SET((SOCKET)fd2, &rfds);
+    if (rfds.fd_count == 0) return 0;
+    struct timeval tv;
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    int r = select(0, &rfds, NULL, NULL, &tv);
+    return (r > 0) ? r : 0;
 }
 
 int32_t geyser_host_init(void) {

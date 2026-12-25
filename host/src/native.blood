@@ -9,6 +9,7 @@ shareable extern service HostHal {
     fn tune_udp_socket(fd: i32, buf_bytes: i32, dscp_video: i32) -> i32 = "geyser_host_tune_udp_socket"
     fn tune_tcp_socket(fd: i32) -> i32 = "geyser_host_tune_tcp_socket"
     fn set_udp_broadcast(fd: i32, enable: i32) -> i32 = "geyser_host_set_udp_broadcast"
+    fn wait_sockets(fd1: i32, fd2: i32, timeout_ms: i32) -> i32 = "geyser_host_wait_sockets"
 
     fn get_hostname(mut out: [u8]) -> i32 = "geyser_host_get_hostname"
     fn get_os_name(mut out: [u8]) -> i32 = "geyser_host_get_os_name"

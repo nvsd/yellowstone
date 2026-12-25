@@ -19,6 +19,7 @@
 #import <mach/thread_policy.h>
 #import <pthread.h>
 #import <sys/socket.h>
+#import <sys/select.h>
 #import <netinet/in.h>
 #import <netinet/tcp.h>
 #import <ifaddrs.h>
@@ -710,6 +711,20 @@ int32_t geyser_host_tune_tcp_socket(int32_t fd) {
 int32_t geyser_host_set_udp_broadcast(int32_t fd, int32_t enable) {
     setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &enable, sizeof(enable));
     return 0;
+}
+
+int32_t geyser_host_wait_sockets(int32_t fd1, int32_t fd2, int32_t timeout_ms) {
+    fd_set rfds;
+    FD_ZERO(&rfds);
+    int maxfd = -1;
+    if (fd1 >= 0) { FD_SET(fd1, &rfds); if (fd1 > maxfd) maxfd = fd1; }
+    if (fd2 >= 0) { FD_SET(fd2, &rfds); if (fd2 > maxfd) maxfd = fd2; }
+    if (maxfd < 0) return 0;
+    struct timeval tv;
+    tv.tv_sec = timeout_ms / 1000;
+    tv.tv_usec = (timeout_ms % 1000) * 1000;
+    int r = select(maxfd + 1, &rfds, NULL, NULL, &tv);
+    return (r > 0) ? r : 0;
 }
 
 int32_t geyser_host_init(void) {

@@ -15,6 +15,7 @@ void    geyser_host_elevate_thread(int32_t realtime);
 int32_t geyser_host_tune_udp_socket(int32_t fd, int32_t buf_bytes, int32_t dscp_video);
 int32_t geyser_host_tune_tcp_socket(int32_t fd);
 int32_t geyser_host_set_udp_broadcast(int32_t fd, int32_t enable);
+int32_t geyser_host_wait_sockets(int32_t fd1, int32_t fd2, int32_t timeout_ms);
 
 // Host metadata (fills UTF-8 NUL-terminated string, returns byte length written)
 int32_t geyser_host_get_hostname(uint8_t *out, size_t cap);

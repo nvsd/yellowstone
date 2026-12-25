@@ -722,9 +722,8 @@ priv fn input_sender_worker(
                     _ => ()
                 }
             }
-        } else {
-            std.time.sleep(std.time.nanos(500000u64))
         }
+        // input_pop blocks on a semaphore with a 4ms timeout and wakes instantaneously on every input event
     }
 }
 

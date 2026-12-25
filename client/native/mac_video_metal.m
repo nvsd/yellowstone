@@ -113,8 +113,15 @@ static uint32_t g_dec_codec = 2; // 1=H264, 2=HEVC, 3=HEVC HDR10
 static _Atomic int32_t g_dec_hdr = 0;
 static _Atomic int32_t g_dec_sharpen = 1;
 static _Atomic uint64_t g_decoded_frames = 0;
+static _Atomic uint32_t g_present_w = 0;
+static _Atomic uint32_t g_present_h = 0;
 static uint32_t g_last_w = 0;
 static uint32_t g_last_h = 0;
+
+void geyser_cli_metal_get_video_size(uint32_t *out_w, uint32_t *out_h) {
+    if (out_w) *out_w = atomic_load(&g_present_w);
+    if (out_h) *out_h = atomic_load(&g_present_h);
+}
 
 // Cached Annex-B parameter sets (VPS/SPS/PPS)
 static NSData *g_vps = nil;
@@ -152,9 +159,9 @@ void geyser_cli_metal_attach_layer(void *layer_ptr, int32_t hdr_enabled) {
             }
         }
         layer.device = g_mtl_device;
-        layer.maximumDrawableCount = 3;
+        layer.maximumDrawableCount = 2; // Double-buffered to eliminate multi-frame VSync input lag
         layer.presentsWithTransaction = NO;
-        layer.displaySyncEnabled = YES; // Tear-free 120Hz ProMotion presentation
+        layer.displaySyncEnabled = NO;  // WindowServer composites tear-free without stalling nextDrawable!
         if (hdr_enabled) {
             layer.pixelFormat = MTLPixelFormatRGBA16Float;
             layer.wantsExtendedDynamicRangeContent = YES;
@@ -186,6 +193,8 @@ static void present_pixel_buffer_metal(CVPixelBufferRef pb) {
 
     size_t vw = CVPixelBufferGetWidth(pb);
     size_t vh = CVPixelBufferGetHeight(pb);
+    atomic_store(&g_present_w, (uint32_t)vw);
+    atomic_store(&g_present_h, (uint32_t)vh);
     OSType pixfmt = CVPixelBufferGetPixelFormatType(pb);
     BOOL is10bit = (pixfmt == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
                     pixfmt == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange);

@@ -654,8 +654,9 @@ priv fn media_streamer_loop(
         }
         if now < next_frame_due_us {
             let wait_us = next_frame_due_us - now
-            if wait_us > 500u64 {
-                std.time.sleep(std.time.nanos((wait_us - 250u64) * 1000u64))
+            // Avoid Windows coarse 1-2ms Sleep() overshoot on short waits
+            if wait_us > 2500u64 {
+                std.time.sleep(std.time.nanos((wait_us - 1800u64) * 1000u64))
             }
             continue
         }
@@ -701,7 +702,16 @@ priv fn media_streamer_loop(
             if maybe_pf is .Some(pf) {
                 let total = pf.total_shards()
                 let k = pf.data_shards.to_u64()
-                let pace = geyser_core.media.compute_pacing_plan(total, fps)
+                // Sub-millisecond QPC-paced bursts (avoids Windows Sleep(1) turning 150us into 1.5ms/burst!)
+                let burst_sz: u64 = if total > 48u64 { 8u64 } else if total > 16u64 { 4u64 } else { total }
+                let groups = if burst_sz > 0u64 { (total + burst_sz - 1u64) / burst_sz } else { 1u64 }
+                let pace_us: u64 = if groups > 1u64 {
+                    let spread = if frame_period_us > 2500u64 { 2000u64 } else { frame_period_us / 3u64 }
+                    let p = spread / groups
+                    if p > 180u64 { 180u64 } else { p }
+                } else {
+                    0u64
+                }
                 for idx in 0u64..total {
                     let shard = pf.shard_slice(idx)
                     let ptype = if idx < k { geyser_core.protocol.PKT_VIDEO_DATA } else { geyser_core.protocol.PKT_VIDEO_FEC }
@@ -731,9 +741,9 @@ priv fn media_streamer_loop(
                     } catch {
                         _ => ()
                     }
-                    // Smooth pacing prevents Wi-Fi router TX queue bursts
-                    if pace.interval_us > 0u64 && pace.burst_size > 0u64 && ((idx + 1u64) % pace.burst_size) == 0u64 {
-                        std.time.sleep(std.time.nanos(pace.interval_us * 1000u64))
+                    if pace_us > 0u64 && burst_sz > 0u64 && ((idx + 1u64) % burst_sz) == 0u64 && (idx + 1u64) < total {
+                        let until = geyser_core.protocol.now_us() + pace_us
+                        while geyser_core.protocol.now_us() < until {}
                     }
                 }
                 frame_id += 1u32
@@ -805,6 +815,9 @@ priv fn input_and_feedback_loop(
     let rx = std.bytes.Bytes.with_capacity(2048u64)
     let plain = std.bytes.Bytes.with_capacity(2048u64)
 
+    let input_fd = input_sock.borrow().raw_fd()
+    let media_fd = media_sock.borrow().raw_fd()
+
     while running.load(std.sync.Ordering.Relaxed) {
         let (active, sess_id, udp_key) = shared_state.with { st => (st.active, st.session_id, st.udp_key) }
         if !active {
@@ -814,15 +827,24 @@ priv fn input_and_feedback_loop(
         let cipher = geyser_core.crypto.UdpCipher.new(udp_key)
         let did_work = false
 
-        // Drain incoming UDP input packets
-        rx.clear()
-        let got_in: Option<std.sys.DatagramInfo> = try {
-            let info = std.sys.Net.recv_from(input_sock, mut rx, 256u64)?
-            .Some(info)
-        } catch {
-            std.sys.IoError { .. } => .None
-        }
-        if got_in.is_some() {
+        // Drain ALL pending UDP input packets immediately and coalesce mouse bursts so SendInput never lags!
+        let has_abs = false
+        let abs_x: u32 = 0u32
+        let abs_y: u32 = 0u32
+        let rel_dx: i32 = 0
+        let rel_dy: i32 = 0
+
+        for _ in 0u64..64u64 {
+            rx.clear()
+            let got_in: Option<std.sys.DatagramInfo> = try {
+                let info = std.sys.Net.recv_from(input_sock, mut rx, 256u64)?
+                .Some(info)
+            } catch {
+                std.sys.IoError { .. } => .None
+            }
+            if !got_in.is_some() {
+                break
+            }
             did_work = true
             let maybe_pkt: Option<geyser_core.input.InputPacket> = try {
                 let p = geyser_core.transport.open_input_datagram(
@@ -836,68 +858,98 @@ priv fn input_and_feedback_loop(
             }
             if maybe_pkt is .Some(p) {
                 if p.session_id == sess_id {
-                    dispatch_input_packet(p)
+                    if p.kind == geyser_core.input.EVT_MOUSE_ABS {
+                        has_abs = true
+                        abs_x = p.a
+                        abs_y = p.b
+                    } else if p.kind == geyser_core.input.EVT_MOUSE_REL {
+                        rel_dx = rel_dx + geyser_core.protocol.bits_to_i32(p.a)
+                        rel_dy = rel_dy + geyser_core.protocol.bits_to_i32(p.b)
+                    } else {
+                        // Flush coalesced mouse movement before buttons/keys so click lands at exact position
+                        if has_abs {
+                            geyser_host.native.HostHal.inject_mouse_abs(abs_x, abs_y)
+                            has_abs = false
+                        }
+                        if rel_dx != 0 || rel_dy != 0 {
+                            geyser_host.native.HostHal.inject_mouse_rel(rel_dx, rel_dy)
+                            rel_dx = 0
+                            rel_dy = 0
+                        }
+                        dispatch_input_packet(p)
+                    }
                 }
             }
         }
+        if has_abs {
+            geyser_host.native.HostHal.inject_mouse_abs(abs_x, abs_y)
+        }
+        if rel_dx != 0 || rel_dy != 0 {
+            geyser_host.native.HostHal.inject_mouse_rel(rel_dx, rel_dy)
+        }
 
         // Drain incoming UDP media feedback / punch / IDR requests
-        rx.clear()
-        let got_fb: Option<std.sys.DatagramInfo> = try {
-            let info = std.sys.Net.recv_from(media_sock, mut rx, 512u64)?
-            .Some(info)
-        } catch {
-            std.sys.IoError { .. } => .None
-        }
-        if got_fb is .Some(info) {
-            did_work = true
-            let maybe_hdr: Option<geyser_core.protocol.MediaPacketHeader> = try {
-                let h = geyser_core.transport.open_media_datagram(
-                    cipher,
-                    geyser_core.crypto.DIR_CLIENT_TO_HOST_FEEDBACK,
-                    rx.view_of(),
-                    mut plain,
-                )?
-                .Some(h)
+        for _ in 0u64..16u64 {
+            rx.clear()
+            let got_fb: Option<std.sys.DatagramInfo> = try {
+                let info = std.sys.Net.recv_from(media_sock, mut rx, 512u64)?
+                .Some(info)
             } catch {
-                _ => .None
+                std.sys.IoError { .. } => .None
             }
-            if maybe_hdr is .Some(hdr) {
-                if hdr.session_id == sess_id {
-                    // Learn exact client UDP IP & port from UDP punch / feedback!
-                    if info.addr is std.sys.SocketAddr.V4 { ip, port } {
-                        let endpoint_changed = shared_state.with { mut st =>
-                            let chg = (st.client_media_port != port) || (st.client_ip.bits() != ip.bits())
-                            st.client_ip = ip
-                            st.client_media_port = port
-                            chg
+            if got_fb is .Some(info) {
+                did_work = true
+                let maybe_hdr: Option<geyser_core.protocol.MediaPacketHeader> = try {
+                    let h = geyser_core.transport.open_media_datagram(
+                        cipher,
+                        geyser_core.crypto.DIR_CLIENT_TO_HOST_FEEDBACK,
+                        rx.view_of(),
+                        mut plain,
+                    )?
+                    .Some(h)
+                } catch {
+                    _ => .None
+                }
+                if maybe_hdr is .Some(hdr) {
+                    if hdr.session_id == sess_id {
+                        // Learn exact client UDP IP & port from UDP punch / feedback!
+                        if info.addr is std.sys.SocketAddr.V4 { ip, port } {
+                            let endpoint_changed = shared_state.with { mut st =>
+                                let chg = (st.client_media_port != port) || (st.client_ip.bits() != ip.bits())
+                                st.client_ip = ip
+                                st.client_media_port = port
+                                chg
+                            }
+                            if endpoint_changed || hdr.packet_type == geyser_core.protocol.PKT_UDP_PUNCH {
+                                geyser_host.native.HostHal.video_force_keyframe()
+                            }
                         }
-                        if endpoint_changed || hdr.packet_type == geyser_core.protocol.PKT_UDP_PUNCH {
+                        if hdr.packet_type == geyser_core.protocol.PKT_IDR_REQUEST {
                             geyser_host.native.HostHal.video_force_keyframe()
-                        }
-                    }
-                    if hdr.packet_type == geyser_core.protocol.PKT_IDR_REQUEST {
-                        geyser_host.native.HostHal.video_force_keyframe()
-                    } else if hdr.packet_type == geyser_core.protocol.PKT_TELEMETRY_FEEDBACK {
-                        let maybe_fb: Option<geyser_core.protocol.ClientFeedback> = try {
-                            let f = geyser_core.protocol.ClientFeedback.decode(plain.view_of())?
-                            .Some(f)
-                        } catch {
-                            _ => .None
-                        }
-                        if maybe_fb is .Some(fb) {
-                            if fb.requested_bitrate_kbps >= 1000u32 {
-                                geyser_host.native.HostHal.video_set_bitrate(fb.requested_bitrate_kbps)
-                                shared_state.with { mut st => st.bitrate_kbps = fb.requested_bitrate_kbps }
+                        } else if hdr.packet_type == geyser_core.protocol.PKT_TELEMETRY_FEEDBACK {
+                            let maybe_fb: Option<geyser_core.protocol.ClientFeedback> = try {
+                                let f = geyser_core.protocol.ClientFeedback.decode(plain.view_of())?
+                                .Some(f)
+                            } catch {
+                                _ => .None
+                            }
+                            if maybe_fb is .Some(fb) {
+                                if fb.requested_bitrate_kbps >= 1000u32 {
+                                    geyser_host.native.HostHal.video_set_bitrate(fb.requested_bitrate_kbps)
+                                    shared_state.with { mut st => st.bitrate_kbps = fb.requested_bitrate_kbps }
+                                }
                             }
                         }
                     }
                 }
+            } else {
+                break
             }
         }
 
         if !did_work {
-            std.time.sleep(std.time.nanos(500000u64))
+            // Kernel select() wakes up in microseconds the instant any input/feedback UDP packet arrives!
+            let _ = geyser_host.native.HostHal.wait_sockets(input_fd, media_fd, 4)
         }
     }
 }

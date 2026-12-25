@@ -30,16 +30,36 @@ static NativeInputEvent g_input_q[INPUT_Q_CAP];
 static _Atomic uint32_t g_in_r = 0;
 static _Atomic uint32_t g_in_w = 0;
 static NSLock *g_in_write_lock = nil;
+static dispatch_semaphore_t g_in_sem = nil;
 
 static _Atomic int32_t g_pointer_locked = 0;
 static _Atomic int32_t g_translate_natural_scroll = 1;
 
-// Internal enqueue helper called from mac_app_ui.m NSView responders and GameController timer
+// Internal enqueue helper called from mac_app_ui.m NSView responders and GameController timer.
+// Coalesces consecutive mouse moves in-place and wakes the UDP sender immediately via semaphore.
 void geyser_cli_input_push_internal(uint32_t kind, uint32_t flags, uint32_t a, uint32_t b, uint32_t c) {
     if (!g_in_write_lock) g_in_write_lock = [[NSLock alloc] init];
+    if (!g_in_sem) g_in_sem = dispatch_semaphore_create(0);
+    BOOL should_signal = NO;
     [g_in_write_lock lock];
     uint32_t r = atomic_load_explicit(&g_in_r, memory_order_acquire);
     uint32_t w = atomic_load_explicit(&g_in_w, memory_order_relaxed);
+    if (w != r && (kind == 2 || kind == 3)) {
+        NativeInputEvent *prev = &g_input_q[(w - 1) & (INPUT_Q_CAP - 1)];
+        if (prev->kind == kind) {
+            if (kind == 3) {
+                // Overwrite stale absolute mouse move with latest cursor coordinate
+                prev->a = a;
+                prev->b = b;
+            } else {
+                // Accumulate relative FPS mouse deltas
+                prev->a = (uint32_t)((int32_t)prev->a + (int32_t)a);
+                prev->b = (uint32_t)((int32_t)prev->b + (int32_t)b);
+            }
+            [g_in_write_lock unlock];
+            return;
+        }
+    }
     if ((w - r) < INPUT_Q_CAP - 1) {
         NativeInputEvent *e = &g_input_q[w & (INPUT_Q_CAP - 1)];
         e->kind = kind;
@@ -48,15 +68,26 @@ void geyser_cli_input_push_internal(uint32_t kind, uint32_t flags, uint32_t a, u
         e->b = b;
         e->c = c;
         atomic_store_explicit(&g_in_w, w + 1, memory_order_release);
+        should_signal = YES;
     }
     [g_in_write_lock unlock];
+    if (should_signal) {
+        dispatch_semaphore_signal(g_in_sem);
+    }
 }
 
 int32_t geyser_cli_input_pop(uint32_t *out_kind, uint32_t *out_flags,
                              uint32_t *out_a, uint32_t *out_b, uint32_t *out_c) {
+    if (!g_in_sem) g_in_sem = dispatch_semaphore_create(0);
     uint32_t r = atomic_load_explicit(&g_in_r, memory_order_relaxed);
     uint32_t w = atomic_load_explicit(&g_in_w, memory_order_acquire);
-    if (r == w) return 0;
+    if (r == w) {
+        // Wake up immediately when an input event arrives (4ms cap so session stop checks stay snappy)
+        dispatch_semaphore_wait(g_in_sem, dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_MSEC));
+        r = atomic_load_explicit(&g_in_r, memory_order_relaxed);
+        w = atomic_load_explicit(&g_in_w, memory_order_acquire);
+        if (r == w) return 0;
+    }
     NativeInputEvent e = g_input_q[r & (INPUT_Q_CAP - 1)];
     atomic_store_explicit(&g_in_r, r + 1, memory_order_release);
     if (out_kind) *out_kind = e.kind;
