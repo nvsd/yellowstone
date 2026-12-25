@@ -1,0 +1,253 @@
+namespace og_engine.install
+
+// End-to-end install, update, verify and repair.
+//
+// PROVISIONAL FORMATS. depot.blood and pqcrypto.blood are not in this
+// repository, so the wire formats below are this engine's own, versioned, and
+// meant to be replaced by Zack's:
+//   - Signed manifest: JSON `SignedManifestV1`. `manifest` is the JSON text of
+//     og_engine.plan.Manifest; `signature_b64` is an ML-DSA-65 signature over
+//     exactly those bytes, made with the publisher's key.
+//   - Chunk id: lowercase hex SHA-256 of the chunk's bytes.
+//   - DRM-free builds only. PlatformLicense builds are refused until the real
+//     DrmEnvelope format is known.
+// Order is fixed: fetch manifest, verify signature, check shape, and only
+// then touch the install folder. Every chunk is hash-checked before it is
+// written.
+
+pub const FORMAT_V1: str = "og-signed-manifest/1-provisional"
+
+@derive(std.Json)
+pub struct SignedManifestV1 {
+    pub format: str
+    pub manifest: str
+    pub signature_b64: str
+}
+
+pub enum InstallError {
+    /// The manifest could not be fetched or read.
+    Fetch { why: str }
+    /// Signature, format or shape check failed. Nothing was written.
+    Untrusted { why: str }
+    /// A chunk did not match its id after all retries.
+    BadChunk { id: str }
+    Disk { path: str }
+}
+
+/// Where builds come from.
+pub enum Source {
+    /// The Open Games server (section 3 of the API contract).
+    Https { base: str, token: str }
+    /// A folder laid out as `{dir}/{slug}/{channel}/{version}/manifest` and
+    /// `{dir}/chunks/{id}`. Used for tests and offline/sideloaded builds.
+    /// The signature is checked exactly as for the server.
+    LocalDir { dir: str }
+}
+
+priv fn io_err(e: std.sys.IoError) -> InstallError {
+    InstallError.Disk { path: e.path.clone() }
+}
+
+priv fn fetch_manifest_bytes(src: Source, slug: str, channel: str, version: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, og_engine.native.Http } fails { InstallError } {
+    match src {
+        Source.Https { base, token } => {
+            try { og_engine.http.fetch_manifest(base, slug, channel, version, token)? } catch { _ => fail InstallError.Fetch { why: "manifest download failed" } }
+        }
+        Source.LocalDir { dir } => {
+            // Reuse the URL validation so a local path cannot be escaped either.
+            try { og_engine.api.manifest_url("https://local", slug, channel, version)? } catch { og_engine.api.ApiError.BadInput { .. } => fail InstallError.Fetch { why: "bad slug, channel or version" } }
+            try { std.sys.Fs.read("${dir}/${slug}/${channel}/${version}/manifest")? } catch { std.sys.IoError { .. } => fail InstallError.Fetch { why: "manifest not found" } }
+        }
+    }
+}
+
+priv fn fetch_chunk_bytes(src: Source, c: og_engine.plan.ChunkRef, cap_bps: u64) -> Vec<u8> needs { std.sys.Fs, std.sys.Clock, og_engine.native.Http } fails { InstallError } {
+    match src {
+        Source.Https { base, token } => {
+            try { og_engine.http.fetch_chunk(base, c.id, token, c.len, cap_bps)? } catch { _ => fail InstallError.BadChunk { id: c.id.clone() } }
+        }
+        Source.LocalDir { dir } => {
+            try { og_engine.api.chunk_url("https://local", c.id)? } catch { og_engine.api.ApiError.BadInput { .. } => fail InstallError.BadChunk { id: c.id.clone() } }
+            try { std.sys.Fs.read("${dir}/chunks/${c.id}")? } catch { std.sys.IoError { .. } => fail InstallError.BadChunk { id: c.id.clone() } }
+        }
+    }
+}
+
+/// Parses and verifies a signed manifest. Returns the manifest only when the
+/// ML-DSA-65 signature verifies under `publisher_pk` and the shape is sound.
+pub fn open_manifest(signed: [u8], publisher_pk: [u8], slug: str, channel: str, version: str) -> og_engine.plan.Manifest needs { og_engine.native.Ossl } fails { InstallError } {
+    let text = try { std.text.from_utf8_slice(signed)? } catch { _ => fail InstallError.Untrusted { why: "manifest is not text" } }
+    let env = try { std.json.decode<SignedManifestV1>(text)? } catch { std.json.Bad { .. } => fail InstallError.Untrusted { why: "manifest envelope is not valid" } }
+    if env.format != FORMAT_V1 {
+        fail InstallError.Untrusted { why: "unknown manifest format" }
+    }
+    let sig = try { std.enc.base64_decode_vec(env.signature_b64, std.enc.Base64.Standard)? } catch { std.Malformed { .. } => fail InstallError.Untrusted { why: "signature is not base64" } }
+    try { og_engine.trust.verify_mldsa65(publisher_pk, env.manifest, sig)? } catch {
+        og_engine.trust.TrustError.NotVerified { why } => fail InstallError.Untrusted { why }
+    }
+    // Only now is the inner manifest parsed.
+    let m = try { std.json.decode<og_engine.plan.Manifest>(env.manifest)? } catch { std.json.Bad { .. } => fail InstallError.Untrusted { why: "signed manifest body is not valid" } }
+    if m.slug != slug || m.channel != channel || m.version != version {
+        fail InstallError.Untrusted { why: "manifest is for a different game, channel or version" }
+    }
+    if !og_engine.plan.manifest_shape_ok(m) {
+        fail InstallError.Untrusted { why: "manifest has unsafe paths or broken chunk layout" }
+    }
+    m
+}
+
+priv fn chunk_matches(c: og_engine.plan.ChunkRef, bytes: [u8]) -> bool needs { og_engine.native.Ossl } {
+    if bytes.len() != c.len {
+        return false
+    }
+    let h = try { og_engine.trust.sha256_hex(bytes)? } catch { og_engine.trust.TrustError.NotVerified { .. } => "" }
+    !h.is_empty() && h == c.id
+}
+
+priv fn file_is_exec(m: og_engine.plan.Manifest, path: str) -> bool {
+    for f in m.files {
+        if f.path == path {
+            return f.executable
+        }
+    }
+    false
+}
+
+priv fn installed_path(data_dir: str, slug: str) -> str {
+    "${data_dir}/installed/${slug}.json"
+}
+
+/// The manifest of the build currently installed, if any.
+pub fn installed(data_dir: str, slug: str) -> Option<og_engine.plan.Manifest> needs { std.sys.Fs } {
+    if !og_engine.uri.slug_ok(slug) {
+        return .None
+    }
+    let text: Option<str> = try { .Some(std.sys.Fs.read_text(installed_path(data_dir, slug))?) } catch { _ => .None }
+    let .Some(t) = text else { return .None }
+    try { .Some(std.json.decode<og_engine.plan.Manifest>(t)?) } catch { std.json.Bad { .. } => .None }
+}
+
+priv fn run_steps(src: Source, m: og_engine.plan.Manifest, plan: og_engine.plan.Plan, todo: Vec<u64>, root: str, staging: str, data_dir: str, mut part: og_engine.plan.Partial, mut q: og_engine.queue.Queue) needs { std.sys.Fs, std.sys.Clock, og_engine.native.Http, og_engine.native.Ossl } fails { InstallError } {
+    for i in todo {
+        let c = og_engine.plan.ChunkRef { id: plan.steps[i].chunk.id.clone(), offset: plan.steps[i].chunk.offset, len: plan.steps[i].chunk.len }
+        let bytes: Vec<u8> = []
+        let reused = false
+        match plan.steps[i].reuse {
+            .Some(s) => {
+                let got = std.bytes.Bytes.with_capacity(s.len)
+                let ok = try { og_engine.store.read_chunk(root, s.path, s.offset, s.len, mut got)?; true } catch { std.sys.IoError { .. } => false }
+                if ok && chunk_matches(c, got) {
+                    bytes = std.bytes.Bytes.into_vec(move got)
+                    reused = true
+                }
+            }
+            .None => {}
+        }
+        if !reused {
+            // Local copy missing or damaged: fall back to the source.
+            bytes = fetch_chunk_bytes(src, c, q.cap_bps)?
+            if !chunk_matches(c, bytes) {
+                fail InstallError.BadChunk { id: c.id.clone() }
+            }
+        }
+        let exec = file_is_exec(m, plan.steps[i].path)
+        try { og_engine.store.write_chunk(staging, plan.steps[i].path, c.offset, bytes, exec)? } catch { std.sys.IoError { path, .. } => fail InstallError.Disk { path } }
+        og_engine.plan.mark_done(mut part, plan.steps[i])
+        try { og_engine.store.save_partial(data_dir, part)? } catch { std.sys.IoError { path, .. } => fail InstallError.Disk { path } }
+        og_engine.queue.record_chunk(mut q, m.slug, c.len, reused)
+    }
+}
+
+/// Checks every chunk of an installed build on disk. Returns the keys
+/// (og_engine.plan.bad_key) of chunks that are missing or damaged.
+pub fn verify(root: str, m: og_engine.plan.Manifest) -> Vec<str> needs { std.sys.Fs, og_engine.native.Ossl } {
+    let bad: Vec<str> = []
+    for f in m.files {
+        for c in f.chunks {
+            let got = std.bytes.Bytes.with_capacity(c.len)
+            let ok = try { og_engine.store.read_chunk(root, f.path, c.offset, c.len, mut got)?; true } catch { std.sys.IoError { .. } => false }
+            if !(ok && chunk_matches(c, got)) {
+                bad.push(og_engine.plan.bad_key(f.path, c.offset))
+            }
+        }
+    }
+    bad
+}
+
+priv fn staging_dir(root: str) -> str {
+    "${root}.og-staging"
+}
+
+/// Installs or updates a game. Files are built in a staging folder beside the
+/// install folder (reusing chunks from the installed build), verified, and
+/// only then moved into place; files the new build dropped are pruned.
+/// An interrupted run resumes from the saved partial state.
+pub fn run(src: Source, slug: str, channel: str, version: str, publisher_pk: [u8], root: str, data_dir: str, mut q: og_engine.queue.Queue) -> og_engine.plan.Manifest needs { std.sys.Fs, std.sys.Clock, og_engine.native.Http, og_engine.native.Ossl } fails { InstallError } {
+    let signed = fetch_manifest_bytes(src, slug, channel, version)?
+    let m = open_manifest(signed, publisher_pk, slug, channel, version)?
+    let old = installed(data_dir, slug)
+    let plan = og_engine.plan.plan_update(old, m)
+    match og_engine.queue.index_of(q, slug) {
+        .Some(i) => {
+            q.items[i].chunks_total = plan.steps.len()
+            q.items[i].bytes_total = plan.bytes_to_fetch + plan.bytes_to_reuse
+        }
+        .None => {}
+    }
+    let staging = staging_dir(root)
+    let part = match og_engine.store.load_partial(data_dir, slug) {
+        .Some(p) => if p.version == m.version { p } else { og_engine.plan.new_partial(m) }
+        .None => og_engine.plan.new_partial(m)
+    }
+    if part.done.is_empty() {
+        // Fresh attempt: never trust leftovers from another version.
+        try { if std.sys.Fs.exists(staging)? { std.sys.Fs.remove_tree(staging)? } } catch { std.sys.IoError { path, .. } => fail InstallError.Disk { path } }
+    }
+    let todo = og_engine.plan.remaining(plan, m, part)
+    run_steps(src, m, plan, todo, root, staging, data_dir, mut part, mut q)?
+    // Verify the complete staged build before it replaces anything.
+    let bad = verify(staging, m)
+    if !bad.is_empty() {
+        og_engine.store.clear_partial(data_dir, slug)
+        og_engine.queue.finish_verify(mut q, slug, false)
+        fail InstallError.BadChunk { id: bad[0].clone() }
+    }
+    try {
+        std.sys.Fs.make_dir_all(root)?
+        for f in m.files {
+            let dst = og_engine.paths.safe_join(root, f.path)?
+            std.sys.Fs.make_dir_all(std.path.parent(dst)?)?
+            std.sys.Fs.rename(og_engine.paths.safe_join(staging, f.path)?, dst)?
+        }
+        og_engine.store.prune(root, plan.prune)?
+        std.sys.Fs.remove_tree(staging)?
+        std.sys.Fs.make_dir_all("${data_dir}/installed")?
+        std.sys.Fs.write_atomic(installed_path(data_dir, slug), std.json.encode(m))?
+    } catch {
+        std.sys.IoError { path, .. } => fail InstallError.Disk { path }
+        _ => fail InstallError.Disk { path: root.clone() }
+    }
+    og_engine.store.clear_partial(data_dir, slug)
+    og_engine.queue.finish_verify(mut q, slug, true)
+    m
+}
+
+/// Verify/Repair: re-fetches only the chunks that fail their hash and writes
+/// them in place. Returns how many chunks were repaired.
+pub fn repair(src: Source, root: str, m: og_engine.plan.Manifest, cap_bps: u64) -> u64 needs { std.sys.Fs, std.sys.Clock, og_engine.native.Http, og_engine.native.Ossl } fails { InstallError } {
+    let bad = verify(root, m)
+    let plan = og_engine.plan.plan_repair(m, bad)
+    let fixed: u64 = 0u64
+    for s in plan.steps {
+        let bytes = fetch_chunk_bytes(src, s.chunk, cap_bps)?
+        if !chunk_matches(s.chunk, bytes) {
+            fail InstallError.BadChunk { id: s.chunk.id.clone() }
+        }
+        try { og_engine.store.write_chunk(root, s.path, s.chunk.offset, bytes, file_is_exec(m, s.path))? } catch { std.sys.IoError { path, .. } => fail InstallError.Disk { path } }
+        fixed += 1u64
+    }
+    for f in m.files {
+        try { og_engine.store.set_len(root, f.path, f.size)? } catch { std.sys.IoError { path, .. } => fail InstallError.Disk { path } }
+    }
+    fixed
+}

@@ -473,3 +473,130 @@ test "http refuses anything that is not https before touching the network" {
         assert n
     }
 }
+
+// ---- End-to-end install against a local depot folder --------------------
+
+priv fn put_chunk(depot: str, text: str, mut at: u64, mut out: Vec<og_engine.plan.ChunkRef>) needs { std.sys.Fs, og_engine.native.Ossl } fails { std.sys.IoError } {
+    let bytes = std.bytes.of_str(text)
+    let id = try { og_engine.trust.sha256_hex(bytes)? } catch { og_engine.trust.TrustError.NotVerified { .. } => "nohash" }
+    std.sys.Fs.make_dir_all("${depot}/chunks")?
+    std.sys.Fs.write("${depot}/chunks/${id}", bytes)?
+    out.push(og_engine.plan.ChunkRef { id, offset: at, len: bytes.len() })
+    at += bytes.len()
+}
+
+priv fn make_file(depot: str, path: str, parts: Vec<str>, executable: bool) -> og_engine.plan.FileEntry needs { std.sys.Fs, og_engine.native.Ossl } fails { std.sys.IoError } {
+    let chunks: Vec<og_engine.plan.ChunkRef> = []
+    let at: u64 = 0u64
+    for p in parts {
+        put_chunk(depot, p, mut at, mut chunks)?
+    }
+    og_engine.plan.FileEntry { path: path.clone(), size: at, executable, chunks }
+}
+
+/// Publishes a build into the depot folder and returns the publisher key.
+/// `tamper` changes the manifest after signing.
+priv fn publish(depot: str, m: og_engine.plan.Manifest, tamper: bool) -> Vec<u8> needs { std.sys.Fs, og_engine.native.Ossl } fails { std.sys.IoError } {
+    let body = std.json.encode(m)
+    let pk = std.Vec.zeroed_u8(1952u64)
+    let sig = std.Vec.zeroed_u8(3309u64)
+    og_engine.native.Ossl.mldsa65_keygen_sign(body, mut pk, mut sig)
+    let shipped = if tamper { body.replace("bin/game", "bin/gamf") } else { body.clone() }
+    let env = og_engine.install.SignedManifestV1 { format: og_engine.install.FORMAT_V1, manifest: shipped, signature_b64: std.enc.base64_str(sig, std.enc.Base64.Standard) }
+    let dir = "${depot}/${m.slug}/${m.channel}/${m.version}"
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write("${dir}/manifest", std.bytes.of_str(std.json.encode(env)))?
+    pk
+}
+
+priv fn try_install(depot: str, version: str, pk: [u8], root: str, data: str, mut q: og_engine.queue.Queue) -> str needs { std.sys.Host, og_engine.native.Http, og_engine.native.Ossl } {
+    let src = og_engine.install.Source.LocalDir { dir: depot.clone() }
+    try { og_engine.install.run(src, "moss", "main", version, pk, root, data, mut q)?; "ok" } catch {
+        og_engine.install.InstallError.Fetch { .. } => "fetch"
+        og_engine.install.InstallError.Untrusted { .. } => "untrusted"
+        og_engine.install.InstallError.BadChunk { .. } => "badchunk"
+        og_engine.install.InstallError.Disk { .. } => "disk"
+    }
+}
+
+priv fn e2e_body(tmp: str) -> bool needs { std.sys.Host, og_engine.native.Http, og_engine.native.Ossl } fails { std.sys.IoError, std.Malformed } {
+    let depot = "${tmp}/depot"
+    let root = "${tmp}/games/moss"
+    let data = "${tmp}/data"
+    let q = og_engine.queue.new_queue()
+
+    let v1 = og_engine.plan.Manifest { slug: "moss", channel: "main", version: "1.0", files: [
+        make_file(depot, "bin/game", ["HELLO", "WORLD"], true)?,
+        make_file(depot, "old.dat", ["xx"], false)?,
+    ] }
+    let pk1 = publish(depot, v1, false)?
+
+    if !og_engine.trust.pq_ready() {
+        // No ML-DSA-65 on this machine: the install must refuse and write nothing.
+        assert try_install(depot, "1.0", pk1, root, data, mut q) == "untrusted"
+        assert !std.sys.Fs.exists(root)?
+        return true
+    }
+
+    // 1. Fresh install.
+    og_engine.queue.enqueue(mut q, "moss", 0u64, 0u64)
+    assert try_install(depot, "1.0", pk1, root, data, mut q) == "ok"
+    assert std.sys.Fs.read_text("${root}/bin/game")? == "HELLOWORLD"
+    assert (std.sys.Fs.stat("${root}/bin/game")?.mode & 73u16) != 0u16
+    assert q.items[0].state == og_engine.queue.InstallState.Ready
+    assert q.items[0].bytes_downloaded == 12u64
+    assert !std.sys.Fs.exists("${root}.og-staging")?
+
+    // 2. Wrong publisher key and a manifest changed after signing are refused.
+    let other_pk = publish("${tmp}/elsewhere", v1, false)?
+    assert try_install(depot, "1.0", other_pk, root, data, mut q) == "untrusted"
+    let bad = og_engine.plan.Manifest { slug: "moss", channel: "main", version: "6.6", files: [make_file(depot, "bin/game", ["EVIL"], true)?] }
+    let pk_bad = publish(depot, bad, true)?
+    assert try_install(depot, "6.6", pk_bad, root, data, mut q) == "untrusted"
+    assert std.sys.Fs.read_text("${root}/bin/game")? == "HELLOWORLD"
+
+    // 3. Delta update: reuses HELLO and WORLD, fetches only the new chunk, prunes old.dat.
+    let v2 = og_engine.plan.Manifest { slug: "moss", channel: "main", version: "2.0", files: [
+        make_file(depot, "bin/game", ["HELLO", "-NEW-", "WORLD"], true)?,
+        make_file(depot, "new.dat", ["xx"], false)?,
+    ] }
+    let pk2 = publish(depot, v2, false)?
+    let q2 = og_engine.queue.new_queue()
+    og_engine.queue.enqueue(mut q2, "moss", 0u64, 0u64)
+    assert try_install(depot, "2.0", pk2, root, data, mut q2) == "ok"
+    assert std.sys.Fs.read_text("${root}/bin/game")? == "HELLO-NEW-WORLD"
+    assert q2.items[0].bytes_downloaded == 5u64
+    assert q2.items[0].bytes_reused == 12u64
+    assert !std.sys.Fs.exists("${root}/old.dat")?
+    assert std.sys.Fs.read_text("${root}/new.dat")? == "xx"
+
+    // 4. A build whose chunk was swapped on the server is rejected; v2 stays intact.
+    let v3 = og_engine.plan.Manifest { slug: "moss", channel: "main", version: "3.0", files: [make_file(depot, "bin/game", ["HELLO", "PATCH"], true)?] }
+    let pk3 = publish(depot, v3, false)?
+    std.sys.Fs.write("${depot}/chunks/${v3.files[0].chunks[1].id}", std.bytes.of_str("HAXXX"))?
+    let q3 = og_engine.queue.new_queue()
+    assert try_install(depot, "3.0", pk3, root, data, mut q3) == "badchunk"
+    assert std.sys.Fs.read_text("${root}/bin/game")? == "HELLO-NEW-WORLD"
+
+    // 5. Verify finds on-disk damage and repair refetches only that chunk.
+    og_engine.store.write_chunk(root, "bin/game", 5u64, std.bytes.of_str("?????"), true)?
+    let .Some(inst) = og_engine.install.installed(data, "moss") else { return false }
+    assert inst.version == "2.0"
+    assert og_engine.install.verify(root, inst).len() == 1u64
+    let src = og_engine.install.Source.LocalDir { dir: depot.clone() }
+    let fixed = try { og_engine.install.repair(src, root, inst, 0u64)? } catch { _ => 99u64 }
+    assert fixed == 1u64
+    assert og_engine.install.verify(root, inst).is_empty()
+    assert std.sys.Fs.read_text("${root}/bin/game")? == "HELLO-NEW-WORLD"
+    true
+}
+
+test "install end to end: verify, install, refuse forgeries, delta update, repair" {
+    provide { std.sys.Host, og_engine.native.Http, og_engine.native.Ossl } {
+        let tmp = std.r#test.TempDir.with_prefix("og-e2e")?
+        let dir = tmp.path()
+        let ok = try { e2e_body(dir)? } catch { _ => false }
+        tmp.close_quiet()
+        assert ok
+    }
+}
