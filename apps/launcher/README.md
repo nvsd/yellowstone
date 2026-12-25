@@ -5,6 +5,7 @@ It is a separate workspace, so the streaming host and Mac client in the reposito
 
 ```sh
 cd apps/launcher
+blood pkg fetch   # once per fresh clone
 blood test
 blood run launcher.main
 ```

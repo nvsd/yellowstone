@@ -46,6 +46,50 @@ pub struct Game {
     /// Download progress in thousandths, meaningful while Queued, Downloading or Verifying.
     progress: u64 = 0
     hours_tenths: u64 = 0
+    channel: str = "main"
+    last_played: str = ""
+    note: str = ""
+    windows: bool = true
+    macos: bool = false
+    linux: bool = false
+}
+
+/// One-word badge text, as the foundation spec asks.
+pub fn InstallState.short(s: InstallState) -> str {
+    match s {
+        .NotInstalled => "Not installed"
+        .Queued => "Queued"
+        .Downloading => "Downloading"
+        .Verifying => "Verifying"
+        .UpdateAvailable => "Update"
+        .Ready => "Ready"
+        .Corrupted => "Corrupted"
+    }
+}
+
+pub fn Engine.count(e: Engine, want: InstallState) -> u64 {
+    let n: u64 = 0
+    for g in e.games { if g.owned && g.state == want { n += 1 } }
+    n
+}
+
+pub fn Engine.owned(e: Engine) -> u64 {
+    let n: u64 = 0
+    for g in e.games { if g.owned { n += 1 } }
+    n
+}
+
+/// Megabytes on disk for installed games.
+pub fn Engine.disk_mb(e: Engine) -> u64 {
+    let n: u64 = 0
+    for g in e.games { if g.owned && (g.state is .Ready || g.state is .UpdateAvailable || g.state is .Corrupted) { n += g.size_mb } }
+    n
+}
+
+/// Index of the active download, if any.
+pub fn Engine.active(e: Engine) -> Option<u64> {
+    for i in 0..e.games.len() { if e.games[i].state is .Downloading { return .Some(i) } }
+    .None
 }
 
 pub struct Engine {
@@ -57,10 +101,13 @@ pub struct Engine {
     offline_mode: bool
     discord_linked: bool
     library_path: str
+    /// Exit code of the last crashed run, 0 when the last run was clean.
+    crash_code: u64 = 0
+    crash_game: u64 = 0
 }
 
 priv fn game(slug: str, title: str, developer: str, blurb: str, tags: str, price_cents: u64, drm_free: bool, size_mb: u64, owned: bool, state: InstallState, progress: u64, hours_tenths: u64) -> Game {
-    Game { slug: slug.clone(), title: title.clone(), developer: developer.clone(), blurb: blurb.clone(), tags: tags.clone(), price_cents, drm_free, size_mb, version: "1.4.2", owned, state, progress, hours_tenths }
+    Game { slug: slug.clone(), title: title.clone(), developer: developer.clone(), blurb: blurb.clone(), tags: tags.clone(), price_cents, drm_free, size_mb, version: "1.4.2", owned, state, progress, hours_tenths, last_played: "Yesterday", note: "Fixes save sync and adds controller remapping.", macos: drm_free, linux: drm_free }
 }
 
 /// Invented sample catalog so the shell runs before the engine exists.
@@ -90,3 +137,6 @@ pub fn price_text(cents: u64) -> str {
 pub fn size_text(mb: u64) -> str {
     if mb >= 1000 { "${mb / 1000}.${(mb % 1000) / 100} GB" } else { "${mb} MB" }
 }
+
+/// "48.2 MB/s".
+pub fn speed_text(kbps: u64) -> str { "${kbps / 1000}.${(kbps % 1000) / 100} MB/s" }

@@ -2,7 +2,7 @@
 namespace launcher
 
 @derive(Copy, Eq)
-pub enum Icon { Home, Store, Library, Download, Stream, Settings, Search, Back, Play, Check, Pause, Sun }
+pub enum Icon { Home, Store, Library, Download, Stream, Settings, Search, Back, Play, Check, Pause, Sun, More, Bell, UpDown, Forward }
 
 priv fn seg(mut c: ui.canvas.Ctx, k: f32, x0: f32, y0: f32, x1: f32, y1: f32, st: ui.canvas.StrokeStyle) {
     c.line(ui.canvas.Pt.new(x0 * k, y0 * k), ui.canvas.Pt.new(x1 * k, y1 * k), st)
@@ -79,6 +79,29 @@ pub fn paint_icon(ic: Icon, mut c: ui.canvas.Ctx, size: f32, ink: ui.Color) {
         .Pause => {
             seg(mut c, k, 9.0, 6.0, 9.0, 18.0, st)
             seg(mut c, k, 15.0, 6.0, 15.0, 18.0, st)
+        }
+        .More => {
+            let d = ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND }
+            seg(mut c, k, 6.0, 12.0, 6.01, 12.0, d)
+            seg(mut c, k, 12.0, 12.0, 12.01, 12.0, d)
+            seg(mut c, k, 18.0, 12.0, 18.01, 12.0, d)
+        }
+        .Bell => {
+            seg(mut c, k, 6.0, 16.0, 6.0, 11.0, st)
+            c.arc(ui.canvas.Pt.new(12.0 * k, 11.0 * k), 6.0 * k, 3.1416, 6.2832, st)
+            seg(mut c, k, 18.0, 11.0, 18.0, 16.0, st)
+            seg(mut c, k, 4.5, 18.0, 19.5, 18.0, st)
+            seg(mut c, k, 10.0, 21.0, 14.0, 21.0, st)
+        }
+        .UpDown => {
+            seg(mut c, k, 8.0, 10.0, 12.0, 6.0, st)
+            seg(mut c, k, 12.0, 6.0, 16.0, 10.0, st)
+            seg(mut c, k, 8.0, 14.0, 12.0, 18.0, st)
+            seg(mut c, k, 12.0, 18.0, 16.0, 14.0, st)
+        }
+        .Forward => {
+            seg(mut c, k, 9.0, 5.0, 16.0, 12.0, st)
+            seg(mut c, k, 16.0, 12.0, 9.0, 19.0, st)
         }
         .Sun => {
             c.arc(ui.canvas.Pt.new(12.0 * k, 12.0 * k), 4.0 * k, 0.0, 6.2832, st)

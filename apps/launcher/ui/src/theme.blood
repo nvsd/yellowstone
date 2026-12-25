@@ -21,6 +21,7 @@ pub struct Tok {
     danger: ui.Color
     info: ui.Color
     idle: ui.Color
+    violet: ui.Color
     hero_a: ui.Color
     hero_c: ui.Color
 }
@@ -34,7 +35,7 @@ pub fn tok(dark: bool) -> Tok {
             hover: rgb(0x222225u32), inverse: rgb(0xF2F2F2u32), border_subtle: rgb(0x222225u32), border: rgb(0x2A2A2Du32)
             border_strong: rgb(0x3A3A3Eu32), text: rgb(0xF2F2F2u32), text2: rgb(0xA6A6ABu32), text3: rgb(0x8F8F95u32)
             text_inverse: rgb(0x141414u32), ok: rgb(0x4CB37Au32), warn: rgb(0xE08A4Bu32), danger: rgb(0xEC6A5Eu32)
-            info: rgb(0x6F97F2u32), idle: rgb(0x6E6E74u32), hero_a: rgb(0xEE4B9Bu32), hero_c: rgb(0xC56BDFu32)
+            info: rgb(0x6F97F2u32), idle: rgb(0x6E6E74u32), violet: rgb(0xA08BF0u32), hero_a: rgb(0xEE4B9Bu32), hero_c: rgb(0xC56BDFu32)
         }
     } else {
         Tok {
@@ -42,7 +43,7 @@ pub fn tok(dark: bool) -> Tok {
             hover: rgb(0xF5F5F5u32), inverse: rgb(0x171717u32), border_subtle: rgb(0xEFEFEFu32), border: rgb(0xE8E8E8u32)
             border_strong: rgb(0xDADADAu32), text: rgb(0x141414u32), text2: rgb(0x666666u32), text3: rgb(0x757575u32)
             text_inverse: rgb(0xFFFFFFu32), ok: rgb(0x2F7D4Fu32), warn: rgb(0xB4531Au32), danger: rgb(0xB42318u32)
-            info: rgb(0x3B6FE0u32), idle: rgb(0x9A9A9Au32), hero_a: rgb(0xEE4B9Bu32), hero_c: rgb(0xC56BDFu32)
+            info: rgb(0x3B6FE0u32), idle: rgb(0x9A9A9Au32), violet: rgb(0x7C5CE0u32), hero_a: rgb(0xEE4B9Bu32), hero_c: rgb(0xC56BDFu32)
         }
     }
 }
@@ -64,7 +65,7 @@ pub fn tile_gradient(n: u64) -> ui.Gradient {
 
 /// Outer off-white tray: radius 16, 1px border, 6px padding.
 pub fn tray_style(t: Tok) -> ui.Style {
-    ui.Style { bg: .Some(t.tray), border_w: 1.0, border: .Some(t.border), radius: 16.0, pad: ui.Insets.all(6.0) }
+    ui.Style { bg: .Some(t.tray), border_w: 1.0, border: .Some(t.border), radius: 16.0, pad: ui.Insets.all(7.0) }
 }
 
 /// Inset white card: radius 12, 1px border, soft shadow.
@@ -83,7 +84,7 @@ pub fn text_style(pt: f32, face: u8, color: ui.Color) -> ui.Style {
 pub fn primary_style(t: Tok) -> ui.Style {
     ui.Style {
         bg: .Some(t.inverse), hover_bg: .Some(ui.Color.mix_srgb(t.inverse, t.surface, 0.12)), color: .Some(t.text_inverse)
-        radius: 8.0, pad: ui.Insets.xy(14.0, 7.0), font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
+        radius: 10.0, pad: ui.Insets.xy(14.0, 0.0), font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center)
     }
 }
 
@@ -91,7 +92,7 @@ pub fn primary_style(t: Tok) -> ui.Style {
 pub fn secondary_style(t: Tok) -> ui.Style {
     ui.Style {
         bg: .Some(t.surface), hover_bg: .Some(t.hover), color: .Some(t.text), border_w: 1.0, border: .Some(t.border)
-        radius: 8.0, pad: ui.Insets.xy(14.0, 7.0), font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center)
+        radius: 10.0, pad: ui.Insets.xy(14.0, 0.0), font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center)
     }
 }
 
@@ -99,7 +100,15 @@ pub fn secondary_style(t: Tok) -> ui.Style {
 pub fn hero_style(t: Tok) -> ui.Style {
     ui.Style {
         gradient: .Some(ui.Gradient { from: t.hero_a, to: t.hero_c }), color: .Some(rgb(0xFFFFFFu32))
-        radius: 10.0, pad: ui.Insets.xy(18.0, 9.0), font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center)
+        corners: .Capsule, pad: ui.Insets.xy(20.0, 0.0), font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center)
         shadow_blur: 24.0, shadow_dy: 10.0, shadow_alpha: 0.18
+    }
+}
+
+/// Ghost button: no border until hovered.
+pub fn ghost_style(t: Tok) -> ui.Style {
+    ui.Style {
+        hover_bg: .Some(t.hover), color: .Some(t.text2)
+        radius: 10.0, pad: ui.Insets.xy(14.0, 0.0), font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center)
     }
 }
