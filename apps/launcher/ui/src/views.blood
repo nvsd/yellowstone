@@ -3,6 +3,7 @@ namespace launcher
 
 priv fn action_label(g: Game) -> str {
     if !g.owned { return if g.price_cents == 0 { "Claim" } else { "Buy" } }
+    if g.state is .Downloading && g.paused { return "Resume" }
     g.state.action()
 }
 
@@ -77,10 +78,11 @@ priv fn progress_row(mut v: ui.View<Msg>, i: u64, g: Game, e: Engine, w: f32, t:
             state_badge(mut v, "state", g.state, t)
             v.space()
             action_button(mut v, "act", i, g, .Hug, 28.0, t)
+            icon_button(mut v, "cancel", .Close, true, t, Msg.Cancel(i))
         }
-        if !(g.state is .Queued) { progress(mut v, "bar", g.progress, w, active, t) }
+        if !(g.state is .Queued) { progress(mut v, "bar", g.progress, w, active && !g.paused, t) }
         let done = g.size_mb * g.progress / 1000
-        let meta = if active { "${size_text(done)} / ${size_text(g.size_mb)}  ·  ${speed_text(e.speed_kbps)}  ·  ETA 4 min" } else { "${size_text(g.size_mb)}  ·  waiting" }
+        let meta = if active && g.paused { "${size_text(done)} / ${size_text(g.size_mb)}  ·  paused" } else if active { "${size_text(done)} / ${size_text(g.size_mb)}  ·  ${speed_text(e.speed_kbps)}  ·  ETA 4 min" } else { "${size_text(g.size_mb)}  ·  waiting" }
         txt(mut v, "meta", meta, 12.0, ui.FACE_TABULAR_MONO, t.text3)
     }
 }
@@ -257,6 +259,15 @@ pub fn draw_store(s: State, t: Tok, mut v: ui.View<Msg>) {
             }
         }
     }
+    v.col("redeem", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+        tray_head(mut v, "REDEEM A KEY", t.ok, "", t)
+        v.row("row", ui.Box { gap: 8.0, align: .Center, style: v.style(row_style(t)) }) { mut v =>
+            let fs = v.style(ui.Style { bg: .Some(t.surface), color: .Some(if s.redeem_key.len() == 0 { t.text3 } else { t.text }) })
+            v.field("key", "XXXXX-XXXXX-XXXXX", s.redeem_key, ui.FieldSpec { h: .Fixed(30.0), font: .Some(ui.Font.sized(14.0, ui.FACE_TABULAR_MONO)), style: fs }) { move value => Msg.RedeemKey { value: move value } }
+            if s.redeem_note.len() > 0 { txt(mut v, "note", s.redeem_note, 13.0, ui.FACE_REGULAR, t.warn) }
+            button(mut v, "go", "Redeem", primary_style(t), .Fixed(96.0), 32.0, Msg.Redeem)
+        }
+    }
     v.row("filters", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         segmented(mut v, "price", ["Any price", "Free", "Paid"], s.store_filter, 0, t)
         v.space()
@@ -317,6 +328,15 @@ pub fn draw_game(s: State, t: Tok, mut v: ui.View<Msg>) {
                     para(mut v, "n", g.note, 13.0, t.text2)
                 }
             }
+            if g.owned && !(g.state is .NotInstalled) {
+                v.col("manage", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+                    tray_head(mut v, "MANAGE", t.idle, "", t)
+                    v.row("row", ui.Box { gap: 6.0 }) { mut v =>
+                        button(mut v, "verify", "Verify and repair", secondary_style(t), .Fill, 36.0, Msg.Verify(i))
+                        button(mut v, "uninstall", "Uninstall", secondary_style(t), .Fill, 36.0, Msg.Uninstall(i))
+                    }
+                }
+            }
         }
         v.col("buy", ui.Box { w: .Fixed(320.0), gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
             tray_head(mut v, if g.owned { "IN YOUR LIBRARY" } else { "GET THIS GAME" }, if g.owned { t.ok } else { t.info }, "", t)
@@ -356,8 +376,9 @@ priv fn library_row(mut v: ui.View<Msg>, i: u64, g: Game, t: Tok) {
             txt(mut v, "title", g.title, 14.0, ui.FACE_MEDIUM, t.text)
             txt(mut v, "dev", g.developer, 13.0, ui.FACE_REGULAR, t.text2)
         }
-        txt(mut v, "meta", "v${g.version}  ·  ${size_text(g.size_mb)}", 12.0, ui.FACE_TABULAR_MONO, t.text3)
-        state_badge(mut v, "state", g.state, t)
+        v.text_box("ver", "v${g.version}", .Fixed(64.0), .Hug, v.style(text_style(12.0, ui.FACE_TABULAR_MONO, t.text3)))
+        v.text_box("size", size_text(g.size_mb), .Fixed(72.0), .Hug, v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_TABULAR_MONO, .Right), color: .Some(t.text3) }))
+        v.row("st", ui.Box { w: .Fixed(128.0) }) { mut v => state_badge(mut v, "state", g.state, t) }
         action_button(mut v, "act", i, g, .Fixed(96.0), 32.0, t)
     }
 }
@@ -428,7 +449,16 @@ pub fn draw_settings(s: State, t: Tok, mut v: ui.View<Msg>) {
     v.col("installs", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
         tray_head(mut v, "INSTALLS AND DOWNLOADS", t.info, "", t)
         setting(mut v, "path", "Install library", "Where games are installed", e.library_path, true, t)
-        setting(mut v, "cap", "Bandwidth cap", "Limit download speed", if e.bandwidth_cap_kbps == 0 { "Unlimited" } else { speed_text(e.bandwidth_cap_kbps) }, true, t)
+        v.row("cap", ui.Box { gap: 6.0, align: .Center, style: v.style(row_style(t)) }) { mut v =>
+            v.col("l", ui.Box { gap: 2.0 }) { mut v =>
+                txt(mut v, "t", "Bandwidth cap", 14.0, ui.FACE_MEDIUM, t.text)
+                txt(mut v, "h", "Limit download speed", 13.0, ui.FACE_REGULAR, t.text2)
+            }
+            chip(mut v, "c0", "Unlimited", e.bandwidth_cap_kbps == 0, t, Msg.SetCap(0))
+            chip(mut v, "c1", "5 MB/s", e.bandwidth_cap_kbps == 5000, t, Msg.SetCap(1))
+            chip(mut v, "c2", "20 MB/s", e.bandwidth_cap_kbps == 20000, t, Msg.SetCap(2))
+            chip(mut v, "c3", "50 MB/s", e.bandwidth_cap_kbps == 50000, t, Msg.SetCap(3))
+        }
         switch_row(mut v, "offline", "Offline mode", "Play installed games without contacting the server", e.offline_mode, t, Msg.ToggleOffline)
     }
     v.col("look", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>

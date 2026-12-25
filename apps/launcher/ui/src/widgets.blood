@@ -116,7 +116,7 @@ pub fn cover(mut v: ui.View<Msg>, key: str, ix: u64, title: str, w: ui.Sizing, h
 pub fn segmented(mut v: ui.View<Msg>, key: str, labels: [str], active: u64, which: u64, t: Tok) {
     let track = v.style(ui.Style { bg: .Some(t.sunken), radius: 10.0, pad: ui.Insets.all(3.0) })
     let on_st = v.style(ui.Style {
-        bg: .Some(t.surface), radius: 7.0, pad: ui.Insets.xy(12.0, 0.0)
+        bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border_strong), radius: 7.0, pad: ui.Insets.xy(12.0, 0.0)
         shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.08, color: .Some(t.text), font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
     })
     let off_st = v.style(ui.Style {

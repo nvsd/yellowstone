@@ -2,7 +2,7 @@
 namespace launcher
 
 @derive(Copy, Eq)
-pub enum Icon { Home, Store, Library, Download, Stream, Settings, Search, Back, Play, Check, Pause, Sun, More, Bell, UpDown, Forward }
+pub enum Icon { Home, Store, Library, Download, Stream, Settings, Search, Back, Play, Check, Pause, Sun, More, Bell, UpDown, Forward, Close }
 
 priv fn seg(mut c: ui.canvas.Ctx, k: f32, x0: f32, y0: f32, x1: f32, y1: f32, st: ui.canvas.StrokeStyle) {
     c.line(ui.canvas.Pt.new(x0 * k, y0 * k), ui.canvas.Pt.new(x1 * k, y1 * k), st)
@@ -102,6 +102,10 @@ pub fn paint_icon(ic: Icon, mut c: ui.canvas.Ctx, size: f32, ink: ui.Color) {
         .Forward => {
             seg(mut c, k, 9.0, 5.0, 16.0, 12.0, st)
             seg(mut c, k, 16.0, 12.0, 9.0, 19.0, st)
+        }
+        .Close => {
+            seg(mut c, k, 6.0, 6.0, 18.0, 18.0, st)
+            seg(mut c, k, 18.0, 6.0, 6.0, 18.0, st)
         }
         .Sun => {
             c.arc(ui.canvas.Pt.new(12.0 * k, 12.0 * k), 4.0 * k, 0.0, 6.2832, st)
