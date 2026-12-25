@@ -1105,6 +1105,16 @@ priv fn media_streamer_loop(
                     }
                 }
             }
+        } else if enc_len == 0 && !static_refined {
+            // Under WGC Single-App mode (or static DXGI), stopping camera/map motion immediately
+            // yields enc_len == 0 -> still count settle ticks so Build-to-Lossless fires ~150ms later!
+            static_streak += 1u32
+            let settle_frames = if fps >= 30u32 { fps / 6u32 } else { 10u32 }
+            if static_streak >= settle_frames {
+                static_refined = true
+                geyser_host.native.HostHal.video_force_keyframe()
+                shared_state.with { mut st => st.idr_static_count += 1u64 }
+            }
         }
     }
 }

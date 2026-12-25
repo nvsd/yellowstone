@@ -149,6 +149,7 @@ static MTLPixelFormat g_fx_fmt = MTLPixelFormatInvalid;
 static _Atomic int32_t g_ai_framegen = 0;
 static _Atomic uint32_t g_fg_consec_errors = 0;
 static _Atomic int32_t g_window_occluded = 0;
+static _Atomic int32_t g_need_idr_after_unhide = 0;
 static _Atomic uint64_t g_fg_gen = 0;
 static dispatch_queue_t g_fg_queue = nil;
 static id g_fg_proc = nil;
@@ -204,8 +205,10 @@ int32_t geyser_cli_ai_get_framegen(void) {
 void geyser_cli_video_set_occluded(int32_t occluded) {
     int32_t prev = atomic_exchange(&g_window_occluded, occluded ? 1 : 0);
     if (prev && !occluded) {
-        // Force immediate redraw of the retained IOSurface when window becomes visible again
+        // Force immediate redraw of retained IOSurface AND request instant fresh IDR from host
+        // so skipped P-frames while hidden never corrupt the reference chain!
         atomic_store(&g_pending_dirty, 1);
+        atomic_store(&g_need_idr_after_unhide, 1);
     }
 }
 
@@ -895,6 +898,7 @@ int32_t geyser_cli_video_init(uint32_t width, uint32_t height, uint32_t codec,
     atomic_store(&g_stat_ane_us_last, 0);
     atomic_store(&g_fg_consec_errors, 0);
     atomic_store(&g_window_occluded, 0);
+    atomic_store(&g_need_idr_after_unhide, 0);
     return 0;
 }
 
@@ -939,6 +943,13 @@ int32_t geyser_cli_video_decode_annexb(const uint8_t *annexb, size_t len,
         if (out_width) *out_width = g_last_w;
         if (out_height) *out_height = g_last_h;
         return 0;
+    }
+    if (atomic_load_explicit(&g_need_idr_after_unhide, memory_order_relaxed)) {
+        if (is_keyframe) {
+            atomic_store(&g_need_idr_after_unhide, 0);
+        } else {
+            return -7; // Trigger immediate on-demand IDR from Windows host on window un-hide!
+        }
     }
 
     uint64_t t0 = cli_now_us();
