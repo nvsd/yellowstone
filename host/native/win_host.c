@@ -14,6 +14,9 @@
 
 #ifdef _WIN32
 
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
 #endif
@@ -29,13 +32,14 @@
 #include <avrt.h>
 #include <iphlpapi.h>
 #include <setupapi.h>
-#include <d3d10.h>
+#include <d3d10_1.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mftransform.h>
 #include <mferror.h>
+#include <strmif.h>
 #include <codecapi.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
@@ -46,6 +50,13 @@
 #include <stdint.h>
 
 #include "host_bridge.h"
+
+// No Windows SDK import library exports the Core Audio GUIDs for C callers.
+const CLSID CLSID_MMDeviceEnumerator = { 0xBCDE0395, 0xE52F, 0x467C, { 0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E } };
+const IID IID_IMMDeviceEnumerator = { 0xA95664D2, 0x9614, 0x4F35, { 0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6 } };
+const IID IID_IAudioClient = { 0x1CB9AD4C, 0xDBFA, 0x4C32, { 0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2 } };
+const IID IID_IAudioCaptureClient = { 0xC8ADBD64, 0xE71E, 0x48A0, { 0xA4, 0xDE, 0x18, 0x5C, 0x39, 0x5C, 0xD3, 0x17 } };
+const IID IID_IAudioEndpointVolume = { 0x5CDF2C82, 0x841E, 0x4546, { 0x97, 0x22, 0x0C, 0xF7, 0x40, 0x78, 0x22, 0x9A } };
 
 // -----------------------------------------------------------------------------
 // Helpers & Globals
@@ -285,6 +296,11 @@ static int init_dxgi_duplication(void) {
     return 0;
 }
 
+// The MFSetAttributeSize/MFSetAttributeRatio helpers in mfapi.h are C++ only.
+static HRESULT set_attr_2x32(IMFMediaType *type, const GUID *key, UINT32 hi, UINT32 lo) {
+    return IMFMediaType_SetUINT64(type, key, ((UINT64)hi << 32) | lo);
+}
+
 static int init_mf_hardware_encoder(uint32_t w, uint32_t h, uint32_t fps, uint32_t codec, uint32_t bitrate_kbps) {
     MFT_REGISTER_TYPE_INFO out_info;
     out_info.guidMajorType = MFMediaType_Video;
@@ -359,9 +375,9 @@ static int init_mf_hardware_encoder(uint32_t w, uint32_t h, uint32_t fps, uint32
     IMFMediaType_SetGUID(out_type, &MF_MT_SUBTYPE, &out_info.guidSubtype);
     IMFMediaType_SetUINT32(out_type, &MF_MT_AVG_BITRATE, bitrate_kbps * 1000);
     IMFMediaType_SetUINT32(out_type, &MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-    MFSetAttributeSize((IMFAttributes *)out_type, &MF_MT_FRAME_SIZE, w, h);
-    MFSetAttributeRatio((IMFAttributes *)out_type, &MF_MT_FRAME_RATE, fps, 1);
-    MFSetAttributeRatio((IMFAttributes *)out_type, &MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+    set_attr_2x32(out_type, &MF_MT_FRAME_SIZE, w, h);
+    set_attr_2x32(out_type, &MF_MT_FRAME_RATE, fps, 1);
+    set_attr_2x32(out_type, &MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
     hr = IMFTransform_SetOutputType(g_mft, 0, out_type, 0);
     IMFMediaType_Release(out_type);
     if (FAILED(hr)) return -12;
@@ -372,9 +388,9 @@ static int init_mf_hardware_encoder(uint32_t w, uint32_t h, uint32_t fps, uint32
     IMFMediaType_SetGUID(in_type, &MF_MT_MAJOR_TYPE, &MFMediaType_Video);
     IMFMediaType_SetGUID(in_type, &MF_MT_SUBTYPE, &MFVideoFormat_NV12);
     IMFMediaType_SetUINT32(in_type, &MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive);
-    MFSetAttributeSize((IMFAttributes *)in_type, &MF_MT_FRAME_SIZE, w, h);
-    MFSetAttributeRatio((IMFAttributes *)in_type, &MF_MT_FRAME_RATE, fps, 1);
-    MFSetAttributeRatio((IMFAttributes *)in_type, &MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
+    set_attr_2x32(in_type, &MF_MT_FRAME_SIZE, w, h);
+    set_attr_2x32(in_type, &MF_MT_FRAME_RATE, fps, 1);
+    set_attr_2x32(in_type, &MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
     hr = IMFTransform_SetInputType(g_mft, 0, in_type, 0);
     IMFMediaType_Release(in_type);
     if (FAILED(hr)) return -13;

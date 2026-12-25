@@ -35,4 +35,4 @@ jobs:
       - name: Verify Windows C11 DXGI/MF/WASAPI/ViGEm host driver compiles with MSVC/Clang
         shell: pwsh
         run: |
-          clang-cl /c /W3 /O2 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /Ihost/native host/native/win_host.c /Fowin_host.obj
+          clang-cl /c /W3 /O2 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /Ihost/native host/native/win_host.c /Fowin_host.obj

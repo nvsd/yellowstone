@@ -26,7 +26,7 @@ Package {
         windows: Link {
             c_sources: ["native/win_host.c"]
             include_dirs: ["native"]
-            c_flags: ["-O2", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX"]
+            c_flags: ["-O2", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-D_CRT_SECURE_NO_WARNINGS"]
             libs: [
                 "d3d11",
                 "dxgi",
@@ -43,6 +43,8 @@ Package {
                 "setupapi",
                 "iphlpapi",
                 "winmm",
+                "strmiids",
+                "oleaut32",
             ]
         }
     }
