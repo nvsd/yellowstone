@@ -54,6 +54,19 @@ priv fn https_or_empty(url: str) -> bool {
     url.len() == 0 || (url.starts_with("https://") && url.len() > 8)
 }
 
+/// Portal routes added after the first version. Their ids start at 200 so they never
+/// collide with the ids in `add_routes`.
+pub fn dev_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Post, "/dev/g/{slug}/support-test", 200)?
+}
+
+pub fn dev_dispatch(ctx: Ctx, req: http.Request, slug: str, id: u32) -> http.Response needs { Backend, DevApi } {
+    match id {
+        200 => dev_support_test_action(ctx, slug),
+        _ => error_page(ctx, 404, "That page does not exist."),
+    }
+}
+
 /// The listing `slug` when the signed-in user manages it.
 priv fn dev_game(ctx: Ctx, slug: str) -> Game needs { Backend } fails { ApiError } {
     let mine: Vec<Game> = Backend.dev_games(ctx.token)?
@@ -271,59 +284,6 @@ priv fn split_list(text: str, sep: str, max: u64) -> Vec<str> {
         if item.len() > 0 && out.len() < max { out.push(item) }
     }
     out
-}
-
-/// `/dev/g/{slug}`: the listing editor.
-pub fn dev_listing_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
-    let here: str = "/dev/g/${enc(slug)}"
-    if ctx.user is .None { return need_login(here) }
-    let g: Game = dev_game(ctx, slug) catch {
-        ApiError { status, message } => return error_page(ctx, status, message)
-    }
-    let s: str = "<section class='tray'><form class='card form' action='${here}' method='post'>"
-    s.push("<div class='form__row'><label class='label' for='title'>Title</label><input class='input' id='title' name='title' required maxlength='80' value='${esc(g.title)}'></div>")
-    s.push("<div class='form__row'><span class='label'>Slug</span><span class='mono muted'>/g/${esc(g.slug)}</span></div>")
-    s.push("<div class='form__row'><label class='label' for='description'>Description</label><textarea class='textarea' id='description' name='description' maxlength='4000'>${esc(g.description)}</textarea></div>")
-    s.push("<div class='form__row'><label class='label' for='tags'>Tags</label><input class='input' id='tags' name='tags' value='${esc(join_lines(g.tags, ", "))}'><span class='help'>Up to 8, separated by commas.</span></div>")
-    s.push("<div class='form__row'><label class='label' for='media'>Media</label><textarea class='textarea input--mono' id='media' name='media' placeholder='https://...'>${esc(join_lines(g.media, "\n"))}</textarea><span class='help'>One screenshot address per line. The first is the cover.</span></div>")
-    s.push("<fieldset class='og-fieldset'><legend class='label'>Runs on</legend><label class='check'><input type='checkbox' name='os_windows' value='1'${checked(g.os.contains("windows"))}>Windows</label><label class='check'><input type='checkbox' name='os_macos' value='1'${checked(g.os.contains("macos"))}>macOS</label><label class='check'><input type='checkbox' name='os_linux' value='1'${checked(g.os.contains("linux"))}>Linux</label></fieldset>")
-    s.push("<fieldset class='og-fieldset'><legend class='label'>DRM mode</legend><label class='check'><input type='radio' name='drm_mode' value='DrmFree'${checked(g.drm_mode == "DrmFree")}>DRM-free: files run standalone and owners can download builds directly</label><label class='check'><input type='radio' name='drm_mode' value='PlatformLicense'${checked(g.drm_mode != "DrmFree")}>Platform licence: chunks are encrypted and the launcher checks a signed ticket</label></fieldset>")
-    s.push("<div class='form__row'><label class='label' for='discord_invite'>Discord invite link</label><input class='input input--mono' id='discord_invite' name='discord_invite' type='url' value='${esc(g.discord_invite)}' placeholder='https://discord.gg/...'></div>")
-    s.push("<div class='form__row'><label class='label' for='support_webhook'>Support and bug report webhook</label><input class='input input--mono' id='support_webhook' name='support_webhook' type='url' value='${esc(g.support_webhook)}' placeholder='https://...'><span class='help'>Crash reports that players choose to send from the launcher are posted here.</span></div>")
-    s.push("<div><button class='btn btn--primary' type='submit'>Save listing</button></div></form></section>")
-    dev_shell(ctx, req, g, "", "Listing", "What players see on the game page. Price is set under Payments.", s)
-}
-
-/// `POST /dev/g/{slug}`: `POST /api/games`.
-pub fn dev_listing_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
-    let here: str = "/dev/g/${enc(slug)}"
-    if ctx.user is .None { return need_login(here) }
-    let g: Game = dev_game(ctx, slug) catch {
-        ApiError { status, message } => return error_page(ctx, status, message)
-    }
-    let form: Vec<(str, str)> = form_of(req)
-    let invite: str = field(form, "discord_invite").trim()
-    let support: str = field(form, "support_webhook").trim()
-    if !https_or_empty(invite) || !https_or_empty(support) {
-        return redirect_note(here, "err", "Links must start with https://.")
-    }
-    let os: Vec<str> = []
-    if field(form, "os_windows") == "1" { os.push("windows") }
-    if field(form, "os_macos") == "1" { os.push("macos") }
-    if field(form, "os_linux") == "1" { os.push("linux") }
-    if os.len() == 0 { return redirect_note(here, "err", "Choose at least one operating system.") }
-    g.title = field(form, "title").trim()
-    g.description = field(form, "description")
-    g.tags = split_list(field(form, "tags"), ",", 8)
-    g.media = split_list(field(form, "media").replace("\r", ""), "\n", 12)
-    g.os = os
-    g.drm_mode = if field(form, "drm_mode") == "PlatformLicense" { "PlatformLicense" } else { "DrmFree" }
-    g.discord_invite = invite
-    g.support_webhook = support
-    Backend.dev_save_game(ctx.token, g, false) catch {
-        ApiError { message, .. } => return redirect_note(here, "err", message)
-    }
-    redirect_note(here, "ok", "Listing saved.")
 }
 
 priv fn signature_badge(signature: str) -> str {
