@@ -21,6 +21,8 @@ pub fn apply_variant(mut s: State, variant: str) {
     if variant == "empty" { for i in 0..s.eng.games.len() { s.eng.games[i].owned = false } }
     if variant == "offline" { s.eng.offline_mode = true }
     if variant == "loading" { s.loading = true }
+    if variant == "search" { s.query = "a" }
+    if variant == "noresults" { s.query = "zzzz" }
     if variant == "signedout" || variant == "register" || variant == "autherror" {
         s.eng.user = ""
         if variant == "register" { s.auth_tab = 1 }

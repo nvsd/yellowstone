@@ -60,7 +60,7 @@ priv fn labelled(mut v: ui.View<Msg>, key: str, label: str, t: Tok) {
 
 pub fn draw_redeem(s: State, t: Tok, mut v: ui.View<Msg>) {
     let e = s.eng
-    v.row("center", ui.Box { justify: .Center }) { mut v =>
+    v.row("center", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top: 72.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.col("col", ui.Box { w: .Fixed(560.0), gap: 16.0 }) { mut v =>
             v.col("head", ui.Box { gap: 6.0 }) { mut v =>
                 txt(mut v, "title", "Redeem a key", 20.0, ui.FACE_MEDIUM, t.text)
@@ -110,7 +110,11 @@ pub fn draw_redeem(s: State, t: Tok, mut v: ui.View<Msg>) {
                         }
                     }
                     v.row("foot", ui.Box { gap: 6.0 }) { mut v =>
-                        button(mut v, "go", "Redeem", primary_style(t), .Fill, 44.0, Msg.Redeem)
+                        if s.redeem_key.len() == 0 {
+                            button_disabled(mut v, "go", "Redeem", primary_style(t), .Fill, 44.0)
+                        } else {
+                            button(mut v, "go", "Redeem", primary_style(t), .Fill, 44.0, Msg.Redeem)
+                        }
                         button(mut v, "back", "Back to store", secondary_style(t), .Fill, 44.0, Msg.Go(.Store))
                     }
                 }
@@ -121,7 +125,11 @@ pub fn draw_redeem(s: State, t: Tok, mut v: ui.View<Msg>) {
 
 pub fn draw_signin(s: State, t: Tok, mut v: ui.View<Msg>) {
     let e = s.eng
-    v.row("center", ui.Box { justify: .Center }) { mut v =>
+    let failed = s.auth_error.len() > 0
+    let bad_name = failed && s.auth_tab == 1 && s.auth_name.len() == 0
+    let bad_email = failed && !bad_name && !s.auth_email.contains("@")
+    let bad_pass = failed && !bad_name && !bad_email && (s.auth_pass.len() == 0 || (s.auth_tab == 1 && s.auth_pass.len() < 12))
+    v.row("center", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, top: 72.0, right: 0.0, bottom: 0.0 } }) { mut v =>
         v.col("col", ui.Box { w: .Fixed(480.0), gap: 16.0 }) { mut v =>
             if e.user.len() > 0 {
                 v.col("in", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
@@ -153,21 +161,21 @@ pub fn draw_signin(s: State, t: Tok, mut v: ui.View<Msg>) {
                     chip(mut v, "new", "Create account", reg, t, Msg.AuthTab(1))
                 }
                 v.col("card", ui.Box { gap: 8.0, style: v.style(card_style(t)) }) { mut v =>
-                    if reg {
-                        labelled(mut v, "ln", "Display name", t)
-                        v.field("name", "Shown on your reviews", s.auth_name, ui.FieldSpec { h: .Fixed(36.0), font: .Some(ui.Font.sized(14.0, ui.FACE_REGULAR)), style: v.style(input_style(t, s.auth_name.len() == 0, false)) }) { move value => Msg.AuthName { value: move value } }
-                    }
-                    labelled(mut v, "le", "Email", t)
-                    v.field("email", "you@example.com", s.auth_email, ui.FieldSpec { h: .Fixed(36.0), font: .Some(ui.Font.sized(14.0, ui.FACE_REGULAR)), style: v.style(input_style(t, s.auth_email.len() == 0, false)) }) { move value => Msg.AuthEmail { value: move value } }
-                    labelled(mut v, "lp", "Password", t)
-                    v.field("pass", "Password", mask(s.auth_pass), ui.FieldSpec { h: .Fixed(36.0), font: .Some(ui.Font.sized(14.0, ui.FACE_TABULAR_MONO)), style: v.style(input_style(t, s.auth_pass.len() == 0, false)) }) { move value => Msg.AuthPass { value: move value } }
-                    if reg { txt(mut v, "hint", "At least 12 characters.", 12.0, ui.FACE_REGULAR, t.text3) }
                     if s.auth_error.len() > 0 {
                         v.row("err", ui.Box { gap: 8.0, align: .Center, style: v.style(ui.Style { bg: .Some(t.sunken), radius: 8.0, pad: ui.Insets.xy(10.0, 8.0) }) }) { mut v =>
                             dot(mut v, "dot", 6.0, t.danger)
                             para(mut v, "t", s.auth_error, 13.0, t.text)
                         }
                     }
+                    if reg {
+                        labelled(mut v, "ln", "Display name", t)
+                        v.field("name", "Shown on your reviews", s.auth_name, ui.FieldSpec { h: .Fixed(36.0), font: .Some(ui.Font.sized(14.0, ui.FACE_REGULAR)), style: v.style(input_style(t, s.auth_name.len() == 0, bad_name)) }) { move value => Msg.AuthName { value: move value } }
+                    }
+                    labelled(mut v, "le", "Email", t)
+                    v.field("email", "you@example.com", s.auth_email, ui.FieldSpec { h: .Fixed(36.0), font: .Some(ui.Font.sized(14.0, ui.FACE_REGULAR)), style: v.style(input_style(t, s.auth_email.len() == 0, bad_email)) }) { move value => Msg.AuthEmail { value: move value } }
+                    labelled(mut v, "lp", "Password", t)
+                    v.field("pass", "Password", mask(s.auth_pass), ui.FieldSpec { h: .Fixed(36.0), font: .Some(ui.Font.sized(14.0, if s.auth_pass.len() == 0 { ui.FACE_REGULAR } else { ui.FACE_TABULAR_MONO })), style: v.style(input_style(t, s.auth_pass.len() == 0, bad_pass)) }) { move value => Msg.AuthPass { value: move value } }
+                    if reg { txt(mut v, "hint", "At least 12 characters.", 12.0, ui.FACE_REGULAR, t.text3) }
                 }
                 v.row("foot", ui.Box {}) { mut v => button(mut v, "go", if reg { "Create account" } else { "Sign in" }, primary_style(t), .Fill, 44.0, Msg.AuthSubmit) }
             }
