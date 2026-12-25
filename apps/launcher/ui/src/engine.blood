@@ -156,7 +156,7 @@ pub fn Engine.demo() -> Engine {
     games.push(game("neon-courier", "Neon Courier", "Late Shift", "Deliver parcels across a city that never loads the same way twice.", "Action · Roguelite", 1799, false, 6700, false, .NotInstalled, 0, 0))
     games.push(game("hollow-choir", "Hollow Choir", "Vesper Games", "A rhythm dungeon crawler sung in four voices.", "Rhythm · Dungeon", 0, true, 2100, false, .NotInstalled, 0, 0))
     games.push(game("starloom", "Starloom", "Weft Interactive", "Weave constellations into machines in this open-ended builder.", "Builder · Sandbox", 3499, false, 18400, true, .Corrupted, 0, 264))
-    let e = Engine { games: move games, user: "zack", online: true, speed_kbps: 48200, bandwidth_cap_kbps: 0, offline_mode: false, discord_linked: false, library_path: default_library_path(), crash_code: 139, crash_game: 8, crash_tail: "[render] swapchain resized 2560x1440\n[save] autosave slot 3 written\n[loom] thread pool: worker 6 stalled\nfatal: access violation reading 0x0000000000000018", device_key: "X25519MLKEM768 · not registered", free_mb: 412000, total_mb: 1000000 }
+    let e = Engine { games: move games, user: "zack", online: true, speed_kbps: 48200, bandwidth_cap_kbps: 0, offline_mode: false, discord_linked: false, library_path: library_label(), crash_code: 139, crash_game: 8, crash_tail: "[render] swapchain resized 2560x1440\n[save] autosave slot 3 written\n[loom] thread pool: worker 6 stalled\nfatal: access violation reading 0x0000000000000018", device_key: "X25519MLKEM768 · not registered", free_mb: 412000, total_mb: 1000000 }
     e.seed_queue()
     e
 }
