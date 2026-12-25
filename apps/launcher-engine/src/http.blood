@@ -54,6 +54,31 @@ pub fn get(url: str, token: str, max_len: u64, cap_bps: u64) -> Response needs {
     Response { status: status[0].to_u64(), body, location: cstr_of(loc) }
 }
 
+/// One HTTPS POST with a JSON body (Content-Type: application/json), for
+/// sign-in, claim, redeem and checkout calls. `token` may be empty. Same
+/// rules as `get`: https only, certificates checked, redirects not followed.
+/// The body is limited to 1 MiB.
+pub fn post(url: str, token: str, json_body: str, max_len: u64) -> Response needs { og_engine.native.Http } fails { HttpError } {
+    if !url.starts_with("https://") {
+        fail HttpError.BadUrl
+    }
+    let body = std.Vec.zeroed_u8(max_len)
+    let loc = std.Vec.zeroed_u8(4097u64)
+    let status: Vec<u32> = [0u32]
+    let n = og_engine.native.Http.post(url, token, json_body, mut body, mut status, mut loc)
+    if n == -2 {
+        fail HttpError.TooLarge
+    }
+    if n == -3 {
+        fail HttpError.BadUrl
+    }
+    if n < 0 {
+        fail HttpError.Network
+    }
+    std.Vec.resize_u8(mut body, n.to_u64(), 0u8)
+    Response { status: status[0].to_u64(), body, location: cstr_of(loc) }
+}
+
 priv fn get_or_zero(url: str, token: str, max_len: u64, cap_bps: u64) -> Response needs { og_engine.native.Http } fails { HttpError } {
     try { get(url, token, max_len, cap_bps)? } catch {
         HttpError.Network => Response { status: 0u64, body: [], location: "" }

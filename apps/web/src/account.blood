@@ -1,33 +1,43 @@
 /// Account pages: sign in, register, library and settings with Discord linking.
 namespace og.web
 
-/// `/login`: Sign in and Create account tabs, or the signed-in state.
+/// `/login`: Sign in and Create account tabs with the inline error row, or the signed-in state.
 pub fn login_page(ctx: Ctx, req: http.Request) -> http.Response {
     let next: str = safe_next(query(req, "next"))
     let register: bool = query(req, "tab") == "register"
-    let s: str = "<section class='tray og-narrow'>"
     if ctx.user is .Some(u) {
-        s.push("<div class='tray__head'>${eyebrow("ok", "Signed in")}</div><div class='card og-stack'><h1 class='t-heading'>${esc(u.display_name)}</h1><span class='muted'>${esc(u.email)}</span></div>")
-        s.push("<div class='tray__foot og-actions'><form action='/logout' method='post' class='og-grow'><button class='btn btn--block' type='submit'>Log out</button></form><a class='btn btn--primary btn--block' href='/library'>Open library</a></div></section>")
+        let s: str = "<div class='og-form-page og-form-page--sm'><section class='tray'><div class='card og-signed'><span class='avatar og-signed__mark' aria-hidden='true'></span><h1 class='t-heading'>You're signed in</h1><div class='t-title'>${esc(u.display_name)}</div><div class='mono muted truncate'>${esc(u.email)}</div></div>"
+        s.push("<div class='og-two-btn'><a class='btn btn--primary btn--xl' href='/library'>Open library</a><form action='/logout' method='post'><button class='btn btn--xl' type='submit'>Log out</button></form></div></section></div>")
         return html(200, shell(ctx, "Account", "", "", s))
     }
-    let on_in: str = if register { "false" } else { "true" }
-    let on_up: str = if register { "true" } else { "false" }
-    s.push("<div class='tray__head'><div class='seg'><a class='seg__item' aria-pressed='${on_in}' href='/login?next=${enc(next)}'>Sign in</a><a class='seg__item' aria-pressed='${on_up}' href='/login?tab=register&amp;next=${enc(next)}'>Create account</a></div></div>")
+    let title: str = if register { "Create your account" } else { "Sign in" }
+    let sub: str = if register { "One account for the store, your library and the launcher." } else { "Welcome back. Your library is waiting." }
+    let err: str = query(req, "err")
+    let s: str = "<div class='og-form-page og-form-page--sm'><div><h1 class='og-h1'>${title}</h1><p class='muted og-sub'>${sub}</p></div>"
+    s.push("<div class='seg og-self-start' role='group' aria-label='Mode'>${seg_link("/login?next=${enc(next)}", "Sign in", !register)}${seg_link("/login?tab=register&amp;next=${enc(next)}", "Create account", register)}</div>")
     let action: str = if register { "/register" } else { "/login" }
-    s.push("<form class='card form' action='${action}' method='post'><input type='hidden' name='next' value='${esc(next)}'>${banner("danger", query(req, "err"))}")
+    s.push("<form class='tray' action='${action}' method='post'><input type='hidden' name='next' value='${esc(next)}'><div class='card form'>")
     if register {
-        s.push("<div class='form__row'><label class='label' for='display_name'>Display name</label><input class='input' id='display_name' name='display_name' autocomplete='nickname' maxlength='64'></div>")
+        s.push("<div class='form__row'><label class='label' for='display_name'>Display name</label><input class='input' id='display_name' name='display_name' autocomplete='nickname' maxlength='64' value='${esc(query(req, "name"))}'><span class='help'>Shown on your reviews. You can leave it empty.</span></div>")
     }
-    let pw_rule: str = if register { "minlength='8' autocomplete='new-password'" } else { "autocomplete='current-password'" }
-    s.push("<div class='form__row'><label class='label' for='email'>Email</label><input class='input' id='email' name='email' type='email' required autocomplete='email' value='${esc(query(req, "email"))}'></div>")
-    s.push("<div class='form__row'><label class='label' for='password'>Password</label><input class='input' id='password' name='password' type='password' required ${pw_rule}></div>")
+    let bad: str = if err.len() > 0 { " aria-invalid='true'" } else { "" }
+    s.push("<div class='form__row'><label class='label' for='email'>Email</label><input class='input' id='email' name='email' type='email' required autocomplete='email' placeholder='you@example.com' value='${esc(query(req, "email"))}'></div>")
+    if register {
+        s.push("<div class='form__row'><label class='label' for='password'>Password</label><input class='input' id='password' name='password' type='password' required minlength='8' autocomplete='new-password'${bad}><span class='help'>At least 8 characters.</span></div>")
+    } else {
+        s.push("<div class='form__row'><label class='label' for='password'>Password</label><input class='input' id='password' name='password' type='password' required autocomplete='current-password'${bad}></div>")
+    }
+    if err.len() > 0 {
+        s.push("<div class='og-err' role='alert'><span class='dot dot--danger'></span><span>${esc(err)}</span></div>")
+    }
     let cta: str = if register { "Create account" } else { "Sign in" }
-    s.push("<div><button class='btn btn--primary btn--block' type='submit'>${cta}</button></div>")
+    s.push("</div><button class='btn btn--primary btn--xl btn--block' type='submit'>${cta}</button></form>")
     if ctx.mock && !register {
-        s.push("<p class='help'>Mock accounts: <span class='mono'>player@example.com</span> / <span class='mono'>playerpass</span>, or <span class='mono'>dev@example.com</span> / <span class='mono'>developerpass</span> for the developer portal.</p>")
+        s.push("<p class='t-small muted'>Mock accounts: <span class='mono'>player@example.com</span> / <span class='mono'>playerpass</span>, or <span class='mono'>dev@example.com</span> / <span class='mono'>developerpass</span> for the developer portal.</p>")
+    } else {
+        s.push("<p class='t-small muted'>You stay signed in on this browser for 30 days, or until you log out.</p>")
     }
-    s.push("</form></section>")
+    s.push("</div>")
     html(200, shell(ctx, cta, "", "", s))
 }
 
@@ -48,7 +58,7 @@ pub fn register_action(cfg: SiteConfig, req: http.Request) -> http.Response need
     let next: str = safe_next(field(form, "next"))
     let email: str = field(form, "email")
     let token: str = Backend.register(email, field(form, "password"), field(form, "display_name")) catch {
-        ApiError { message, .. } => return redirect("/login?tab=register&next=${enc(next)}&email=${enc(email)}&err=${enc(message)}")
+        ApiError { message, .. } => return redirect("/login?tab=register&next=${enc(next)}&email=${enc(email)}&name=${enc(field(form, "display_name"))}&err=${enc(message)}")
     }
     with_session(cfg, redirect(next), token)
 }
@@ -64,55 +74,80 @@ priv fn seg_link(href: str, label: str, on: bool) -> str {
     "<a class='seg__item' aria-pressed='${pressed}' href='${href}'>${label}</a>"
 }
 
-/// `/library`: owned games from `GET /api/me/entitlements`.
+/// `/library`: owned games from `GET /api/me/entitlements`, by status.
 pub fn library_page(ctx: Ctx, req: http.Request) -> http.Response needs { Backend } {
     if ctx.user is .None { return need_login("/library") }
     let owned: Vec<Entitlement> = Backend.entitlements(ctx.token) catch {
         ApiError { status, message } => return error_page(ctx, status, message)
     }
+    // The catalogue supplies cover art; a game that left the store still gets a row.
+    let catalogue: Vec<Game> = Backend.games(GameQuery {}) catch { ApiError { .. } => [] }
     let show: str = query(req, "show")
+    let n_active: u64 = 0
+    for e in owned {
+        if e.status == "active" { n_active += 1 }
+    }
+    let n_revoked: u64 = owned.len() - n_active
+    let noun: str = if owned.len() == 1 { "game" } else { "games" }
     let s: str = notice(req)
-    s.push("<section class='tray'><div class='tray__head'>${eyebrow("ok", "Library")}<div class='seg'>${seg_link("/library", "All", show.len() == 0)}${seg_link("/library?show=active", "Active", show == "active")}${seg_link("/library?show=revoked", "Revoked", show == "revoked")}</div></div>")
+    s.push("<div class='og-page-md'><div class='og-bar'><div><h1 class='og-h1'>Library</h1><p class='muted og-sub'><span class='mono'>${owned.len()}</span> ${noun} you own</p></div><div class='og-pills'><div class='seg' role='group' aria-label='Status'>")
+    s.push(seg_link("/library", "All <span class='mono faint'>${owned.len()}</span>", show.len() == 0))
+    s.push(seg_link("/library?show=active", "Active <span class='mono faint'>${n_active}</span>", show == "active"))
+    s.push(seg_link("/library?show=revoked", "Revoked <span class='mono faint'>${n_revoked}</span>", show == "revoked"))
+    s.push("</div><a class='btn' href='/redeem'>Redeem key</a></div></div><section class='tray'>")
     let shown: u64 = 0
     for e in owned {
         if show.len() > 0 && e.status != show { continue }
         shown += 1
         let slug: str = enc(e.slug)
-        let dim: str = if e.status == "active" { "" } else { " og-dim" }
-        s.push("<div class='row${dim}'><span class='tile tile--lg'></span><div class='row__main'><div class='t-title truncate'>${esc(e.title)}</div><div class='t-small muted truncate'>${esc(e.developer)}</div></div>")
-        s.push("<span class='tag'>${drm_label(e.drm_mode)}</span><span class='mono muted'>${esc(e.latest_version)}</span>")
-        if e.status == "active" {
-            s.push("${badge("active", "Active")}<a class='btn' href='/g/${slug}'>Details</a><a class='btn btn--primary' href='opengames://install/${slug}'>Install</a>")
-        } else {
-            s.push("${badge("revoked", "Revoked")}<a class='btn' href='/g/${slug}'>Details</a>")
+        let g: Game = Game { slug: e.slug.clone(), title: e.title.clone(), art_from: "#3F3F46", art_to: "#71717A" }
+        for c in catalogue {
+            if c.slug == e.slug { g = c.clone() }
         }
-        s.push("</div>")
+        let active: bool = e.status == "active"
+        let dim: str = if active { "" } else { " og-row--revoked" }
+        let status: str = if active { badge("active", "Active") } else { badge("revoked", "Revoked") }
+        s.push("<article class='card og-result${dim}'><a class='og-art og-art--sm' href='/g/${slug}' aria-label='${esc(e.title)}' style='${art_style(g)}'></a><div class='og-result__main'><a class='og-title' href='/g/${slug}'>${esc(e.title)}</a><div class='t-small muted truncate'>${esc(e.developer)}</div><div class='og-pills og-result__pills'>${status}<span class='tag'>${drm_label(e.drm_mode)}</span></div></div>")
+        s.push("<div class='og-result__price'><div class='eyebrow og-end'>Latest</div><div class='mono'>${esc(e.latest_version)}</div></div>")
+        if active {
+            s.push("<a class='btn btn--primary og-lib-cta' href='opengames://install/${slug}'>Install</a>")
+        } else {
+            s.push("<a class='btn og-lib-cta' href='/g/${slug}'>Details</a>")
+        }
+        s.push("</article>")
     }
-    if shown == 0 {
-        s.push("<div class='card og-empty'><p class='t-title'>Nothing here yet</p><p class='muted'>Games you claim, buy or redeem appear in your library.</p><a class='btn btn--primary' href='/'>Browse the store</a></div>")
+    if owned.len() == 0 {
+        s.push("<div class='card og-empty og-empty--lg'><p class='t-title'>Your library is empty</p><p class='muted'>Games you claim, buy or redeem a key for appear here.</p><div class='og-pills'><a class='btn btn--primary' href='/'>Browse the store</a><a class='btn' href='/redeem'>Redeem a key</a></div></div>")
+    } else if shown == 0 {
+        s.push("<div class='card og-empty og-empty--lg'><p class='t-title'>Nothing here</p><p class='muted'>No games with this status.</p><a class='btn' href='/library'>Show all games</a></div>")
     }
-    s.push("</section>")
+    s.push("</section><p class='t-small muted'>Install opens the Open Games launcher. A revoked game was refunded or removed by its developer and can't be installed.</p></div>")
     html(200, shell(ctx, "Library", "/library", "", s))
 }
 
-/// `/settings`: the account row and the Discord card.
+/// `/settings`: the account row and the Discord card in its linked and unlinked states.
 pub fn settings_page(ctx: Ctx, req: http.Request) -> http.Response needs { Backend } {
     let .Some(u) = ctx.user else { return need_login("/settings") }
-    let link: DiscordLink = Backend.discord(ctx.token) catch {
-        ApiError { .. } => DiscordLink { linked: false, username: "", synced: "" }
-    }
-    let s: str = notice(req)
-    s.push("<section class='tray og-narrow'><div class='tray__head'>${eyebrow("info", "Account")}</div><div class='row'><span class='avatar avatar--lg'></span><div class='row__main'><div class='t-title truncate'>${esc(u.display_name)}</div><div class='t-small muted truncate'>${esc(u.email)}</div></div><form action='/logout' method='post'><button class='btn' type='submit'>Log out</button></form></div></section>")
-    s.push("<section class='tray og-narrow'><div class='tray__head'>${eyebrow("violet", "Discord")}")
-    if link.linked {
-        let synced: str = if link.synced.len() > 0 { "Owner roles last synced ${esc(link.synced)}." } else { "Owner roles have not been synced yet." }
-        s.push("${badge("active", "Linked")}</div><div class='card og-stack'><span class='t-title'>${esc(link.username)}</span><p class='muted'>${synced} Syncing gives you the owner role in the Discord servers of games you own.</p></div>")
-        s.push("<div class='tray__foot og-actions'><form action='/settings/discord/disconnect' method='post' class='og-grow'><button class='btn btn--block' type='submit'>Disconnect</button></form><form action='/settings/discord/sync' method='post' class='og-grow'><button class='btn btn--primary btn--block' type='submit'>Sync owner roles</button></form></div>")
+    let s: str = "<div class='og-page-sm'><h1 class='og-h1'>Settings</h1>${notice(req)}"
+    s.push("<section class='tray'><div class='tray__head'>${eyebrow("info", "Account")}</div><div class='card og-acct-row'><span class='avatar og-avatar-36'></span><div class='og-acct-row__main'><div class='t-title truncate'>${esc(u.display_name)}</div><div class='mono t-small muted truncate'>${esc(u.email)}</div></div><form action='/logout' method='post'><button class='btn' type='submit'>Log out</button></form></div></section>")
+    s.push("<section class='tray' aria-live='polite'><div class='tray__head'>${eyebrow("violet", "Discord")}</div>")
+    let got: Option<DiscordLink> = try { .Some(Backend.discord(ctx.token)?) } catch { ApiError { .. } => .None }
+    if got is .Some(link) {
+        if link.linked {
+            let synced: bool = link.synced.len() > 0
+            let roles: str = if synced { "Owner roles are up to date" } else { "Owner roles have not been synced yet" }
+            let when: str = if synced { "synced ${esc(link.synced)}" } else { "never synced" }
+            let cta: str = if synced { "Sync again" } else { "Sync owner roles" }
+            s.push("<div class='card og-stack'><div class='og-acct-row og-acct-row--bare'><span class='og-discord__logo' aria-hidden='true'></span><div class='og-acct-row__main'><div class='t-title truncate'>${esc(link.username)}</div><div class='t-small muted'>Linked to your Open Games account</div></div>${badge("active", "Linked")}</div><div class='og-dash' aria-hidden='true'></div><div class='og-split'><div><div class='eyebrow'>Owner roles</div><div class='og-roles'>${roles}</div></div><span class='mono muted t-caption'>${when}</span></div></div>")
+            s.push("<div class='og-two-btn'><form action='/settings/discord/sync' method='post'><button class='btn btn--primary btn--xl' type='submit'>${cta}</button></form><form action='/settings/discord/disconnect' method='post'><button class='btn btn--xl' type='submit'>Disconnect</button></form></div>")
+        } else {
+            s.push("<div class='card og-acct-row'><span class='og-discord__logo' aria-hidden='true'></span><div class='og-acct-row__main'><div class='t-title'>Discord is not linked</div><div class='t-small muted'>Link it to get the owner role in the servers of games you own.</div></div>${badge("not_installed", "Not linked")}</div>")
+            s.push("<form action='/settings/discord/connect' method='post'><button class='btn btn--primary btn--xl btn--block' type='submit'>Connect Discord</button></form>")
+        }
     } else {
-        s.push("${badge("not_installed", "Not linked")}</div><div class='card og-stack'><p class='muted'>Link Discord to get the owner role in the servers of games you own.</p></div>")
-        s.push("<div class='tray__foot og-actions'><form action='/settings/discord/connect' method='post' class='og-grow'><button class='btn btn--primary btn--block' type='submit'>Connect Discord</button></form></div>")
+        s.push("<div class='card og-acct-row'><span class='og-discord__logo' aria-hidden='true'></span><div class='og-acct-row__main'><div class='t-title'>Discord status is unavailable</div><div class='t-small muted'>The server did not answer. Your link has not changed.</div></div>${badge("failed", "Unavailable")}</div><a class='btn btn--xl btn--block' href='/settings'>Try again</a>")
     }
-    s.push("</section>")
+    s.push("</section><p class='t-small muted'>Linking lets each game's Discord server give you its owner role. Open Games only reads your Discord ID and username.</p></div>")
     html(200, shell(ctx, "Settings", "", "", s))
 }
 

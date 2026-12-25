@@ -23,9 +23,10 @@ static wchar_t *og_wide(const uint8_t *p, size_t n) {
     return w;
 }
 
-int64_t og_http_get(const uint8_t *url, size_t url_len, const uint8_t *token, size_t token_len,
-                    uint64_t max_bytes_per_sec, uint8_t *out, size_t out_cap,
-                    uint32_t *status_out, uint8_t *location_out, size_t location_cap) {
+static int64_t og_http_do(int is_post, const uint8_t *url, size_t url_len, const uint8_t *token, size_t token_len,
+                          const uint8_t *body, size_t body_len,
+                          uint64_t max_bytes_per_sec, uint8_t *out, size_t out_cap,
+                          uint32_t *status_out, uint8_t *location_out, size_t location_cap) {
     if (status_out) *status_out = 0;
     if (location_cap) location_out[0] = 0;
     if (url_len < 9 || url_len > 4096 || memcmp(url, "https://", 8) != 0) return -3;
@@ -66,7 +67,7 @@ int64_t og_http_get(const uint8_t *url, size_t url_len, const uint8_t *token, si
     WinHttpSetTimeouts(session, 10000, 10000, 20000, 20000);
     conn = WinHttpConnect(session, host, uc.nPort, 0);
     if (!conn) goto done;
-    req = WinHttpOpenRequest(conn, L"GET", path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    req = WinHttpOpenRequest(conn, is_post ? L"POST" : L"GET", path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
     if (!req) goto done;
     DWORD no_redirect = WINHTTP_DISABLE_REDIRECTS;
     if (!WinHttpSetOption(req, WINHTTP_OPTION_DISABLE_FEATURE, &no_redirect, sizeof(no_redirect))) goto done;
@@ -78,8 +79,11 @@ int64_t og_http_get(const uint8_t *url, size_t url_len, const uint8_t *token, si
         wcscat(header, wtok);
         if (!WinHttpAddRequestHeaders(req, header, (DWORD)-1, WINHTTP_ADDREQ_FLAG_ADD)) goto done;
     }
+    if (is_post && !WinHttpAddRequestHeaders(req, L"Content-Type: application/json", (DWORD)-1, WINHTTP_ADDREQ_FLAG_ADD)) goto done;
     result = -1;
-    if (!WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0)) goto done;
+    if (!WinHttpSendRequest(req, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                            is_post && body_len ? (LPVOID)body : WINHTTP_NO_REQUEST_DATA,
+                            is_post ? (DWORD)body_len : 0, is_post ? (DWORD)body_len : 0, 0)) goto done;
     if (!WinHttpReceiveResponse(req, NULL)) goto done;
 
     DWORD code = 0, code_len = sizeof(code);
@@ -122,4 +126,19 @@ done:
     free(wtok);
     free(wurl);
     return result;
+}
+
+int64_t og_http_get(const uint8_t *url, size_t url_len, const uint8_t *token, size_t token_len,
+                    uint64_t max_bytes_per_sec, uint8_t *out, size_t out_cap,
+                    uint32_t *status_out, uint8_t *location_out, size_t location_cap) {
+    return og_http_do(0, url, url_len, token, token_len, NULL, 0, max_bytes_per_sec, out, out_cap, status_out, location_out, location_cap);
+}
+
+// POST with a JSON body (Content-Type: application/json). Same rules and
+// return values as og_http_get.
+int64_t og_http_post(const uint8_t *url, size_t url_len, const uint8_t *token, size_t token_len,
+                     const uint8_t *body, size_t body_len, uint8_t *out, size_t out_cap,
+                     uint32_t *status_out, uint8_t *location_out, size_t location_cap) {
+    if (body_len > 1048576) return -3;
+    return og_http_do(1, url, url_len, token, token_len, body, body_len, 0, out, out_cap, status_out, location_out, location_cap);
 }

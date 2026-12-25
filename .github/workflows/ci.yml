@@ -72,11 +72,15 @@ jobs:
           $exe = Get-ChildItem "$env:RUNNER_TEMP\blood" -Recurse -Filter blood.exe | Select-Object -First 1
           if (-not $exe) { throw "blood.exe not found in archive" }
           Add-Content $env:GITHUB_PATH $exe.DirectoryName
+      - name: Vendor OpenSSL 3.5+ headers and import library for the engine
+        shell: pwsh
+        run: ./apps/launcher-engine/scripts/vendor-openssl-windows.ps1
       - name: Check and test the launcher engine
         shell: pwsh
         working-directory: apps/launcher-engine
         env:
           OG_NET_TESTS: "1"
+          OG_EXPECT_PQ: "1"
         run: |
           blood --version
           blood pkg fetch

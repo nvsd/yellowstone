@@ -106,16 +106,37 @@ pub fn draw_redeem(s: State, t: Tok, mut v: ui.View<Msg>) {
                                 para(mut v, "t", s.redeem_note, 13.0, if bad { t.danger } else { t.text2 })
                             }
                         } else {
-                            para(mut v, "hint", "15 letters and numbers. Dashes are added for you.", 13.0, t.text2)
+                            para(mut v, "hint", if s.redeem_key.len() == 0 { "15 letters and numbers. Dashes are added for you." } else if key_chars(s.redeem_key) < 15 { "${15 - key_chars(s.redeem_key)} more to go. Dashes are added for you." } else { "Ready to redeem." }, 13.0, t.text2)
                         }
                     }
                     v.row("foot", ui.Box { gap: 6.0 }) { mut v =>
-                        if s.redeem_key.len() == 0 {
+                        if key_chars(s.redeem_key) < 15 {
                             button_disabled(mut v, "go", "Redeem", primary_style(t), .Fill, 44.0)
                         } else {
                             button(mut v, "go", "Redeem", primary_style(t), .Fill, 44.0, Msg.Redeem)
                         }
                         button(mut v, "back", "Back to store", secondary_style(t), .Fill, 44.0, Msg.Go(.Store))
+                    }
+                }
+            }
+            if !e.offline_mode && s.redeem_state != 2 {
+                v.col("nokey", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+                    tray_head(mut v, "NO KEY?", t.violet, "", t)
+                    v.row("free", ui.Box { gap: 10.0, align: .Center, style: v.style(row_style(t)) }) { mut v =>
+                        v.on_click(Msg.FreeGames)
+                        v.col("c", ui.Box { gap: 2.0 }) { mut v =>
+                            txt(mut v, "t", "Free games", 14.0, ui.FACE_MEDIUM, t.text)
+                            txt(mut v, "d", "Claim one and it is in your library at once", 13.0, ui.FACE_REGULAR, t.text2)
+                        }
+                        icon(mut v, "go", .Forward, 16.0, t.text3)
+                    }
+                    v.row("lib", ui.Box { gap: 10.0, align: .Center, style: v.style(row_style(t)) }) { mut v =>
+                        v.on_click(Msg.Go(.Library))
+                        v.col("c", ui.Box { gap: 2.0 }) { mut v =>
+                            txt(mut v, "t", "Your library", 14.0, ui.FACE_MEDIUM, t.text)
+                            txt(mut v, "d", "Games you redeemed earlier are already there", 13.0, ui.FACE_REGULAR, t.text2)
+                        }
+                        icon(mut v, "go", .Forward, 16.0, t.text3)
                     }
                 }
             }
