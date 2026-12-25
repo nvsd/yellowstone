@@ -6,7 +6,7 @@ priv fn test_cfg() -> SiteConfig {
 }
 
 test "public pages answer 200" {
-    provide { Backend.Mock, Site(test_cfg()) } {
+    provide { Backend.Mock, DevApi.Mock, Site(test_cfg()) } {
         assert http.call(.Get, "/").status == 200
         assert http.call(.Get, "/?q=marsh&os=linux&drm_free=1&price=paid").status == 200
         assert http.call(.Get, "/g/tidewrights").status == 200
@@ -18,13 +18,13 @@ test "public pages answer 200" {
 }
 
 test "an unknown game is a 404 page" {
-    provide { Backend.Mock, Site(test_cfg()) } {
+    provide { Backend.Mock, DevApi.Mock, Site(test_cfg()) } {
         assert http.call(.Get, "/g/no-such-game").status == 404
     }
 }
 
 test "signed-out visitors are sent to sign in" {
-    provide { Backend.Mock, Site(test_cfg()) } {
+    provide { Backend.Mock, DevApi.Mock, Site(test_cfg()) } {
         let lib = http.call(.Get, "/library")
         assert lib.status == 303
         assert (lib.header("Location") ?? "") == "/login?next=%2Flibrary"
@@ -35,7 +35,7 @@ test "signed-out visitors are sent to sign in" {
 }
 
 test "signing in sets the session cookie and opens the library" {
-    provide { Backend.Mock, Site(test_cfg()) } {
+    provide { Backend.Mock, DevApi.Mock, Site(test_cfg()) } {
         let form: str = "Content-Type: application/x-www-form-urlencoded\r\n"
         let r = http.call(.Post, "/login", form, "email=player%40example.com&password=playerpass&next=%2Flibrary")
         assert r.status == 303
@@ -50,7 +50,7 @@ test "signing in sets the session cookie and opens the library" {
 }
 
 test "a wrong password goes back to the form without a cookie" {
-    provide { Backend.Mock, Site(test_cfg()) } {
+    provide { Backend.Mock, DevApi.Mock, Site(test_cfg()) } {
         let r = http.call(.Post, "/login", "", "email=player%40example.com&password=nope")
         assert r.status == 303
         assert (r.header("Location") ?? "").starts_with("/login?")
@@ -59,7 +59,7 @@ test "a wrong password goes back to the form without a cookie" {
 }
 
 test "a form posted from another site is refused" {
-    provide { Backend.Mock, Site(test_cfg()) } {
+    provide { Backend.Mock, DevApi.Mock, Site(test_cfg()) } {
         let r = http.call(.Post, "/logout", "Host: shop.example\r\nOrigin: https://evil.example\r\n")
         assert r.status == 403
         let ok = http.call(.Post, "/logout", "Host: shop.example\r\nOrigin: https://shop.example\r\n")
@@ -68,7 +68,7 @@ test "a form posted from another site is refused" {
 }
 
 test "the mock checkout page is absent when the mock is off" {
-    provide { Backend.Mock, Site(SiteConfig { css: "", mock: false }) } {
+    provide { Backend.Mock, DevApi.Mock, Site(SiteConfig { css: "", mock: false }) } {
         assert http.call(.Get, "/mock/checkout?intent=x").status == 404
     }
 }

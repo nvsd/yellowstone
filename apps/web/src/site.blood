@@ -77,7 +77,7 @@ pub fn add_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Get, "/favicon.ico", 39)?
 }
 
-pub fn dispatch(cfg: SiteConfig, req: http.Request) -> http.Response needs { Backend } {
+pub fn dispatch(cfg: SiteConfig, req: http.Request) -> http.Response needs { Backend, DevApi } {
     let id: u32 = req.route_id()
     if id == 34 {
         return http.Response.text(200, cfg.css.clone())
@@ -134,7 +134,7 @@ pub fn dispatch(cfg: SiteConfig, req: http.Request) -> http.Response needs { Bac
 }
 
 /// The web client as an `http.App`. Provide a `Backend` beside it.
-pub layer Site(move cfg: SiteConfig): http.App needs { Backend } {
+pub layer Site(move cfg: SiteConfig): http.App needs { Backend, DevApi } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         add_routes(mut b)?
     }
