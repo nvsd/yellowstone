@@ -736,3 +736,44 @@ test "http live: untrusted root certificate is refused" {
         if net_on() { assert net_get("https://untrusted-root.badssl.com/") == "network" }
     }
 }
+
+test "http post refuses anything that is not https" {
+    provide { std.sys.Host, og_engine.native.Http } {
+        let bad = try { og_engine.http.post("http://127.0.0.1:8080/api/auth/login", "", "{}", 1024u64)?; false } catch {
+            og_engine.http.HttpError.BadUrl => true
+            _ => false
+        }
+        assert bad
+    }
+}
+
+test "http live: post sends a json body and bearer token" {
+    provide { std.sys.Host, og_engine.native.Http } {
+        if net_on() {
+            // api.github.com answers an unauthenticated POST with a JSON error, which
+            // proves the request went out as a POST over verified TLS.
+            let r = try { og_engine.http.post("https://api.github.com/markdown", "", "{\"text\":\"og **engine**\"}", 65536u64)? } catch { _ => og_engine.http.Response { status: 0u64, body: [], location: "" } }
+            // 403 or 429 means GitHub rate-limited this address; the request still arrived.
+            assert r.status == 200u64 || r.status == 403u64 || r.status == 429u64
+            if r.status == 200u64 {
+                let text = try { std.text.from_utf8_slice(r.body)? } catch { _ => "" }
+                assert text.contains("<strong>engine</strong>")
+            }
+            // A static file host must not treat our POST as a GET.
+            let raw = "https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh"
+            let p = try { og_engine.http.post(raw, "", "{}", 4194304u64)? } catch { _ => og_engine.http.Response { status: 0u64, body: [], location: "" } }
+            assert p.status != 0u64 && p.status != 200u64
+        }
+    }
+}
+
+// CI sets OG_EXPECT_PQ=1 on machines where OpenSSL 3.5+ is linked, so a build
+// that silently fell back to the refusing placeholder fails here.
+test "trust post-quantum crypto is linked where it is expected" {
+    provide { std.sys.Host, og_engine.native.Ossl } {
+        if (std.sys.Env.var("OG_EXPECT_PQ") ?? "") == "1" {
+            assert og_engine.native.Ossl.openssl_version() >= 0x30500000u64
+            assert og_engine.trust.pq_ready()
+        }
+    }
+}

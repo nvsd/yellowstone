@@ -1,0 +1,6 @@
+# OpenSSL headers and import library are copied here by
+# scripts/vendor-openssl-windows.ps1; they are not committed.
+openssl/include/*
+openssl/lib/*
+!openssl/include/.gitkeep
+!openssl/lib/.gitkeep
