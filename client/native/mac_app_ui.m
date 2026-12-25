@@ -782,8 +782,14 @@ static GeyserAppController *g_app_ctrl = nil;
     [s appendString:@"  ✓ Wi-Fi WMM Video AC_VI priority (SO_NET_SERVICE_TYPE=VI / DSCP 0xA0) + 4MB buffers\n"];
     [s appendString:@"  ✓ GF(2^8) Cauchy Reed-Solomon FEC (>640 MB/s) absorbs 20% Wi-Fi burst loss at 0ms RTT\n"];
     [s appendString:@"  ✓ Delay-Gradient ABR reacts to router queue buildup BEFORE frames drop\n"];
-    [s appendString:@"  ✓ Zero-Copy VideoToolbox -> CVMetalTextureCache -> Display P3 / EDR Metal + CAS\n"];
-    [s appendString:@"  ✓ Automatic Windows 16:10 display mode match + crash-safe restore\n"];
+    [s appendString:@"  ✓ Zero-Copy VideoToolbox -> CVMetalTextureCache -> CVDisplayLink 120Hz ProMotion + CAS\n"];
+    [s appendString:@"  ✓ Smooth host packet pacing + 60s GOP (stops Wi-Fi micro-burst drops & keyframe storms)\n"];
+    [s appendString:@"  ✓ Dedicated 48kHz PCM16 audio thread + 3+1 XOR FEC + drift-adaptive CoreAudio resampling\n"];
+    [s appendString:@"  ✓ Keeps Windows native monitor resolution intact + matches 120Hz cleanly on launch\n\n"];
+    [s appendString:@"PRO TIP FOR ZERO-STUTTER MAC WI-FI:\n"];
+    [s appendString:@"  • macOS AirDrop/Sidecar (awdl0) periodically checks 5 GHz Channel 149 (US) or 44 (EU).\n"];
+    [s appendString:@"  • Pinning your 5 GHz Wi-Fi router to Channel 149 (avoiding DFS channels 52–144)\n"];
+    [s appendString:@"    prevents macOS from leaving your Wi-Fi channel and eliminates periodic 100ms UDP spikes!\n"];
     _diagTextView.string = s;
 }
 
@@ -1078,7 +1084,7 @@ static GeyserAppController *g_app_ctrl = nil;
             @"1920 × 1200 (16:10)",
             @"1920 × 1080 (16:9 FHD)"
         ]];
-        [_resPopup selectItemAtIndex:6]; // Default 1920x1200 until host probe arrives
+        [_resPopup selectItemAtIndex:5]; // Default 2560x1440 until host probe arrives
         [v addSubview:_resPopup];
         y -= 40;
 
@@ -1105,10 +1111,10 @@ static GeyserAppController *g_app_ctrl = nil;
 
         NSTextField *bL = [NSTextField labelWithString:@"Bitrate (Mbps):"];
         bL.frame = NSMakeRect(24, y, 130, 22); [v addSubview:bL];
-        _bitrateSlider = [NSSlider sliderWithValue:70 minValue:10 maxValue:500 target:self action:@selector(actionBitrateChanged:)];
+        _bitrateSlider = [NSSlider sliderWithValue:100 minValue:10 maxValue:500 target:self action:@selector(actionBitrateChanged:)];
         _bitrateSlider.frame = NSMakeRect(160, y, 230, 22); [v addSubview:_bitrateSlider];
         _bitrateField = [[NSTextField alloc] initWithFrame:NSMakeRect(400, y - 2, 74, 24)];
-        _bitrateField.stringValue = @"70";
+        _bitrateField.stringValue = @"100";
         _bitrateField.alignment = NSTextAlignmentRight;
         _bitrateField.placeholderString = @"Any";
         [v addSubview:_bitrateField];
@@ -1219,10 +1225,10 @@ static GeyserAppController *g_app_ctrl = nil;
     } else {
         // Offline fallback presets if not connected yet
         NSDictionary *fallback = (sender.selectedSegment == 1)
-            ? @{@"width":@2560,@"height":@1440,@"fps":@120,@"video_codec":@2,@"bitrate_kbps":@100000,@"fec_percent":@20,@"lock_bitrate":@NO,@"match_client_display":@YES,@"summary":@"Best Quality preset · 2560×1440 @ 120Hz · 100 Mbps"}
+            ? @{@"width":@2560,@"height":@1440,@"fps":@120,@"video_codec":@2,@"bitrate_kbps":@150000,@"fec_percent":@20,@"lock_bitrate":@NO,@"match_client_display":@YES,@"summary":@"Best Quality preset · 2560×1440 @ 120Hz · 150 Mbps"}
             : (sender.selectedSegment == 2)
-                ? @{@"width":@1920,@"height":@1200,@"fps":@120,@"video_codec":@2,@"bitrate_kbps":@50000,@"fec_percent":@10,@"lock_bitrate":@NO,@"match_client_display":@YES,@"summary":@"Lowest Latency preset · 1920×1200 @ 120Hz · 50 Mbps"}
-                : @{@"width":@1920,@"height":@1200,@"fps":@120,@"video_codec":@2,@"bitrate_kbps":@70000,@"fec_percent":@15,@"lock_bitrate":@NO,@"match_client_display":@YES,@"summary":@"Recommended Wi-Fi preset · 1920×1200 @ 120Hz · 70 Mbps"};
+                ? @{@"width":@1920,@"height":@1080,@"fps":@120,@"video_codec":@2,@"bitrate_kbps":@60000,@"fec_percent":@10,@"lock_bitrate":@NO,@"match_client_display":@YES,@"summary":@"Lowest Latency preset · 1920×1080 @ 120Hz · 60 Mbps"}
+                : @{@"width":@2560,@"height":@1440,@"fps":@120,@"video_codec":@2,@"bitrate_kbps":@100000,@"fec_percent":@15,@"lock_bitrate":@NO,@"match_client_display":@YES,@"summary":@"Recommended Wi-Fi preset · 2560×1440 @ 120Hz · 100 Mbps"};
         [self applyPresetDict:fallback];
     }
 }

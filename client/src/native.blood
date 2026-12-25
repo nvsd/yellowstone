@@ -13,6 +13,7 @@ shareable extern service ClientHal {
     fn video_init(width: u32, height: u32, codec: u32, hdr_enabled: i32, cas_sharpening: i32) -> i32 = "geyser_cli_video_init"
     fn video_shutdown() = "geyser_cli_video_shutdown"
     fn video_set_sharpening(enabled: i32) = "geyser_cli_video_set_sharpening"
+    fn video_set_full_range(full_range: i32) = "geyser_cli_video_set_full_range"
 
     fn video_decode_annexb(
         annexb: [u8],

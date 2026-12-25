@@ -16,10 +16,10 @@ priv struct ActiveTarget {
     pub lock_bitrate: bool = false
     pub user_customized: bool = false
     pub stream_cfg: geyser_core.protocol.StreamConfig = geyser_core.protocol.StreamConfig {
-        width: 1920u32
-        height: 1200u32
+        width: 2560u32
+        height: 1440u32
         fps: 120u32
-        bitrate_kbps: 70000u32
+        bitrate_kbps: 100000u32
         fec_percent: 15u8
     }
 }
@@ -100,10 +100,10 @@ Options:
             lock_bitrate: false
             user_customized: false
             stream_cfg: geyser_core.protocol.StreamConfig {
-                width: 1920u32
-                height: 1200u32
+                width: 2560u32
+                height: 1440u32
                 fps: if nhz[0] >= 120u32 { 120u32 } else { 60u32 }
-                bitrate_kbps: 70000u32
+                bitrate_kbps: 100000u32
                 fec_percent: 15u8
             }
         })

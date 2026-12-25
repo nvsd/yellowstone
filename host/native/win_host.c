@@ -215,7 +215,10 @@ int32_t geyser_host_match_display_mode(uint32_t req_w, uint32_t req_h, uint32_t 
         if (cand.dmPelsWidth != cur.dmPelsWidth || cand.dmPelsHeight != cur.dmPelsHeight) continue;
 
         double hz_diff = (double)cand.dmDisplayFrequency - (double)req_hz;
-        double hz_pen = (hz_diff < 0) ? (-hz_diff * 25.0) : (hz_diff * 5.0);
+        // Treat fractional NTSC rates (e.g. 119 Hz for 119.88 Hz when 120 Hz is requested) as a near-exact match
+        double hz_pen = (hz_diff < -1.0) ? (-hz_diff * 25.0)
+                      : (hz_diff < 0.0)  ? (-hz_diff * 2.0)
+                                         : (hz_diff * 5.0);
         if (hz_pen < best_score) {
             best_score = hz_pen;
             best = cand;
@@ -590,7 +593,9 @@ static void apply_codec_api_settings(uint32_t fps, uint32_t bitrate_kbps) {
     v.vt = VT_UI4; v.ulVal = 0; // Zero B-frame reorder latency!
     ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncMPVDefaultBPictureCount, &v);
 
-    v.vt = VT_UI4; v.ulVal = fps * 2; // 2-second GOP (plus instant on-demand IDR)
+    // Near-infinite GOP (60s): stops unrequested periodic 200KB keyframe spikes on Wi-Fi!
+    // Stream start, UDP punch, and client loss recovery still emit instant on-demand IDRs.
+    v.vt = VT_UI4; v.ulVal = (fps > 0 ? fps : 60) * 60;
     ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncMPVGOPSize, &v);
 
     v.vt = VT_UI4; v.ulVal = 0; // Fastest low-latency hardware encoder preset
@@ -922,6 +927,12 @@ void geyser_host_video_set_bitrate(uint32_t bitrate_kbps) {
         v.ulVal = bitrate_kbps * 1000;
         ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncCommonMeanBitRate, &v);
         ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncCommonMaxBitRate, &v);
+
+        UINT32 vbv_bytes = (UINT32)(((uint64_t)bitrate_kbps * 1000ULL / 8ULL) * 3ULL / (g_vid_fps > 0 ? (uint64_t)g_vid_fps * 2ULL : 120ULL));
+        if (vbv_bytes < 65536u) vbv_bytes = 65536u;
+        if (vbv_bytes > 220000u) vbv_bytes = 220000u;
+        v.ulVal = vbv_bytes;
+        ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncCommonBufferSize, &v);
     }
     LeaveCriticalSection(&g_video_lock);
 }
@@ -1132,23 +1143,100 @@ static int32_t video_encode_frame_locked(uint8_t *out_buf, size_t out_cap,
                 if (SUCCEEDED(IDXGIOutputDuplication_GetFramePointerShape(g_dupl, info.PointerShapeBufferSize, shape, &req, &sinfo))) {
                     EnterCriticalSection(&g_cursor_lock);
                     g_cursor_visible = info.PointerPosition.Visible ? 1 : 0;
-                    g_cursor_w = (int32_t)sinfo.Width;
-                    g_cursor_h = (int32_t)sinfo.Height;
                     g_cursor_hx = (int32_t)sinfo.HotSpot.x;
                     g_cursor_hy = (int32_t)sinfo.HotSpot.y;
-                    if (sinfo.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR && req <= 128 * 128 * 4) {
+                    if (sinfo.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_COLOR && sinfo.Width > 0 && sinfo.Height > 0 &&
+                        sinfo.Width <= 128 && sinfo.Height <= 128 && req >= sinfo.Pitch * sinfo.Height) {
+                        uint32_t out_len = sinfo.Width * sinfo.Height * 4u;
                         free(g_cursor_rgba);
-                        g_cursor_rgba = (uint8_t *)malloc(req);
+                        g_cursor_rgba = (uint8_t *)malloc(out_len);
                         if (g_cursor_rgba) {
-                            // Convert BGRA -> RGBA for macOS NSBitmapImageRep
-                            for (UINT i = 0; i + 3 < req; i += 4) {
-                                g_cursor_rgba[i + 0] = shape[i + 2];
-                                g_cursor_rgba[i + 1] = shape[i + 1];
-                                g_cursor_rgba[i + 2] = shape[i + 0];
-                                g_cursor_rgba[i + 3] = shape[i + 3];
+                            g_cursor_w = (int32_t)sinfo.Width;
+                            g_cursor_h = (int32_t)sinfo.Height;
+                            for (UINT y = 0; y < sinfo.Height; y++) {
+                                const uint8_t *src_row = shape + y * sinfo.Pitch;
+                                uint8_t *dst_row = g_cursor_rgba + y * sinfo.Width * 4u;
+                                for (UINT x = 0; x < sinfo.Width; x++) {
+                                    dst_row[x * 4 + 0] = src_row[x * 4 + 2];
+                                    dst_row[x * 4 + 1] = src_row[x * 4 + 1];
+                                    dst_row[x * 4 + 2] = src_row[x * 4 + 0];
+                                    dst_row[x * 4 + 3] = src_row[x * 4 + 3];
+                                }
                             }
-                            g_cursor_rgba_len = req;
+                            g_cursor_rgba_len = out_len;
                         }
+                    } else if (sinfo.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MASKED_COLOR && sinfo.Width > 0 && sinfo.Height > 0 &&
+                               sinfo.Width <= 128 && sinfo.Height <= 128 && req >= sinfo.Pitch * sinfo.Height) {
+                        uint32_t out_len = sinfo.Width * sinfo.Height * 4u;
+                        free(g_cursor_rgba);
+                        g_cursor_rgba = (uint8_t *)malloc(out_len);
+                        if (g_cursor_rgba) {
+                            g_cursor_w = (int32_t)sinfo.Width;
+                            g_cursor_h = (int32_t)sinfo.Height;
+                            for (UINT y = 0; y < sinfo.Height; y++) {
+                                const uint8_t *src_row = shape + y * sinfo.Pitch;
+                                uint8_t *dst_row = g_cursor_rgba + y * sinfo.Width * 4u;
+                                for (UINT x = 0; x < sinfo.Width; x++) {
+                                    uint8_t b = src_row[x * 4 + 0];
+                                    uint8_t g = src_row[x * 4 + 1];
+                                    uint8_t r = src_row[x * 4 + 2];
+                                    uint8_t m = src_row[x * 4 + 3];
+                                    if (m != 0) {
+                                        // Masked pixel: transparent if RGB==0, else visible high-contrast tint
+                                        int inv = (r | g | b) != 0;
+                                        dst_row[x * 4 + 0] = inv ? (uint8_t)(255 - r) : 0;
+                                        dst_row[x * 4 + 1] = inv ? (uint8_t)(255 - g) : 0;
+                                        dst_row[x * 4 + 2] = inv ? (uint8_t)(255 - b) : 0;
+                                        dst_row[x * 4 + 3] = inv ? 255 : 0;
+                                    } else {
+                                        dst_row[x * 4 + 0] = r;
+                                        dst_row[x * 4 + 1] = g;
+                                        dst_row[x * 4 + 2] = b;
+                                        dst_row[x * 4 + 3] = 255;
+                                    }
+                                }
+                            }
+                            g_cursor_rgba_len = out_len;
+                        }
+                    } else if (sinfo.Type == DXGI_OUTDUPL_POINTER_SHAPE_TYPE_MONOCHROME && sinfo.Width > 0 && sinfo.Height >= 2 &&
+                               sinfo.Width <= 128 && (sinfo.Height / 2) <= 128 && req >= sinfo.Pitch * sinfo.Height) {
+                        // Monochrome cursors pack AND mask in top half and XOR mask in bottom half!
+                        UINT h = sinfo.Height / 2;
+                        uint32_t out_len = sinfo.Width * h * 4u;
+                        free(g_cursor_rgba);
+                        g_cursor_rgba = (uint8_t *)malloc(out_len);
+                        if (g_cursor_rgba) {
+                            g_cursor_w = (int32_t)sinfo.Width;
+                            g_cursor_h = (int32_t)h;
+                            for (UINT y = 0; y < h; y++) {
+                                const uint8_t *and_row = shape + y * sinfo.Pitch;
+                                const uint8_t *xor_row = shape + (y + h) * sinfo.Pitch;
+                                uint8_t *dst_row = g_cursor_rgba + y * sinfo.Width * 4u;
+                                for (UINT x = 0; x < sinfo.Width; x++) {
+                                    uint8_t bit = (uint8_t)(0x80u >> (x & 7u));
+                                    int a_bit = (and_row[x >> 3] & bit) != 0;
+                                    int x_bit = (xor_row[x >> 3] & bit) != 0;
+                                    if (!a_bit && !x_bit) {
+                                        // Solid black outline
+                                        dst_row[x*4+0] = 0; dst_row[x*4+1] = 0; dst_row[x*4+2] = 0; dst_row[x*4+3] = 255;
+                                    } else if (!a_bit && x_bit) {
+                                        // Solid white interior
+                                        dst_row[x*4+0] = 255; dst_row[x*4+1] = 255; dst_row[x*4+2] = 255; dst_row[x*4+3] = 255;
+                                    } else if (a_bit && x_bit) {
+                                        // Inverted pixel (I-beam etc.): render crisp high-contrast white w/ slight outline visibility
+                                        dst_row[x*4+0] = 240; dst_row[x*4+1] = 240; dst_row[x*4+2] = 240; dst_row[x*4+3] = 230;
+                                    } else {
+                                        // Transparent
+                                        dst_row[x*4+0] = 0; dst_row[x*4+1] = 0; dst_row[x*4+2] = 0; dst_row[x*4+3] = 0;
+                                    }
+                                }
+                            }
+                            g_cursor_rgba_len = out_len;
+                        }
+                    } else {
+                        g_cursor_w = (int32_t)sinfo.Width;
+                        g_cursor_h = (int32_t)sinfo.Height;
+                        g_cursor_rgba_len = 0;
                     }
                     g_cursor_seq++;
                     LeaveCriticalSection(&g_cursor_lock);
@@ -1394,6 +1482,49 @@ static IAudioEndpointVolume *g_host_vol = NULL;
 static BOOL g_host_was_muted = FALSE;
 static int g_host_muted_by_us = 0;
 
+static float read_wasapi_channel_sample(const BYTE *data, UINT32 frame_idx, UINT32 ch_idx,
+                                        UINT32 total_ch, int fmt_kind) {
+    size_t idx = (size_t)frame_idx * total_ch + ch_idx;
+    if (fmt_kind == 1) {
+        return ((const float *)data)[idx];
+    } else if (fmt_kind == 2) {
+        return (float)((const int16_t *)data)[idx] / 32768.0f;
+    } else if (fmt_kind == 3) {
+        return (float)((const int32_t *)data)[idx] / 2147483648.0f;
+    } else if (fmt_kind == 4) {
+        const uint8_t *p = data + idx * 3;
+        int32_t v = ((int32_t)(int8_t)p[2] << 16) | ((int32_t)p[1] << 8) | (int32_t)p[0];
+        return (float)v / 8388608.0f;
+    }
+    return 0.0f;
+}
+
+static void extract_wasapi_stereo(const BYTE *data, UINT32 frame_idx, UINT32 total_ch, int fmt_kind,
+                                  float *out_l, float *out_r) {
+    if (total_ch == 1) {
+        float m = read_wasapi_channel_sample(data, frame_idx, 0, 1, fmt_kind);
+        *out_l = m;
+        *out_r = m;
+        return;
+    }
+    float fl = read_wasapi_channel_sample(data, frame_idx, 0, total_ch, fmt_kind);
+    float fr = read_wasapi_channel_sample(data, frame_idx, 1, total_ch, fmt_kind);
+    if (total_ch >= 6) {
+        // Standard 5.1 / 7.1 Windows speaker layout: FL, FR, FC, LFE, BL, BR [, SL, SR]
+        float fc = read_wasapi_channel_sample(data, frame_idx, 2, total_ch, fmt_kind);
+        float bl = read_wasapi_channel_sample(data, frame_idx, 4, total_ch, fmt_kind);
+        float br = read_wasapi_channel_sample(data, frame_idx, 5, total_ch, fmt_kind);
+        fl += 0.707f * fc + 0.5f * bl;
+        fr += 0.707f * fc + 0.5f * br;
+        if (total_ch >= 8) {
+            fl += 0.5f * read_wasapi_channel_sample(data, frame_idx, 6, total_ch, fmt_kind);
+            fr += 0.5f * read_wasapi_channel_sample(data, frame_idx, 7, total_ch, fmt_kind);
+        }
+    }
+    *out_l = fl;
+    *out_r = fr;
+}
+
 static DWORD WINAPI wasapi_capture_thread(LPVOID param) {
     (void)param;
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
@@ -1414,27 +1545,34 @@ static DWORD WINAPI wasapi_capture_thread(LPVOID param) {
                                                   200000 /* 20ms */, 0, mix, NULL)) &&
                 SUCCEEDED(IAudioClient_GetService(client, &IID_IAudioCaptureClient, (void **)&cap))) {
                 IAudioClient_Start(client);
-                UINT32 ch = mix->nChannels >= 2 ? 2 : 1;
+                UINT32 total_ch = mix->nChannels >= 1 ? mix->nChannels : 2;
                 UINT32 src_rate = mix->nSamplesPerSec > 0 ? mix->nSamplesPerSec : 48000;
-                int is_float = 0;
-                int is_pcm16 = 0;
+                // fmt_kind: 1 = float32, 2 = pcm16, 3 = pcm32, 4 = pcm24
+                int fmt_kind = 0;
                 if (mix->wFormatTag == WAVE_FORMAT_IEEE_FLOAT && mix->wBitsPerSample == 32) {
-                    is_float = 1;
-                } else if (mix->wFormatTag == WAVE_FORMAT_PCM && mix->wBitsPerSample == 16) {
-                    is_pcm16 = 1;
+                    fmt_kind = 1;
+                } else if (mix->wFormatTag == WAVE_FORMAT_PCM) {
+                    if (mix->wBitsPerSample == 16) fmt_kind = 2;
+                    else if (mix->wBitsPerSample == 32) fmt_kind = 3;
+                    else if (mix->wBitsPerSample == 24) fmt_kind = 4;
                 } else if (mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE && mix->cbSize >= 22) {
                     const WAVEFORMATEXTENSIBLE *ext = (const WAVEFORMATEXTENSIBLE *)mix;
                     if (memcmp(&ext->SubFormat, &GEYSER_SUBTYPE_IEEE_FLOAT, sizeof(GUID)) == 0 && mix->wBitsPerSample == 32) {
-                        is_float = 1;
-                    } else if (memcmp(&ext->SubFormat, &GEYSER_SUBTYPE_PCM, sizeof(GUID)) == 0 && mix->wBitsPerSample == 16) {
-                        is_pcm16 = 1;
+                        fmt_kind = 1;
+                    } else if (memcmp(&ext->SubFormat, &GEYSER_SUBTYPE_PCM, sizeof(GUID)) == 0) {
+                        if (mix->wBitsPerSample == 16) fmt_kind = 2;
+                        else if (mix->wBitsPerSample == 32) fmt_kind = 3;
+                        else if (mix->wBitsPerSample == 24) fmt_kind = 4;
                     }
                 }
+                fprintf(stderr, "[win_host] WASAPI loopback ready: %u Hz, %u ch, %u-bit (fmt=%d)\n",
+                        src_rate, total_ch, (unsigned)mix->wBitsPerSample, fmt_kind);
+
                 double step = (double)src_rate / 48000.0;
                 double frac = 0.0;
                 float prev_l = 0.0f, prev_r = 0.0f;
 
-                while (g_audio_running) {
+                while (InterlockedCompareExchange(&g_audio_running, 0, 0) != 0) {
                     UINT32 pkt_frames = 0;
                     if (FAILED(IAudioCaptureClient_GetNextPacketSize(cap, &pkt_frames))) break;
                     if (pkt_frames == 0) {
@@ -1445,21 +1583,13 @@ static DWORD WINAPI wasapi_capture_thread(LPVOID param) {
                     UINT32 frames = 0;
                     DWORD flags = 0;
                     if (SUCCEEDED(IAudioCaptureClient_GetBuffer(cap, &data, &frames, &flags, NULL, NULL))) {
-                        LONG w = g_audio_w;
-                        int silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
+                        LONG w = InterlockedCompareExchange(&g_audio_w, 0, 0);
+                        int silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || fmt_kind == 0;
                         if (src_rate == 48000) {
                             for (UINT32 f = 0; f < frames; f++) {
                                 float l = 0.0f, r = 0.0f;
                                 if (!silent) {
-                                    if (is_float) {
-                                        const float *fb = (const float *)data;
-                                        l = fb[f * mix->nChannels + 0];
-                                        r = fb[f * mix->nChannels + (ch > 1 ? 1 : 0)];
-                                    } else if (is_pcm16) {
-                                        const int16_t *sb = (const int16_t *)data;
-                                        l = (float)sb[f * mix->nChannels + 0] / 32768.0f;
-                                        r = (float)sb[f * mix->nChannels + (ch > 1 ? 1 : 0)] / 32768.0f;
-                                    }
+                                    extract_wasapi_stereo(data, f, total_ch, fmt_kind, &l, &r);
                                 }
                                 if (l > 1.0f) l = 1.0f; else if (l < -1.0f) l = -1.0f;
                                 if (r > 1.0f) r = 1.0f; else if (r < -1.0f) r = -1.0f;
@@ -1469,19 +1599,11 @@ static DWORD WINAPI wasapi_capture_thread(LPVOID param) {
                                 w++;
                             }
                         } else {
-                            // Linear interpolation resampler to 48kHz stereo
+                            // Smooth linear interpolation resampler to 48kHz stereo
                             for (UINT32 f = 0; f < frames; f++) {
                                 float cur_l = 0.0f, cur_r = 0.0f;
                                 if (!silent) {
-                                    if (is_float) {
-                                        const float *fb = (const float *)data;
-                                        cur_l = fb[f * mix->nChannels + 0];
-                                        cur_r = fb[f * mix->nChannels + (ch > 1 ? 1 : 0)];
-                                    } else if (is_pcm16) {
-                                        const int16_t *sb = (const int16_t *)data;
-                                        cur_l = (float)sb[f * mix->nChannels + 0] / 32768.0f;
-                                        cur_r = (float)sb[f * mix->nChannels + (ch > 1 ? 1 : 0)] / 32768.0f;
-                                    }
+                                    extract_wasapi_stereo(data, f, total_ch, fmt_kind, &cur_l, &cur_r);
                                 }
                                 while (frac < 1.0) {
                                     float l = prev_l + (cur_l - prev_l) * (float)frac;
@@ -1500,7 +1622,7 @@ static DWORD WINAPI wasapi_capture_thread(LPVOID param) {
                             }
                         }
                         MemoryBarrier();
-                        g_audio_w = w;
+                        InterlockedExchange(&g_audio_w, w);
                         IAudioCaptureClient_ReleaseBuffer(cap, frames);
                     }
                 }
@@ -1563,20 +1685,22 @@ void geyser_host_audio_stop(void) {
 }
 
 int32_t geyser_host_audio_read_i16(int16_t *out_samples, size_t max_samples) {
-    LONG r = g_audio_r;
-    LONG w = g_audio_w;
+    LONG r = InterlockedCompareExchange(&g_audio_r, 0, 0);
+    LONG w = InterlockedCompareExchange(&g_audio_w, 0, 0);
     MemoryBarrier();
-    size_t avail = (size_t)(w - r);
-    if (avail > AUDIO_RING_CAP) {
-        r = w - (LONG)max_samples;
-        avail = max_samples;
+    size_t avail = (size_t)(uint32_t)(w - r);
+    // Cap stale backlog to 40ms (3840 samples) so audio never builds up lag
+    if (avail > AUDIO_RING_CAP || avail > 3840) {
+        r = w - (LONG)(max_samples > 960 ? max_samples : 960);
+        r &= ~1L;
+        avail = (size_t)(uint32_t)(w - r);
     }
     if (avail > max_samples) avail = max_samples;
     avail &= ~1u; // Keep stereo pairs aligned
     for (size_t i = 0; i < avail; i++) {
         out_samples[i] = g_audio_ring[(r + (LONG)i) & (AUDIO_RING_CAP - 1)];
     }
-    g_audio_r = r + (LONG)avail;
+    InterlockedExchange(&g_audio_r, r + (LONG)avail);
     return (int32_t)avail;
 }
 
@@ -1674,11 +1798,34 @@ void geyser_host_inject_mouse_rel(int32_t dx, int32_t dy) {
 }
 
 void geyser_host_inject_mouse_abs(uint32_t norm_x_65535, uint32_t norm_y_65535) {
+    // Map normalized 0..65535 strictly onto the captured primary monitor (0, 0, cx, cy)
+    // in virtual-desktop coordinates so multi-monitor PCs always click the exact pixel!
+    int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+    int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+    int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    int pw = GetSystemMetrics(SM_CXSCREEN);
+    int ph = GetSystemMetrics(SM_CYSCREEN);
+
+    double nx = (double)(norm_x_65535 > 65535 ? 65535 : norm_x_65535) / 65535.0;
+    double ny = (double)(norm_y_65535 > 65535 ? 65535 : norm_y_65535) / 65535.0;
+
+    LONG abs_x = (LONG)(norm_x_65535 > 65535 ? 65535 : norm_x_65535);
+    LONG abs_y = (LONG)(norm_y_65535 > 65535 ? 65535 : norm_y_65535);
+    if (vw > 0 && vh > 0 && pw > 0 && ph > 0) {
+        double px = nx * (double)(pw - 1);
+        double py = ny * (double)(ph - 1);
+        abs_x = (LONG)(((px - (double)vx) * 65535.0) / (double)(vw > 1 ? (vw - 1) : 1) + 0.5);
+        abs_y = (LONG)(((py - (double)vy) * 65535.0) / (double)(vh > 1 ? (vh - 1) : 1) + 0.5);
+        if (abs_x < 0) abs_x = 0; if (abs_x > 65535) abs_x = 65535;
+        if (abs_y < 0) abs_y = 0; if (abs_y > 65535) abs_y = 65535;
+    }
+
     INPUT in;
     ZeroMemory(&in, sizeof(in));
     in.type = INPUT_MOUSE;
-    in.mi.dx = (LONG)(norm_x_65535 > 65535 ? 65535 : norm_x_65535);
-    in.mi.dy = (LONG)(norm_y_65535 > 65535 ? 65535 : norm_y_65535);
+    in.mi.dx = abs_x;
+    in.mi.dy = abs_y;
     in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
     SendInput(1, &in, sizeof(in));
 }

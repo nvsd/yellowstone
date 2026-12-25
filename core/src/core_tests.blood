@@ -27,10 +27,15 @@ test "protocol media header and feedback roundtrip" {
         fec_recovered: 4u16
         decode_us: 980u32
         requested_bitrate_kbps: 75000u32
+        requested_fec_percent: 22u8
     }
     let fb_raw = fb.encode_array()
     let fb_dec = geyser_core.protocol.ClientFeedback.decode(fb_raw)?
     assert fb_dec == fb
+    // Verify legacy 24-byte feedback still decodes cleanly with default FEC%
+    let legacy_dec = geyser_core.protocol.ClientFeedback.decode(fb_raw[0..24])?
+    assert legacy_dec.requested_bitrate_kbps == 75000u32
+    assert legacy_dec.requested_fec_percent == 15u8
 }
 
 test "crypto x25519 pin auth and aead tamper rejection" {
@@ -234,6 +239,122 @@ test "media packetizer and reassembler recover 40KB keyframe under 20 percent lo
     }
     assert reasm.frames_dropped == 0u64
     assert reasm.fec_frames_recovered == 1u64
+}
+
+test "media pacing plan smooths 1440p 120hz bursts and reassembler tolerates cross-frame reordering" {
+    // 1. Pacing plan: small P-frame finishes quickly; 140-shard 1440p keyframe spreads cleanly across ~5.1ms
+    let p_small = geyser_core.media.compute_pacing_plan(6u64, 120u32)
+    assert p_small.burst_size == 1u64
+    assert p_small.spread_us <= 300u64
+
+    let p_key = geyser_core.media.compute_pacing_plan(140u64, 120u32)
+    assert p_key.burst_size == 2u64
+    assert p_key.spread_us >= 4500u64 && p_key.spread_us <= 5500u64
+    assert p_key.interval_us > 50u64
+
+    // 2. Cross-frame reordering: Frame 201 completes 1.5ms BEFORE Frame 200's final shard arrives
+    let gf = geyser_core.fec.Gf256.new()
+    let f200: Vec<u8> = Vec.with_capacity<u8>(8192u64)
+    let f201: Vec<u8> = Vec.with_capacity<u8>(4096u64)
+    for i in 0u64..8192u64 { f200.push(((i * 19u64 + 3u64) % 256u64).to_u8()) }
+    for i in 0u64..4096u64 { f201.push(((i * 29u64 + 11u64) % 256u64).to_u8()) }
+
+    let pf200 = geyser_core.media.packetize_video_frame(gf, 200u32, f200.view_of(), geyser_core.protocol.FLAG_CODEC_HEVC, 100000u64, 15u8)?
+    let pf201 = geyser_core.media.packetize_video_frame(gf, 201u32, f201.view_of(), geyser_core.protocol.FLAG_CODEC_HEVC, 108333u64, 15u8)?
+
+    let reasm = geyser_core.media.FrameReassembler.new()
+    let seq: u32 = 1u32
+    let k200 = pf200.data_shards.to_u64()
+    // Deliver all but the last data shard of Frame 200
+    for idx in 0u64..(k200 - 1u64) {
+        let sh = pf200.shard_slice(idx)
+        let hdr = geyser_core.protocol.MediaPacketHeader {
+            packet_type: geyser_core.protocol.PKT_VIDEO_DATA
+            flags: pf200.flags, session_id: 1u32, seq, frame_id: 200u32,
+            shard_index: idx.to_u16(), data_shards: pf200.data_shards, parity_shards: pf200.parity_shards,
+            payload_len: sh.len().to_u16(), timestamp_us: 100000u64 + idx * 40u64
+        }
+        seq += 1u32
+        assert !reasm.push_shard(hdr, sh, 101000u64).is_some()
+    }
+    // Deliver ALL data shards of Frame 201 BEFORE Frame 200 finishes -> must be held, NOT drop Frame 200!
+    let k201 = pf201.data_shards.to_u64()
+    for idx in 0u64..k201 {
+        let sh = pf201.shard_slice(idx)
+        let hdr = geyser_core.protocol.MediaPacketHeader {
+            packet_type: geyser_core.protocol.PKT_VIDEO_DATA
+            flags: pf201.flags, session_id: 1u32, seq, frame_id: 201u32,
+            shard_index: idx.to_u16(), data_shards: pf201.data_shards, parity_shards: pf201.parity_shards,
+            payload_len: sh.len().to_u16(), timestamp_us: 102000u64 + idx * 40u64
+        }
+        seq += 1u32
+        assert !reasm.push_shard(hdr, sh, 102500u64).is_some()
+    }
+    assert reasm.frames_dropped == 0u64
+    assert !reasm.needs_idr
+
+    // Now Frame 200's final shard arrives 1.5ms later -> Frame 200 emits first, then pop_ready emits Frame 201!
+    let last_sh = pf200.shard_slice(k200 - 1u64)
+    let last_hdr = geyser_core.protocol.MediaPacketHeader {
+        packet_type: geyser_core.protocol.PKT_VIDEO_DATA
+        flags: pf200.flags, session_id: 1u32, seq, frame_id: 200u32,
+        shard_index: (k200 - 1u64).to_u16(), data_shards: pf200.data_shards, parity_shards: pf200.parity_shards,
+        payload_len: last_sh.len().to_u16(), timestamp_us: 103000u64
+    }
+    let out200 = reasm.push_shard(last_hdr, last_sh, 103500u64)
+    assert out200 is .Some(a0) && a0.frame_id == 200u32 && a0.data.len() == 8192u64
+    let out201 = reasm.pop_ready(103500u64)
+    assert out201 is .Some(a1) && a1.frame_id == 201u32 && a1.data.len() == 4096u64
+    assert reasm.frames_dropped == 0u64
+    assert !reasm.needs_idr
+}
+
+test "audio 3-plus-1 xor fec recovers dropped wifi packet and fixes reordering bit-exact" {
+    let acc = geyser_core.audio.AudioFecAccumulator.new()
+    let rx = geyser_core.audio.AudioFecReceiver.new()
+
+    // Build 3 distinct 5ms stereo PCM16 chunks (480 samples = 960 bytes each)
+    let c0: Vec<i16> = Vec.with_capacity<i16>(480u64)
+    let c1: Vec<i16> = Vec.with_capacity<i16>(480u64)
+    let c2: Vec<i16> = Vec.with_capacity<i16>(480u64)
+    for i in 0u64..480u64 {
+        c0.push(((i.to_i32() * 31) - 10000).to_i16())
+        c1.push(((i.to_i32() * 53) - 15000).to_i16())
+        c2.push(((i.to_i32() * 17) + 4000).to_i16())
+    }
+    let b0 = std.bytes.Bytes.with_capacity(960u64)
+    let b1 = std.bytes.Bytes.with_capacity(960u64)
+    let b2 = std.bytes.Bytes.with_capacity(960u64)
+    geyser_core.audio.encode_pcm16_le(c0.view_of(), mut b0)
+    geyser_core.audio.encode_pcm16_le(c1.view_of(), mut b1)
+    geyser_core.audio.encode_pcm16_le(c2.view_of(), mut b2)
+
+    let (g0, s0, p0) = acc.push_data(b0.view_of())
+    assert g0 == 1u32 && s0 == 0u16 && !p0
+    let (g1, s1, p1) = acc.push_data(b1.view_of())
+    assert g1 == 1u32 && s1 == 1u16 && !p1
+    let (g2, s2, p2) = acc.push_data(b2.view_of())
+    assert g2 == 1u32 && s2 == 2u16 && p2
+
+    let out_pcm: Vec<i16> = []
+    // Deliver chunk 0 -> emits immediately (0ms delay!)
+    rx.push_packet(1u32, 0u16, 3u16, 1u16, b0.view_of(), 10000u64, mut out_pcm)
+    assert out_pcm.len() == 480u64
+    assert out_pcm[123] == c0[123]
+
+    // DROP chunk 1 completely! Deliver chunk 2 -> held in reorder buffer awaiting chunk 1 or parity
+    rx.push_packet(1u32, 2u16, 3u16, 1u16, b2.view_of(), 20000u64, mut out_pcm)
+    assert out_pcm.is_empty()
+
+    // Deliver XOR parity (shard 3) -> reconstructs chunk 1 bit-exact and emits BOTH chunk 1 and chunk 2 in exact order!
+    rx.push_packet(1u32, 3u16, 3u16, 1u16, acc.parity_buf.view_of(), 20500u64, mut out_pcm)
+    assert out_pcm.len() == 960u64
+    assert rx.chunks_recovered == 1u64
+    assert rx.chunks_dropped == 0u64
+    for i in 0u64..480u64 {
+        assert out_pcm[i] == c1[i]
+        assert out_pcm[480u64 + i] == c2[i]
+    }
 }
 
 test "abr congestion controller reacts to delay gradient and packet loss" {
