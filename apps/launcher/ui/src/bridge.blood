@@ -54,6 +54,7 @@ pub fn Engine.seed_queue(mut e: Engine) {
                 let .Some(k) = og_engine.queue.index_of(e.q, g.slug) else { continue }
                 e.q.items[k].state = to_q(g.state)
                 e.q.items[k].chunks_done = g.chunks_done
+                if g.state is .Downloading { e.q.items[k].speed_bps = e.speed_kbps * 1000 }
                 e.q.items[k].bytes_reused = g.reused_mb * mb
                 e.q.items[k].bytes_downloaded = g.size_mb * g.progress / 1000 * mb
             }

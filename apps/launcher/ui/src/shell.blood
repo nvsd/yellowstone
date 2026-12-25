@@ -5,7 +5,7 @@ namespace launcher
 priv fn nav_item(mut v: ui.View<Msg>, key: str, label: str, ic: Icon, page: Page, count: u64, s: State, t: Tok) {
     let current = s.page == page
     let st = if current {
-        v.style(ui.Style { bg: .Some(t.surface), radius: 7.0, pad: ui.Insets.xy(10.0, 0.0), shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.08 })
+        v.style(ui.Style { bg: .Some(if s.dark { t.border_strong } else { t.surface }), radius: 7.0, pad: ui.Insets.xy(10.0, 0.0), shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.08 })
     } else {
         v.style(ui.Style { hover_bg: .Some(t.hover), radius: 7.0, pad: ui.Insets.xy(10.0, 0.0) })
     }
@@ -22,7 +22,6 @@ priv fn nav_item(mut v: ui.View<Msg>, key: str, label: str, ic: Icon, page: Page
 priv fn titlebar(s: State, t: Tok, mut v: ui.View<Msg>) {
     let e = s.eng
     v.row("bar", ui.Box { h: .Fixed(56.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: v.style(ui.Style { bg: .Some(t.canvas) }) }) { mut v =>
-        if s.page == .Game { icon_button(mut v, "back", .Back, true, t, Msg.Back) }
         tile(mut v, "mark", 2, 24.0)
         txt(mut v, "brand", "Open Games", 15.0, ui.FACE_MEDIUM, t.text)
         v.spacer("g1", .Fixed(8.0), .Fixed(1.0))
@@ -32,6 +31,7 @@ priv fn titlebar(s: State, t: Tok, mut v: ui.View<Msg>) {
             nav_item(mut v, "library", "Library", .Library, .Library, e.owned(), s, t)
             nav_item(mut v, "downloads", "Downloads", .Download, .Downloads, e.count(.Downloading) + e.count(.Queued), s, t)
         }
+        if s.page == .Game { icon_button(mut v, "back", .Back, false, t, Msg.Back) }
         v.space()
         let field = v.style(ui.Style { bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), radius: 10.0, pad: ui.Insets.xy(10.0, 0.0) })
         v.row("search", ui.Box { w: .Fixed(320.0), h: .Fixed(34.0), gap: 8.0, align: .Center, style: field }) { mut v =>
@@ -50,7 +50,7 @@ priv fn titlebar(s: State, t: Tok, mut v: ui.View<Msg>) {
             }
         }
         icon_button(mut v, "theme", .Sun, false, t, Msg.ToggleDark)
-        icon_button(mut v, "settings", .Settings, false, t, Msg.Go(.Settings))
+        icon_button(mut v, "settings", .Settings, s.page != .Settings, t, Msg.Go(.Settings))
         v.row("acct", ui.Box { w: .Hug, h: .Fixed(32.0), gap: 8.0, align: .Center, style: v.style(ui.Style { hover_bg: .Some(t.hover), radius: 10.0, pad: ui.Insets.xy(8.0, 0.0) }) }) { mut v =>
             v.on_click(Msg.AccountMenu)
             v.describe(0u8, "Account")
