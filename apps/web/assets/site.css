@@ -45,9 +45,6 @@ body{margin:0;min-height:100vh}
 .og-filters .form__row{min-width:120px}
 .og-empty{display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px;padding:36px 16px}
 .og-two{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(280px,1fr);gap:16px;align-items:start}
-.og-shot{aspect-ratio:16/9;border-radius:11px}
-.og-shots{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
-.og-thumb{aspect-ratio:16/10;padding:8px;display:flex;align-items:flex-end;color:#fff;font-size:var(--fs-caption)}
 .og-kv{display:grid;grid-template-columns:minmax(110px,150px) 1fr;gap:8px 16px;font-size:var(--fs-small)}
 .og-fieldset{border:0;padding:0;margin:0;display:flex;flex-direction:column;gap:8px}
 .og-fieldset legend{padding:0;margin-bottom:8px}
@@ -148,3 +145,57 @@ body{margin:0;min-height:100vh}
 .ys a.seg__item[aria-pressed="true"]{color:var(--text-primary)}
 .ys a.chip{text-decoration:none;color:var(--text-secondary)}
 .ys a.chip[aria-pressed="true"]{color:var(--text-inverse)}
+/* Game page */
+.og-crumbs{display:flex;align-items:center;gap:8px;font-size:var(--fs-small);color:var(--text-secondary)}
+.og-game{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
+.og-game__main{flex:999 1 560px;min-width:0;display:flex;flex-direction:column;gap:16px}
+.og-game__side{flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:16px}
+.og-shot{aspect-ratio:16/9;border-radius:10px;border:1px solid var(--border)}
+.og-shotbar{display:flex;align-items:center;gap:6px;padding:2px 4px}
+.og-thumbs{display:flex;gap:6px;flex:1;min-width:0;overflow-x:auto;padding:2px}
+.og-thumb{width:84px;flex:none;aspect-ratio:16/9;border-radius:8px;border:2px solid transparent;outline:1px solid var(--border);outline-offset:-1px}
+.og-thumb[aria-current="true"]{border-color:var(--text-primary);outline:0}
+.og-shotbar__pos{margin-left:auto;white-space:nowrap}
+.og-about{padding:24px}
+.og-about__title{font-size:30px;line-height:1.15;font-weight:500}
+.og-about__tags{margin:14px 0}
+.og-about__tags .tag{text-decoration:none}
+.og-about__text{font-size:15px;line-height:1.6;max-width:68ch}
+.og-h2{font:inherit;display:flex}
+.og-patch,.og-review{display:flex;flex-direction:column;gap:8px}
+.og-patch__head,.og-review__head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.og-patch__ver{font-size:15px}
+.og-patch__date,.og-review__date{margin-left:auto}
+.og-review{gap:10px}
+.og-review__head{gap:10px}
+.og-note{padding:14px 16px}
+.og-review-form{display:flex;flex-direction:column;gap:10px;scroll-margin-top:72px}
+.og-radio-seg{align-self:flex-start}
+.og-radio-seg label{display:inline-flex;cursor:pointer}
+.og-radio-seg input{position:absolute;opacity:0;width:1px;height:1px}
+.og-radio-seg .seg__item{display:inline-flex;align-items:center}
+.og-radio-seg input:checked+.seg__item{background:var(--bg-surface);color:var(--text-primary);font-weight:500;box-shadow:var(--shadow-sm)}
+.og-radio-seg input:focus-visible+.seg__item{box-shadow:var(--focus-ring)}
+.og-form-end{display:flex;justify-content:flex-end;gap:6px}
+.og-buy{display:flex;flex-direction:column;gap:10px;padding:20px}
+.og-price--xxl .og-price__now{font-size:28px;line-height:32px}
+.og-price--xxl s{font-size:var(--fs-body)}
+.og-dash{height:0;border-top:1px dashed var(--border-strong);margin:4px 0}
+.og-pulse{animation:og-pulse 1.2s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce){.og-pulse{animation:none}}
+.og-two-btn form .btn{width:100%}
+.og-discord{display:flex;align-items:center;gap:12px}
+.og-discord__logo{width:36px;height:36px;flex:none;border-radius:10px;background:linear-gradient(150deg,#5865F2,#A78BFA)}
+.og-kv>div{padding:6px 0}
+.og-kv{gap:0;padding:8px 16px}
+.og-kv>div:nth-child(odd){padding-right:16px}
+.og-track{display:flex;justify-content:space-between;gap:8px}
+.og-discord .og-grow{min-width:0}
+.og-kv>div:nth-child(n+3){border-top:1px solid var(--border-subtle)}
+@media (max-width:560px){.og-about{padding:16px}.og-about__title{font-size:24px}.og-thumb{width:64px}}
+@media (max-width:960px){
+.og-game{flex-direction:column;flex-wrap:nowrap;align-items:stretch}
+.og-game__main,.og-game__side{display:contents}
+.og-first{order:-2}
+#get{order:-1}
+}
