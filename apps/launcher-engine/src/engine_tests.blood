@@ -1,0 +1,45 @@
+namespace og_engine.tests
+
+test "uri parses install, launch and auth callback" {
+    assert og_engine.uri.parse("opengames://install/moss-runner")? == og_engine.uri.Action.Install { slug: "moss-runner" }
+    assert og_engine.uri.parse("opengames://launch/abc123")? == og_engine.uri.Action.Launch { slug: "abc123" }
+    assert og_engine.uri.parse("opengames://auth/callback?code=xyz")? == og_engine.uri.Action.AuthCallback { query: "code=xyz" }
+}
+
+priv fn uri_bad(u: str) -> bool {
+    try { og_engine.uri.parse(u)?; false } catch { og_engine.uri.UriError.BadUri { .. } => true }
+}
+
+test "uri rejects anything else" {
+    assert uri_bad("http://install/x")
+    assert uri_bad("opengames://install/")
+    assert uri_bad("opengames://install/../etc")
+    assert uri_bad("opengames://install/a/b")
+    assert uri_bad("opengames://launch/Has Space")
+    assert uri_bad("opengames://delete/x")
+    assert uri_bad("opengames://auth/callbackx")
+}
+
+test "paths follow each OS convention" {
+    let e = og_engine.paths.EnvIn { home: "/home/z", xdg_data_home: "", xdg_config_home: "/cfg", local_app_data: "C:\\Users\\z\\AppData\\Local" }
+    let m = og_engine.paths.dirs(og_engine.paths.Os.Macos, e)?
+    assert m.data == "/home/z/Library/Application Support/OpenGames"
+    let l = og_engine.paths.dirs(og_engine.paths.Os.Linux, e)?
+    assert l.data == "/home/z/.local/share/open-games"
+    assert l.config == "/cfg/open-games"
+    let w = og_engine.paths.dirs(og_engine.paths.Os.Windows, e)?
+    assert w.data == "C:\\Users\\z\\AppData\\Local\\OpenGames"
+}
+
+priv fn join_bad(rel: str) -> bool {
+    try { og_engine.paths.safe_join("/games/x", rel)?; false } catch { og_engine.paths.PathError.Missing { .. } => true }
+}
+
+test "safe_join refuses escapes" {
+    assert og_engine.paths.safe_join("/games/x", "bin/game")? == "/games/x/bin/game"
+    assert join_bad("../x")
+    assert join_bad("/etc/passwd")
+    assert join_bad("a/../../b")
+    assert join_bad("C:\\x")
+    assert join_bad("")
+}

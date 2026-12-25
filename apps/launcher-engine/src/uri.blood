@@ -1,0 +1,68 @@
+namespace og_engine.uri
+
+// opengames:// URI scheme handling: install/{slug}, launch/{slug}, auth/callback.
+// Anything that does not match exactly is rejected; nothing is guessed.
+
+pub enum UriError {
+    BadUri { msg: str }
+}
+
+@derive(Eq)
+pub enum Action {
+    Install { slug: str }
+    Launch { slug: str }
+    AuthCallback { query: str }
+}
+
+/// A slug is 1..64 chars of a-z, 0-9 and '-'. This keeps slugs safe to use in
+/// file paths and URLs without any escaping.
+pub fn slug_ok(slug: str) -> bool {
+    let n = slug.len()
+    if n == 0u64 || n > 64u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let b = slug.byte(i)
+        let lower = b >= 0x61u8 && b <= 0x7Au8
+        let digit = b >= 0x30u8 && b <= 0x39u8
+        if !(lower || digit || b == 0x2Du8) {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+pub fn parse(uri: str) -> Action fails { UriError } {
+    let scheme = "opengames://"
+    if !uri.starts_with(scheme) {
+        fail UriError.BadUri { msg: "not an opengames:// link" }
+    }
+    let rest: str = uri[scheme.len()..uri.len()].clone()
+    if rest.starts_with("auth/callback") {
+        let tail: str = rest[13u64..rest.len()].clone()
+        if tail.is_empty() {
+            return Action.AuthCallback { query: "" }
+        }
+        if tail.starts_with("?") {
+            return Action.AuthCallback { query: tail[1u64..tail.len()].clone() }
+        }
+        fail UriError.BadUri { msg: "bad auth callback" }
+    }
+    if rest.starts_with("install/") {
+        let slug: str = rest[8u64..rest.len()].clone()
+        if !slug_ok(slug) {
+            fail UriError.BadUri { msg: "bad game slug" }
+        }
+        return Action.Install { slug }
+    }
+    if rest.starts_with("launch/") {
+        let slug: str = rest[7u64..rest.len()].clone()
+        if !slug_ok(slug) {
+            fail UriError.BadUri { msg: "bad game slug" }
+        }
+        return Action.Launch { slug }
+    }
+    fail UriError.BadUri { msg: "unknown opengames:// action" }
+}
