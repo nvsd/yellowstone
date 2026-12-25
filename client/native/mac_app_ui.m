@@ -1010,32 +1010,6 @@ static GeyserAppController *g_app_ctrl = nil;
     if (note.object == _searchField) [self rebuildLibraryGrid];
 }
 
-- (void)windowDidResize:(NSNotification *)notification {
-    if (notification.object == _mainWindow) {
-        [self rebuildHostsSidebar];
-        [self rebuildLibraryGrid];
-    }
-}
-
-- (void)closeStreamWindowSafely {
-    atomic_store(&g_stream_stop_flag, 1);
-    g_last_sent_resize_w = 0;
-    g_last_sent_resize_h = 0;
-    geyser_cli_video_set_occluded(0);
-    geyser_cli_set_awdl_suppressed(0);
-    geyser_cli_input_set_pointer_lock(0);
-    geyser_cli_metal_attach_layer(NULL, 0);
-    if (!_streamWindow) return;
-    if ((_streamWindow.styleMask & NSWindowStyleMaskFullScreen) != 0) {
-        if (!_closingStreamAfterFullScreenExit) {
-            _closingStreamAfterFullScreenExit = YES;
-            [_streamWindow toggleFullScreen:nil];
-        }
-        return;
-    }
-    [_streamWindow close];
-}
-
 static uint32_t g_last_sent_resize_w = 0;
 static uint32_t g_last_sent_resize_h = 0;
 
@@ -1058,15 +1032,37 @@ static uint32_t g_last_sent_resize_h = 0;
     }
 }
 
-- (void)windowDidEndLiveResize:(NSNotification *)notification {
-    if (notification.object == _streamWindow) {
+- (void)windowDidResize:(NSNotification *)notification {
+    if (notification.object == _mainWindow) {
+        [self rebuildHostsSidebar];
+        [self rebuildLibraryGrid];
+    } else if (notification.object == _streamWindow && !_streamWindow.inLiveResize) {
+        // Handle macOS Sequoia/Tahoe window tiling & Zoom/Maximize (which bypass windowDidEndLiveResize)
         [self queueStreamResizeIfChanged];
     }
 }
 
-- (void)windowDidResize:(NSNotification *)notification {
-    // Handle macOS Sequoia/Tahoe window tiling & Zoom/Maximize (which bypass windowDidEndLiveResize)
-    if (notification.object == _streamWindow && !_streamWindow.inLiveResize) {
+- (void)closeStreamWindowSafely {
+    atomic_store(&g_stream_stop_flag, 1);
+    g_last_sent_resize_w = 0;
+    g_last_sent_resize_h = 0;
+    geyser_cli_video_set_occluded(0);
+    geyser_cli_set_awdl_suppressed(0);
+    geyser_cli_input_set_pointer_lock(0);
+    geyser_cli_metal_attach_layer(NULL, 0);
+    if (!_streamWindow) return;
+    if ((_streamWindow.styleMask & NSWindowStyleMaskFullScreen) != 0) {
+        if (!_closingStreamAfterFullScreenExit) {
+            _closingStreamAfterFullScreenExit = YES;
+            [_streamWindow toggleFullScreen:nil];
+        }
+        return;
+    }
+    [_streamWindow close];
+}
+
+- (void)windowDidEndLiveResize:(NSNotification *)notification {
+    if (notification.object == _streamWindow) {
         [self queueStreamResizeIfChanged];
     }
 }
