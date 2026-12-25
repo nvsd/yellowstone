@@ -168,3 +168,13 @@
 .chip:hover{color:var(--text-primary)}
 .chip[aria-pressed="true"]{background:var(--bg-inverse);border-color:var(--bg-inverse);color:var(--text-inverse)}
 .icon-btn[aria-pressed="true"]{color:var(--danger)} /* wishlisted heart: also fill the icon */
+
+/* v2: top-bar shell (replaces the sidebar; .sidebar and .nav are retired) */
+.titlebar{position:sticky;top:0;z-index:5;gap:12px;min-height:56px;padding:10px 24px;background:var(--bg-canvas)}
+.topbar__brand{display:inline-flex;align-items:center;gap:10px;font-weight:500;color:var(--text-primary);margin-right:4px;white-space:nowrap}
+.topnav{display:inline-flex;gap:2px;padding:3px;border-radius:var(--r-control-lg);background:var(--bg-sunken)}
+.topnav__item{display:inline-flex;align-items:center;gap:8px;height:30px;padding:0 12px;border-radius:7px;color:var(--text-secondary);font-size:var(--fs-body);line-height:1;white-space:nowrap}
+.topnav__item:hover{color:var(--text-primary)}
+.topnav__item[aria-current="page"]{background:var(--bg-surface);color:var(--text-primary);font-weight:500;box-shadow:var(--shadow-sm)}
+.topnav__count{font-family:var(--font-mono);font-size:var(--fs-caption);color:var(--text-tertiary)} .topnav__count:empty{display:none}
+.topbar__account{display:inline-flex;align-items:center;gap:6px;height:var(--h-md);padding:0 8px 0 4px;border:1px solid var(--border);border-radius:var(--r-pill);background:var(--bg-surface);box-shadow:var(--shadow-xs)}
