@@ -28,6 +28,35 @@ shareable extern service ClientHal {
 
     fn video_decoded_frames() -> u64 = "geyser_cli_video_decoded_frames"
 
+    fn telemetry_start(
+        host_utf8: [u8],
+        width: u32,
+        height: u32,
+        fps: u32,
+        codec_utf8: [u8],
+        hdr_active: i32,
+    ) = "geyser_cli_telemetry_start"
+    fn telemetry_record_frame(frametime_ms: f32, decode_ms: f32) = "geyser_cli_telemetry_record_frame"
+    fn telemetry_tick(
+        fps: f32,
+        host_encode_ms: f32,
+        rtt_ms: f32,
+        jitter_ms: f32,
+        delay_grad_ms: f32,
+        bitrate_mbps: f32,
+        loss_pct: f32,
+        fec_recovered: u32,
+        frames_decoded: u64,
+        frames_dropped: u64,
+        idr_requests: u32,
+    ) = "geyser_cli_telemetry_tick"
+    fn telemetry_stop(
+        frames_decoded: u64,
+        frames_dropped: u64,
+        fec_recovered: u32,
+        idr_requests: u32,
+    ) = "geyser_cli_telemetry_stop"
+
     fn audio_init(target_latency_ms: u32) -> i32 = "geyser_cli_audio_init"
     fn audio_shutdown() = "geyser_cli_audio_shutdown"
     fn audio_push_i16(samples: [i16]) = "geyser_cli_audio_push_i16"

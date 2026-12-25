@@ -37,6 +37,21 @@ int32_t geyser_cli_ai_get_upscale(void);
 void    geyser_cli_ai_set_framegen(int32_t enabled);
 int32_t geyser_cli_ai_get_framegen(void);
 
+// High-resolution session flight recorder (~/Library/Logs/Geyser/session-*.jsonl & live.json)
+void     geyser_cli_telemetry_start(const uint8_t *host_utf8, size_t host_len,
+                                    uint32_t width, uint32_t height, uint32_t fps,
+                                    const uint8_t *codec_utf8, size_t codec_len,
+                                    int32_t hdr_active);
+void     geyser_cli_telemetry_record_frame(float frametime_ms, float decode_ms);
+void     geyser_cli_telemetry_tick(float fps, float host_encode_ms, float rtt_ms,
+                                   float jitter_ms, float delay_grad_ms,
+                                   float bitrate_mbps, float loss_pct,
+                                   uint32_t fec_recovered, uint64_t frames_decoded,
+                                   uint64_t frames_dropped, uint32_t idr_requests);
+void     geyser_cli_telemetry_stop(uint64_t frames_decoded, uint64_t frames_dropped,
+                                   uint32_t fec_recovered, uint32_t idr_requests);
+uint32_t geyser_cli_telemetry_last_ft_p99_x10(void);
+
 // Decodes one complete Annex-B access unit via Apple Silicon VideoToolbox and presents zero-copy
 // via CVMetalTextureCache -> CAMetalLayer (if a stream window is open).
 // Returns 0 on success, <0 on decode error (caller should request IDR keyframe).

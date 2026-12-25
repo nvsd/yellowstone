@@ -34,6 +34,7 @@
 #import <string.h>
 
 #include "client_bridge.h"
+#include "telemetry_internal.h"
 
 // Embedded MSL source fallback so both `blood run` and bundled `Geyser.app` have instant Metal shaders!
 static NSString *const kEmbeddedMetalSource = @""
@@ -155,6 +156,35 @@ static int32_t g_fg_ready = 0;
 static CVPixelBufferRef g_fg_prev_pb = NULL;
 static uint64_t g_fg_prev_pts = 0;
 
+// Lock-free video / Metal / MetalFX / ANE observability counters
+static _Atomic uint64_t g_stat_present_count = 0;
+static _Atomic uint64_t g_stat_present_skips = 0;
+static _Atomic uint64_t g_stat_decode_errors = 0;
+static _Atomic uint32_t g_stat_decode_us_last = 0;
+static _Atomic uint32_t g_stat_decode_us_max = 0;
+static _Atomic uint32_t g_stat_metal_gpu_us = 0;
+static _Atomic int32_t  g_stat_metalfx_active = 0;
+static _Atomic uint64_t g_stat_ane_interp = 0;
+static _Atomic uint64_t g_stat_ane_bypass = 0;
+static _Atomic uint64_t g_stat_ane_errors = 0;
+static _Atomic uint32_t g_stat_ane_us_last = 0;
+
+void geyser_cli_video_get_stats(GeyserVideoStats *out) {
+    if (!out) return;
+    out->present_count = atomic_load_explicit(&g_stat_present_count, memory_order_relaxed);
+    out->present_skips = atomic_load_explicit(&g_stat_present_skips, memory_order_relaxed);
+    out->decode_errors = atomic_load_explicit(&g_stat_decode_errors, memory_order_relaxed);
+    out->decode_us_last = atomic_load_explicit(&g_stat_decode_us_last, memory_order_relaxed);
+    out->decode_us_max = atomic_load_explicit(&g_stat_decode_us_max, memory_order_relaxed);
+    out->metal_gpu_us_last = atomic_load_explicit(&g_stat_metal_gpu_us, memory_order_relaxed);
+    out->metalfx_active = atomic_load_explicit(&g_stat_metalfx_active, memory_order_relaxed);
+    out->ane_fg_ready = g_fg_ready;
+    out->ane_fg_interpolated = atomic_load_explicit(&g_stat_ane_interp, memory_order_relaxed);
+    out->ane_fg_bypassed = atomic_load_explicit(&g_stat_ane_bypass, memory_order_relaxed);
+    out->ane_fg_errors = atomic_load_explicit(&g_stat_ane_errors, memory_order_relaxed);
+    out->ane_fg_us_last = atomic_load_explicit(&g_stat_ane_us_last, memory_order_relaxed);
+}
+
 void geyser_cli_ai_set_upscale(int32_t enabled) {
     atomic_store(&g_ai_upscale, enabled ? 1 : 0);
 }
@@ -243,7 +273,10 @@ static void render_pb_to_drawable_locked(CVPixelBufferRef pb, CAMetalLayer *laye
 @implementation GeyserMetalDisplayLinkDelegate
 - (void)metalDisplayLink:(CAMetalDisplayLink *)link needsUpdate:(CAMetalDisplayLinkUpdate *)update API_AVAILABLE(macos(14.0)) {
     (void)link;
-    if (!atomic_exchange(&g_pending_dirty, 0)) return;
+    if (!atomic_exchange(&g_pending_dirty, 0)) {
+        atomic_fetch_add_explicit(&g_stat_present_skips, 1, memory_order_relaxed);
+        return;
+    }
     if (!g_metal_lock) return;
     [g_metal_lock lock];
     CVPixelBufferRef pb = g_pending_pb;
@@ -430,6 +463,15 @@ static void render_pb_to_drawable_locked(CVPixelBufferRef pb, CAMetalLayer *laye
                               ai_ensure_metalfx_locked(vw, vh, dstW, dstH,
                                                        layer.pixelFormat,
                                                        layer.pixelFormat == MTLPixelFormatRGBA16Float);
+
+            atomic_store_explicit(&g_stat_metalfx_active, useMetalFX ? 1 : 0, memory_order_relaxed);
+            [cmd addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+                CFTimeInterval gpuSec = cb.GPUEndTime - cb.GPUStartTime;
+                if (gpuSec > 0.0 && gpuSec < 1.0) {
+                    atomic_store_explicit(&g_stat_metal_gpu_us, (uint32_t)(gpuSec * 1000000.0), memory_order_relaxed);
+                }
+            }];
+            atomic_fetch_add_explicit(&g_stat_present_count, 1, memory_order_relaxed);
 
             if (useMetalFX) {
                 // Pass 1: YCbCr -> RGB + Luma-Guided Chroma Reconstruction at native video resolution
@@ -639,6 +681,7 @@ static void present_with_ai_framegen(CVPixelBufferRef pb, uint64_t pts_us) {
 
         if (!prev_pb || dt_us < 12000 || dt_us > 45000) {
             if (prev_pb) CVPixelBufferRelease(prev_pb);
+            atomic_fetch_add_explicit(&g_stat_ane_bypass, 1, memory_order_relaxed);
             present_pixel_buffer_metal(pb);
             return;
         }
@@ -647,6 +690,7 @@ static void present_with_ai_framegen(CVPixelBufferRef pb, uint64_t pts_us) {
         dispatch_async(g_fg_queue, ^{
             CVPixelBufferRef dst_pb = NULL;
             BOOL ok = NO;
+            uint64_t fg_t0 = cli_now_us();
             if (g_fg_ready && g_fg_proc && g_fg_pool &&
                 CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, g_fg_pool, &dst_pb) == kCVReturnSuccess && dst_pb) {
                 VTFrameProcessorFrame *fPrev = [[VTFrameProcessorFrame alloc]
@@ -668,9 +712,12 @@ static void present_with_ai_framegen(CVPixelBufferRef pb, uint64_t pts_us) {
                     }
                 }
             }
+            uint64_t fg_t1 = cli_now_us();
             CVPixelBufferRelease(prev_pb);
 
             if (ok && dst_pb && atomic_load(&g_fg_gen) == gen) {
+                atomic_fetch_add_explicit(&g_stat_ane_interp, 1, memory_order_relaxed);
+                atomic_store_explicit(&g_stat_ane_us_last, (uint32_t)(fg_t1 - fg_t0), memory_order_relaxed);
                 // Present interpolated midpoint immediately, then real frame half an interval later
                 present_pixel_buffer_metal(dst_pb);
                 CVPixelBufferRelease(dst_pb);
@@ -683,6 +730,7 @@ static void present_with_ai_framegen(CVPixelBufferRef pb, uint64_t pts_us) {
                     CVPixelBufferRelease(curr_ret);
                 });
             } else {
+                if (!ok) atomic_fetch_add_explicit(&g_stat_ane_errors, 1, memory_order_relaxed);
                 if (dst_pb) CVPixelBufferRelease(dst_pb);
                 if (atomic_load(&g_fg_gen) == gen) {
                     present_pixel_buffer_metal(curr_ret);
@@ -811,6 +859,16 @@ int32_t geyser_cli_video_init(uint32_t width, uint32_t height, uint32_t codec,
     atomic_store(&g_dec_hdr, hdr_enabled ? 1 : 0);
     atomic_store(&g_dec_sharpen, cas_sharpening ? 1 : 0);
     atomic_store(&g_decoded_frames, 0);
+    atomic_store(&g_stat_present_count, 0);
+    atomic_store(&g_stat_present_skips, 0);
+    atomic_store(&g_stat_decode_errors, 0);
+    atomic_store(&g_stat_decode_us_last, 0);
+    atomic_store(&g_stat_decode_us_max, 0);
+    atomic_store(&g_stat_metal_gpu_us, 0);
+    atomic_store(&g_stat_ane_interp, 0);
+    atomic_store(&g_stat_ane_bypass, 0);
+    atomic_store(&g_stat_ane_errors, 0);
+    atomic_store(&g_stat_ane_us_last, 0);
     return 0;
 }
 
@@ -953,15 +1011,21 @@ int32_t geyser_cli_video_decode_annexb(const uint8_t *annexb, size_t len,
     uint64_t t1 = cli_now_us();
 
     if (timed_out != 0 || waiter.status != noErr || !waiter.pixelBuffer) {
+        atomic_fetch_add_explicit(&g_stat_decode_errors, 1, memory_order_relaxed);
         return -6;
     }
+
+    uint32_t dec_us = (uint32_t)(t1 - t0);
+    atomic_store_explicit(&g_stat_decode_us_last, dec_us, memory_order_relaxed);
+    uint32_t prev_max = atomic_load_explicit(&g_stat_decode_us_max, memory_order_relaxed);
+    while (dec_us > prev_max && !atomic_compare_exchange_weak_explicit(&g_stat_decode_us_max, &prev_max, dec_us, memory_order_relaxed, memory_order_relaxed)) {}
 
     CVPixelBufferRef pb = (CVPixelBufferRef)CFRetain(waiter.pixelBuffer);
     g_last_w = (uint32_t)CVPixelBufferGetWidth(pb);
     g_last_h = (uint32_t)CVPixelBufferGetHeight(pb);
     if (out_width) *out_width = g_last_w;
     if (out_height) *out_height = g_last_h;
-    if (out_decode_us) *out_decode_us = (uint32_t)(t1 - t0);
+    if (out_decode_us) *out_decode_us = dec_us;
 
     // Zero-copy Metal presentation (+ optional ANE 60->120Hz low-latency frame interpolation)
     present_with_ai_framegen(pb, pts_us);

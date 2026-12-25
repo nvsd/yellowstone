@@ -13,6 +13,7 @@ Package {
                 "native/mac_video_metal.m",
                 "native/mac_audio.m",
                 "native/mac_input.m",
+                "native/mac_telemetry.m",
                 "native/mac_app_ui.m",
             ]
             include_dirs: ["native"]

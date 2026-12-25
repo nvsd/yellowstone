@@ -424,7 +424,9 @@ priv fn media_receiver_worker(
     let decoded_count: u64 = 0u64
     let total_decode_us: u64 = 0u64
     let last_fb_us: u64 = geyser_core.protocol.now_us()
+    let last_telem_us: u64 = last_fb_us
     let last_idr_req_us: u64 = 0u64
+    let idr_req_count: u32 = 0u32
     let last_loss_pct: f32 = 0.0f32
     let fb_seq: u32 = 100u32
     let start_us = geyser_core.protocol.now_us()
@@ -434,6 +436,17 @@ priv fn media_receiver_worker(
         "HEVC"
     } else {
         "H.264"
+    }
+
+    if gui_mode {
+        geyser_client.native.ClientHal.telemetry_start(
+            "lan-host",
+            init_w,
+            init_h,
+            target_fps,
+            codec_label,
+            if video_codec == geyser_core.protocol.CODEC_HEVC_HDR10 { 1 } else { 0 },
+        )
     }
 
     while stop_flag.load(std.sync.Ordering.Relaxed) && session_active.load(std.sync.Ordering.Relaxed) {
@@ -495,17 +508,22 @@ priv fn media_receiver_worker(
                                 decoded_count += 1u64
                                 total_decode_us += dec_us_out[0].to_u64()
 
+                                let ft_ms = if prev_p > 0u64 && p_now > prev_p {
+                                    ((p_now - prev_p).to_f64() / 1000.0).to_f32()
+                                } else {
+                                    8.33f32
+                                }
+                                let dec_ms = (dec_us_out[0].to_f64() / 1000.0).to_f32()
+                                if gui_mode {
+                                    geyser_client.native.ClientHal.telemetry_record_frame(ft_ms, dec_ms)
+                                }
+
                                 if gui_mode && (decoded_count % 4u64 == 0u64) {
-                                    let ft_ms = if prev_p > 0u64 && p_now > prev_p {
-                                        ((p_now - prev_p).to_f64() / 1000.0).to_f32()
-                                    } else {
-                                        8.33f32
-                                    }
                                     geyser_client.native.ClientHal.ui_update_hud(
                                         pacer.measured_fps().to_f32(),
                                         (host_enc_ms_x10.load(std.sync.Ordering.Relaxed).to_f64() / 10.0).to_f32(),
                                         (net_rtt_us.load(std.sync.Ordering.Relaxed).to_f64() / 1000.0).to_f32(),
-                                        (dec_us_out[0].to_f64() / 1000.0).to_f32(),
+                                        dec_ms,
                                         (abr.current_bitrate_kbps.to_f64() / 1000.0).to_f32(),
                                         last_loss_pct,
                                         reasm.fec_shards_recovered.to_u32(),
@@ -521,6 +539,7 @@ priv fn media_receiver_worker(
                                 }
                             } else if now - last_idr_req_us > 300000u64 {
                                 last_idr_req_us = now
+                                idr_req_count += 1u32
                                 send_idr_request(media_sock, host_media_addr, cipher, session_id, mut fb_seq, mut tx_fb)
                             }
                             next_af = reasm.pop_ready(geyser_core.protocol.now_us())
@@ -575,9 +594,19 @@ priv fn media_receiver_worker(
                     mut out_h,
                 )
                 if drc == 0 {
-                    pacer.on_present(geyser_core.protocol.now_us())
+                    let p_now = geyser_core.protocol.now_us()
+                    let prev_p = pacer.last_present_us
+                    pacer.on_present(p_now)
                     decoded_count += 1u64
                     total_decode_us += dec_us_out[0].to_u64()
+                    if gui_mode {
+                        let ft_ms = if prev_p > 0u64 && p_now > prev_p {
+                            ((p_now - prev_p).to_f64() / 1000.0).to_f32()
+                        } else {
+                            8.33f32
+                        }
+                        geyser_client.native.ClientHal.telemetry_record_frame(ft_ms, (dec_us_out[0].to_f64() / 1000.0).to_f32())
+                    }
                 }
                 ready_af = reasm.pop_ready(geyser_core.protocol.now_us())
             }
@@ -585,7 +614,24 @@ priv fn media_receiver_worker(
         }
         if reasm.needs_idr && (tick_now - last_idr_req_us) > 300000u64 {
             last_idr_req_us = tick_now
+            idr_req_count += 1u32
             send_idr_request(media_sock, host_media_addr, cipher, session_id, mut fb_seq, mut tx_fb)
+        }
+        if gui_mode && (tick_now - last_telem_us) >= 250000u64 {
+            last_telem_us = tick_now
+            geyser_client.native.ClientHal.telemetry_tick(
+                pacer.measured_fps().to_f32(),
+                (host_enc_ms_x10.load(std.sync.Ordering.Relaxed).to_f64() / 10.0).to_f32(),
+                (net_rtt_us.load(std.sync.Ordering.Relaxed).to_f64() / 1000.0).to_f32(),
+                (abr.ewma_jitter_us / 1000.0).to_f32(),
+                (abr.ewma_delay_grad_us / 1000.0).to_f32(),
+                (abr.current_bitrate_kbps.to_f64() / 1000.0).to_f32(),
+                last_loss_pct,
+                reasm.fec_shards_recovered.to_u32(),
+                decoded_count,
+                reasm.frames_dropped,
+                idr_req_count,
+            )
         }
         if (tick_now - last_fb_us) >= 200000u64 {
             last_fb_us = tick_now
@@ -624,6 +670,14 @@ priv fn media_receiver_worker(
         }
     }
 
+    if gui_mode {
+        geyser_client.native.ClientHal.telemetry_stop(
+            decoded_count,
+            reasm.frames_dropped,
+            reasm.fec_shards_recovered.to_u32(),
+            idr_req_count,
+        )
+    }
     session_active.store(false, std.sync.Ordering.Relaxed)
     let avg_dec = if decoded_count > 0u64 { total_decode_us / decoded_count } else { 0u64 }
     StreamBenchResult {

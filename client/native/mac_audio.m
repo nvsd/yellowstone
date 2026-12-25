@@ -7,6 +7,7 @@
 #import <string.h>
 
 #include "client_bridge.h"
+#include "telemetry_internal.h"
 
 #define CLI_AUDIO_RING_CAP 65536 // Power-of-2 (~682ms stereo f32 capacity)
 #define CLI_AUDIO_RING_MASK (CLI_AUDIO_RING_CAP - 1)
@@ -25,6 +26,26 @@ static double g_phase = 0.0; // Fractional stereo frame offset [0.0, 1.0)
 static float g_last_l = 0.0f;
 static float g_last_r = 0.0f;
 static uint32_t g_fade_in_rem = 0;
+
+// Lock-free audio observability counters
+static _Atomic uint64_t g_stat_audio_pkts_in = 0;
+static _Atomic uint64_t g_stat_audio_underruns = 0;
+static _Atomic uint64_t g_stat_audio_overruns = 0;
+static _Atomic uint64_t g_stat_audio_priming = 0;
+static _Atomic uint32_t g_stat_audio_buf_ms_x10 = 0;
+static _Atomic int32_t  g_stat_audio_ppm = 0;
+static _Atomic uint32_t g_stat_audio_cb_frames = 0;
+
+void geyser_cli_audio_get_stats(GeyserAudioStats *out) {
+    if (!out) return;
+    out->packets_in = atomic_load_explicit(&g_stat_audio_pkts_in, memory_order_relaxed);
+    out->underruns = atomic_load_explicit(&g_stat_audio_underruns, memory_order_relaxed);
+    out->overruns = atomic_load_explicit(&g_stat_audio_overruns, memory_order_relaxed);
+    out->priming_cycles = atomic_load_explicit(&g_stat_audio_priming, memory_order_relaxed);
+    out->buffered_ms_x10 = atomic_load_explicit(&g_stat_audio_buf_ms_x10, memory_order_relaxed);
+    out->resample_ppm = atomic_load_explicit(&g_stat_audio_ppm, memory_order_relaxed);
+    out->cb_frames = atomic_load_explicit(&g_stat_audio_cb_frames, memory_order_relaxed);
+}
 
 static OSStatus audio_render_cb(void *inRefCon,
                                 AudioUnitRenderActionFlags *ioActionFlags,
@@ -53,6 +74,8 @@ static OSStatus audio_render_cb(void *inRefCon,
     uint32_t r = atomic_load_explicit(&g_ring_r, memory_order_relaxed);
     uint32_t w = atomic_load_explicit(&g_ring_w, memory_order_acquire);
     uint32_t avail = w - r;
+    atomic_store_explicit(&g_stat_audio_cb_frames, (uint32_t)inNumberFrames, memory_order_relaxed);
+    atomic_store_explicit(&g_stat_audio_buf_ms_x10, (avail * 10u) / 96u, memory_order_relaxed);
 
     // Ensure at least 2 full CoreAudio callbacks of jitter cushion (handles AirPods/BT 1024-frame callbacks)
     uint32_t eff_target = g_target_samples;
@@ -80,6 +103,7 @@ static OSStatus audio_render_cb(void *inRefCon,
         avail -= trim;
         g_phase = 0.0;
         g_fade_in_rem = 64;
+        atomic_fetch_add_explicit(&g_stat_audio_overruns, 1, memory_order_relaxed);
     }
 
     // Smooth micro-resampling rate for click-free clock-skew & jitter control (±0.8% max, inaudible)
@@ -94,6 +118,7 @@ static OSStatus audio_render_cb(void *inRefCon,
         rate = 1.0 - err_ms * 0.00035;
         if (rate < 0.992) rate = 0.992;
     }
+    atomic_store_explicit(&g_stat_audio_ppm, (int32_t)((rate - 1.0) * 1000000.0), memory_order_relaxed);
 
     // Calculate max stereo frames needed for this callback at current rate (+1 frame for linear interpolation)
     uint32_t max_frames_needed = (uint32_t)((double)inNumberFrames * rate + g_phase) + 2;
@@ -125,6 +150,8 @@ static OSStatus audio_render_cb(void *inRefCon,
             }
         }
         atomic_store_explicit(&g_ring_r, r + avail_frames * 2, memory_order_release);
+        atomic_fetch_add_explicit(&g_stat_audio_underruns, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&g_stat_audio_priming, 1, memory_order_relaxed);
         g_priming = 1;
         g_phase = 0.0;
         g_last_l = 0.0f;
@@ -187,6 +214,12 @@ int32_t geyser_cli_audio_init(uint32_t target_latency_ms) {
 
     atomic_store(&g_ring_r, 0);
     atomic_store(&g_ring_w, 0);
+    atomic_store(&g_stat_audio_pkts_in, 0);
+    atomic_store(&g_stat_audio_underruns, 0);
+    atomic_store(&g_stat_audio_overruns, 0);
+    atomic_store(&g_stat_audio_priming, 1);
+    atomic_store(&g_stat_audio_buf_ms_x10, 0);
+    atomic_store(&g_stat_audio_ppm, 0);
     g_priming = 1;
     g_phase = 0.0;
     g_last_l = 0.0f;
@@ -251,8 +284,10 @@ void geyser_cli_audio_push_i16(const int16_t *samples, size_t sample_count) {
     uint32_t avail = w - r;
     if (avail + (uint32_t)sample_count >= CLI_AUDIO_RING_CAP) {
         // Buffer full — drop incoming chunk rather than racing on consumer's g_ring_r
+        atomic_fetch_add_explicit(&g_stat_audio_overruns, 1, memory_order_relaxed);
         return;
     }
+    atomic_fetch_add_explicit(&g_stat_audio_pkts_in, 1, memory_order_relaxed);
 
     const float scale = 1.0f / 32768.0f;
     for (size_t i = 0; i < sample_count; i++) {

@@ -18,6 +18,7 @@
 #import <string.h>
 
 #include "client_bridge.h"
+#include "telemetry_internal.h"
 
 extern void geyser_cli_metal_attach_layer(void *layer_ptr, int32_t hdr_enabled);
 extern void geyser_cli_metal_get_video_size(uint32_t *out_w, uint32_t *out_h);
@@ -162,6 +163,7 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
 @interface GeyserHudView : NSVisualEffectView
 @property (nonatomic, strong) NSTextField *primaryLabel;
 @property (nonatomic, strong) NSTextField *secondaryLabel;
+@property (nonatomic, strong) NSTextField *tertiaryLabel;
 @property (nonatomic, strong) GeyserSparklineView *sparkline;
 @end
 
@@ -181,14 +183,20 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
         _primaryLabel = [NSTextField labelWithString:@"120.0 FPS  ·  1920×1200 HEVC  ·  Drops: 0"];
         _primaryLabel.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightSemibold];
         _primaryLabel.textColor = [NSColor colorWithRed:0.36 green:0.96 blue:0.70 alpha:1.0];
-        _primaryLabel.frame = NSMakeRect(12, 48, frame.size.width - 24, 18);
+        _primaryLabel.frame = NSMakeRect(12, 68, frame.size.width - 24, 18);
         [self addSubview:_primaryLabel];
 
         _secondaryLabel = [NSTextField labelWithString:@"Host 0.8ms · Net 0.3ms · Dec 0.5ms · 60.0 Mbps · FEC 0"];
         _secondaryLabel.font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
         _secondaryLabel.textColor = [NSColor colorWithWhite:0.92 alpha:0.9];
-        _secondaryLabel.frame = NSMakeRect(12, 30, frame.size.width - 24, 16);
+        _secondaryLabel.frame = NSMakeRect(12, 48, frame.size.width - 24, 16);
         [self addSubview:_secondaryLabel];
+
+        _tertiaryLabel = [NSTextField labelWithString:@"Audio 35.0ms (0 underruns) · GPU 0.0ms · MetalFX · ANE FG · P99 0.0ms"];
+        _tertiaryLabel.font = [NSFont monospacedSystemFontOfSize:10.5 weight:NSFontWeightRegular];
+        _tertiaryLabel.textColor = [NSColor colorWithRed:0.70 green:0.86 blue:1.0 alpha:0.92];
+        _tertiaryLabel.frame = NSMakeRect(12, 30, frame.size.width - 24, 15);
+        [self addSubview:_tertiaryLabel];
 
         _sparkline = [[GeyserSparklineView alloc] initWithFrame:NSMakeRect(12, 8, frame.size.width - 24, 18)];
         [self addSubview:_sparkline];
@@ -235,7 +243,7 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
         ml.drawableSize = CGSizeMake(frame.size.width * scale, frame.size.height * scale);
         geyser_cli_metal_attach_layer((__bridge void *)ml, hdr ? 1 : 0);
 
-        _hudView = [[GeyserHudView alloc] initWithFrame:NSMakeRect(16, frame.size.height - 92, 590, 74)];
+        _hudView = [[GeyserHudView alloc] initWithFrame:NSMakeRect(16, frame.size.height - 112, 650, 94)];
         _hudView.autoresizingMask = NSViewMaxXMargin | NSViewMinYMargin;
         [self addSubview:_hudView];
 
@@ -1716,6 +1724,21 @@ void geyser_cli_ui_update_hud(float fps, float host_encode_ms, float rtt_ms,
         hud.secondaryLabel.stringValue = [NSString stringWithFormat:
             @"Host %.1fms · Net %.1fms · Dec %.1fms · %.1f Mbps · Loss %.1f%% · FEC %u",
             host_encode_ms, rtt_ms, decode_ms, bitrate_mbps, loss_pct, fec_recovered];
+
+        GeyserAudioStats as;
+        GeyserVideoStats vs;
+        geyser_cli_audio_get_stats(&as);
+        geyser_cli_video_get_stats(&vs);
+        float p99 = (float)geyser_cli_telemetry_last_ft_p99_x10() / 10.0f;
+        NSString *fxStr = vs.metalfx_active ? @"FX:ON" : @"FX:1:1";
+        NSString *aneStr = vs.ane_fg_ready
+            ? [NSString stringWithFormat:@"ANE:%llu(%.1fms)", (unsigned long long)vs.ane_fg_interpolated, (double)vs.ane_fg_us_last / 1000.0]
+            : @"ANE:off";
+        int32_t therm = (int32_t)[[NSProcessInfo processInfo] thermalState];
+        hud.tertiaryLabel.stringValue = [NSString stringWithFormat:
+            @"Aud %.1fms(u:%llu cb:%u %+dppm) · GPU %.2fms · %@ · %@ · P99 %.1fms · T%d",
+            (double)as.buffered_ms_x10 / 10.0, (unsigned long long)as.underruns, as.cb_frames, as.resample_ppm,
+            (double)vs.metal_gpu_us_last / 1000.0, fxStr, aneStr, p99, therm];
         [hud.sparkline pushFrametimeMs:last_frametime_ms];
     });
 }

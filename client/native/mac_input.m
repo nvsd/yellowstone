@@ -17,6 +17,7 @@
 #import <time.h>
 
 #include "client_bridge.h"
+#include "telemetry_internal.h"
 
 #define INPUT_Q_CAP 512
 
@@ -42,6 +43,8 @@ static double g_raw_rem_x = 0.0;
 static double g_raw_rem_y = 0.0;
 static id g_mouse_conn_obs = nil;
 static id g_mouse_disc_obs = nil;
+
+void geyser_cli_input_push_internal(uint32_t kind, uint32_t flags, uint32_t a, uint32_t b, uint32_t c);
 
 static void attach_raw_gcmouse(GCMouse *mouse) {
     if (!mouse || !mouse.mouseInput) return;
@@ -71,6 +74,22 @@ int32_t geyser_cli_input_raw_mouse_recent(void) {
     return (now >= last && (now - last) < 120000000ULL) ? 1 : 0; // 120ms window
 }
 
+static _Atomic uint64_t g_stat_in_pushed = 0;
+static _Atomic uint64_t g_stat_in_coalesced = 0;
+static _Atomic uint64_t g_stat_in_dropped = 0;
+static _Atomic uint64_t g_stat_in_cursor_changes = 0;
+
+void geyser_cli_input_get_stats(GeyserInputStats *out) {
+    if (!out) return;
+    uint32_t r = atomic_load_explicit(&g_in_r, memory_order_relaxed);
+    uint32_t w = atomic_load_explicit(&g_in_w, memory_order_relaxed);
+    out->events_pushed = atomic_load_explicit(&g_stat_in_pushed, memory_order_relaxed);
+    out->events_coalesced = atomic_load_explicit(&g_stat_in_coalesced, memory_order_relaxed);
+    out->events_dropped = atomic_load_explicit(&g_stat_in_dropped, memory_order_relaxed);
+    out->cursor_changes = atomic_load_explicit(&g_stat_in_cursor_changes, memory_order_relaxed);
+    out->queue_depth = w - r;
+}
+
 // Internal enqueue helper called from mac_app_ui.m NSView responders and GameController timer.
 // Coalesces consecutive mouse moves in-place and wakes the UDP sender immediately via semaphore.
 void geyser_cli_input_push_internal(uint32_t kind, uint32_t flags, uint32_t a, uint32_t b, uint32_t c) {
@@ -92,6 +111,7 @@ void geyser_cli_input_push_internal(uint32_t kind, uint32_t flags, uint32_t a, u
                 prev->a = (uint32_t)((int32_t)prev->a + (int32_t)a);
                 prev->b = (uint32_t)((int32_t)prev->b + (int32_t)b);
             }
+            atomic_fetch_add_explicit(&g_stat_in_coalesced, 1, memory_order_relaxed);
             [g_in_write_lock unlock];
             return;
         }
@@ -104,7 +124,10 @@ void geyser_cli_input_push_internal(uint32_t kind, uint32_t flags, uint32_t a, u
         e->b = b;
         e->c = c;
         atomic_store_explicit(&g_in_w, w + 1, memory_order_release);
+        atomic_fetch_add_explicit(&g_stat_in_pushed, 1, memory_order_relaxed);
         should_signal = YES;
+    } else {
+        atomic_fetch_add_explicit(&g_stat_in_dropped, 1, memory_order_relaxed);
     }
     [g_in_write_lock unlock];
     if (should_signal) {
@@ -190,6 +213,9 @@ void geyser_cli_input_set_cursor(int32_t visible, int32_t system_cursor,
                     performFeedbackPattern:NSHapticFeedbackPatternAlignment
                            performanceTime:NSHapticFeedbackPerformanceTimeNow];
             }
+        }
+        if (g_last_cursor_kind != system_cursor) {
+            atomic_fetch_add_explicit(&g_stat_in_cursor_changes, 1, memory_order_relaxed);
         }
         g_last_cursor_kind = system_cursor;
         if (system_cursor == 7 && rgbaData && w > 0 && h > 0 && rgbaData.length >= (NSUInteger)(w * h * 4)) {
