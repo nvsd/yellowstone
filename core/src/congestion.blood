@@ -226,6 +226,18 @@ pub fn FramePacer.on_present(mut p: FramePacer, now_us: u64) {
 }
 
 pub fn FramePacer.measured_fps(p: FramePacer) -> f64 {
+    let sum_us: u64 = 0u64
+    let count: u64 = 0u64
+    for i in 0u64..60u64 {
+        let v = p.history_us[i]
+        if v > 0u32 {
+            sum_us += v.to_u64()
+            count += 1u64
+        }
+    }
+    if count >= 4u64 && sum_us > 0u64 {
+        return (count.to_f64() * 1000000.0) / sum_us.to_f64()
+    }
     if p.ewma_frametime_us <= 1.0 {
         return 0.0
     }

@@ -571,18 +571,20 @@ test "recommendation engine picks optimal pc monitor mode and bitrate for wifi a
     // Fast Wi-Fi (~3.2ms ping, 0.5ms jitter) to 16" MacBook Pro (3456x2234 @ 120Hz)
     let wifi_rec = geyser_core.recommend.build_recommendations(host_info, 3456u32, 2234u32, 120u32, 3200u64, 500u64)
     assert wifi_rec.link_label == "Fast Wi-Fi"
-    // Balanced fills 16:10 screen with 1920x1200@120Hz (never legacy 1600x1024!)
-    assert wifi_rec.recommended.width == 1920u32
-    assert wifi_rec.recommended.height == 1200u32
+    // Balanced keeps the PC monitor's native resolution (2560x1440@120Hz) so borderless games never crop!
+    assert wifi_rec.recommended.width == 2560u32
+    assert wifi_rec.recommended.height == 1440u32
     assert wifi_rec.recommended.fps == 120u32
-    assert wifi_rec.recommended.bitrate_kbps == 70000u32
+    assert wifi_rec.recommended.bitrate_kbps == 80000u32
     assert !wifi_rec.recommended.lock_bitrate
-    // Quality picks sharpest supported PC mode (2560x1440@120Hz)
+    // Quality picks sharpest supported PC mode (2560x1440@120Hz) at higher bitrate
     assert wifi_rec.quality.width == 2560u32
     assert wifi_rec.quality.height == 1440u32
     assert wifi_rec.quality.fps == 120u32
     assert wifi_rec.quality.bitrate_kbps == 100000u32
-    // Low latency picks 1920x1200@120Hz at 50 Mbps
+    // Low latency picks native-aspect 1920x1080@120Hz at 50 Mbps
+    assert wifi_rec.low_latency.width == 1920u32
+    assert wifi_rec.low_latency.height == 1080u32
     assert wifi_rec.low_latency.bitrate_kbps == 50000u32
 
     // Wired Ethernet (0.5ms ping, 0.1ms jitter) unlocks higher bitrate & bitrate lock

@@ -200,7 +200,8 @@ int32_t geyser_host_match_display_mode(uint32_t req_w, uint32_t req_h, uint32_t 
         return 0;
     }
 
-    double target_aspect = (double)req_w / (double)req_h;
+    // Keep the monitor's current native resolution and only match refresh rate (e.g. 2560x1440 60Hz -> 120Hz)
+    // so open/borderless games never overflow, crop, or warn about unsupported resolutions!
     DEVMODEW best = cur;
     double best_score = 1e18;
     int found = 0;
@@ -210,26 +211,13 @@ int32_t geyser_host_match_display_mode(uint32_t req_w, uint32_t req_h, uint32_t 
         ZeroMemory(&cand, sizeof(cand));
         cand.dmSize = sizeof(cand);
         if (!EnumDisplaySettingsExW(NULL, idx, &cand, 0)) break;
-        if (cand.dmBitsPerPel < 32 || cand.dmPelsWidth < 1280 || cand.dmPelsHeight < 720) continue;
+        if (cand.dmBitsPerPel < 32) continue;
+        if (cand.dmPelsWidth != cur.dmPelsWidth || cand.dmPelsHeight != cur.dmPelsHeight) continue;
 
-        double aspect = (double)cand.dmPelsWidth / (double)cand.dmPelsHeight;
-        double aspect_diff = aspect - target_aspect;
-        if (aspect_diff < 0) aspect_diff = -aspect_diff;
-        // Treat notched MacBook 16:10 (~1.547) and standard 16:10 (1.600) as equivalent aspect ratios
-        // so we pick crisp 1920x1200 / 2560x1440 instead of legacy 1600x1024!
-        double eff_aspect_diff = (aspect_diff <= 0.06) ? 0.0 : (aspect_diff - 0.06);
-
-        double w_diff = (double)cand.dmPelsWidth - (double)req_w;
-        double under_w_pen = (w_diff < 0) ? (-w_diff * 3.0) : w_diff;
-        double h_diff = (double)cand.dmPelsHeight - (double)req_h;
-        double under_h_pen = (h_diff < 0) ? (-h_diff * 3.0) : h_diff;
-        double low_res_pen = (cand.dmPelsWidth < 1920 || cand.dmPelsHeight < 1080) ? 4000.0 : 0.0;
         double hz_diff = (double)cand.dmDisplayFrequency - (double)req_hz;
-        if (hz_diff < 0) hz_diff = -hz_diff * 25.0; else hz_diff = hz_diff * 5.0;
-
-        double score = eff_aspect_diff * 12000.0 + under_w_pen + under_h_pen + low_res_pen + hz_diff;
-        if (score < best_score) {
-            best_score = score;
+        double hz_pen = (hz_diff < 0) ? (-hz_diff * 25.0) : (hz_diff * 5.0);
+        if (hz_pen < best_score) {
+            best_score = hz_pen;
             best = cand;
             found = 1;
         }

@@ -54,6 +54,20 @@ priv fn pick_best_mode(
     }
 
     let target_aspect = if client_h > 0u32 { client_w.to_f64() / client_h.to_f64() } else { 1.6 }
+
+    // Detect the Windows monitor's true native resolution (largest pixel area supported by EDID)
+    let native_w: u32 = displays[0].width
+    let native_h: u32 = displays[0].height
+    let max_area: u64 = native_w.to_u64() * native_h.to_u64()
+    for d in displays {
+        let area = d.width.to_u64() * d.height.to_u64()
+        if area > max_area {
+            max_area = area
+            native_w = d.width
+            native_h = d.height
+        }
+    }
+
     let best_w: u32 = displays[0].width
     let best_h: u32 = displays[0].height
     let best_hz: u32 = displays[0].refresh_hz
@@ -63,9 +77,9 @@ priv fn pick_best_mode(
         if d.width < 1280u32 || d.height < 720u32 {
             continue
         }
+        let is_native = (d.width == native_w && d.height == native_h)
         let aspect = d.width.to_f64() / d.height.to_f64()
         let raw_adiff = abs_f64(aspect - target_aspect)
-        // Notched MacBook (~1.547) and standard 16:10 (1.600) are equivalent
         let eff_adiff = if raw_adiff <= 0.06 { 0.0 } else { raw_adiff - 0.06 }
 
         // Avoid legacy low-res modes like 1600x1024 when >=1080p modes exist
@@ -82,26 +96,27 @@ priv fn pick_best_mode(
 
         let score = match preset {
             RecommendPreset.Balanced => {
-                // Prefer full-screen 16:10 match >= 1920x1200 (or closest high-res mode <= client_w)
-                let res_pen = if d.width > client_w {
-                    (d.width - client_w).to_f64() * 2.0
-                } else {
-                    (client_w - d.width).to_f64() * 0.4
-                }
-                eff_adiff * 30000.0 + low_res_pen + hz_pen + res_pen
+                // Strongly prefer the PC monitor's native resolution at target_fps so borderless games
+                // never crop, overflow, or warn about unsupported resolutions!
+                let native_bonus = if is_native { -20000.0 } else { 0.0 }
+                let over_pen = if d.width > 3840u32 { (d.width - 3840u32).to_f64() * 4.0 } else { 0.0 }
+                native_bonus + eff_adiff * 2000.0 + low_res_pen + hz_pen + over_pen
             }
             RecommendPreset.Quality => {
-                // Maximize crispness (highest resolution up to client display at target_fps)
+                // Native / highest crisp resolution up to 4K at target_fps
+                let native_bonus = if is_native { -15000.0 } else { 0.0 }
                 let cap_w = if client_w > 3840u32 { 3840u32 } else { client_w }
                 let pixels_m = (d.width.to_f64() * d.height.to_f64()) / 1000000.0
                 let over_pen = if d.width > cap_w { (d.width - cap_w).to_f64() * 4.0 } else { 0.0 }
-                eff_adiff * 3000.0 + low_res_pen + hz_pen + over_pen - pixels_m * 1800.0
+                native_bonus + eff_adiff * 1000.0 + low_res_pen + hz_pen + over_pen - pixels_m * 1800.0
             }
             RecommendPreset.LowLatency => {
-                // Target crisp 1920x1200 / 1920x1080 @ 120Hz for fastest encode & smallest packets
+                // Native 16:9 1080p (or monitor's native aspect at ~1080p) @ 120Hz for smallest packets
+                let native_aspect = if native_h > 0u32 { native_w.to_f64() / native_h.to_f64() } else { 1.7778 }
+                let mon_adiff = abs_f64(aspect - native_aspect)
                 let w_diff = abs_f64(d.width.to_f64() - 1920.0)
-                let h_diff = abs_f64(d.height.to_f64() - 1200.0)
-                eff_adiff * 8000.0 + low_res_pen + hz_pen + w_diff * 3.0 + h_diff * 3.0
+                let h_diff = abs_f64(d.height.to_f64() - 1080.0)
+                mon_adiff * 15000.0 + low_res_pen + hz_pen + w_diff * 3.0 + h_diff * 3.0
             }
         }
 
