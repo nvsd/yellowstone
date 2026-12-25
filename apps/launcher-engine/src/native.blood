@@ -16,3 +16,16 @@ shareable extern service Ossl {
     fn aes256gcm_seal(key: [u8], nonce: [u8], aad: [u8], input: [u8], mut out: [u8]) -> i32 = "og_aes256gcm_seal"
     fn sha256(input: [u8], mut out: [u8]) -> i32 = "og_sha256"
 }
+
+// Binding to native/og_http.c: HTTPS GET over libcurl (certificate and host
+// verification on, https only, no automatic redirects).
+shareable extern service Http {
+    fn get(
+        url: [u8],
+        token: [u8],
+        max_bytes_per_sec: u64,
+        mut out: [u8],
+        @ptr mut status: [u32],
+        mut location: [u8],
+    ) -> i64 = "og_http_get"
+}
