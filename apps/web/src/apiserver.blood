@@ -1,0 +1,198 @@
+/// MOCK API SERVER. Serves the section 3 endpoints as JSON over whatever `Backend` is
+/// provided (the in-memory mock). It exists so `Backend.Remote` and other clients can be
+/// developed against real HTTP before the real server exists. Never deploy it.
+namespace og.web
+
+priv fn body_of<T: std.Json>(req: http.Request) -> T fails { ApiError } {
+    let text: str = std.bytes.to_str(req.body_bytes()) ?? ""
+    try { std.json.decode<T>(text)? } catch {
+        _ => fail api_err(400, "The request body is not the expected JSON.")
+    }
+}
+
+/// A listing as strangers may see it: the developer's private settings are blanked.
+priv fn public_game(g: Game) -> Game {
+    let out: Game = g.clone()
+    out.checkout_url_template = ""
+    out.webhook_secret_set = false
+    out.discord_server_id = ""
+    out.discord_owner_role_id = ""
+    out.discord_release_webhook = ""
+    out
+}
+
+pub fn api_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/health", 0)?
+    b.add(.Post, "/api/auth/register", 1)?
+    b.add(.Post, "/api/auth/login", 2)?
+    b.add(.Post, "/api/auth/logout", 3)?
+    b.add(.Get, "/api/auth/me", 4)?
+    b.add(.Get, "/api/games", 5)?
+    b.add(.Get, "/api/games/{slug}", 6)?
+    b.add(.Get, "/api/games/{slug}/reviews", 7)?
+    b.add(.Post, "/api/games/{slug}/reviews", 8)?
+    b.add(.Get, "/api/me/entitlements", 9)?
+    b.add(.Post, "/api/entitlements/claim-free", 10)?
+    b.add(.Post, "/api/entitlements/redeem", 11)?
+    b.add(.Post, "/api/checkout/intent", 12)?
+    b.add(.Get, "/api/checkout/intent/{id}", 13)?
+    b.add(.Get, "/api/discord/connect", 14)?
+    b.add(.Post, "/api/discord/sync-roles", 15)?
+    b.add(.Post, "/api/games", 16)?
+    b.add(.Post, "/api/dev/games/{slug}/keys", 17)?
+    b.add(.Post, "/api/dev/games/{slug}/webhooks", 18)?
+    // Not in the spec's table; see API-GAPS.md.
+    b.add(.Get, "/api/discord/status", 19)?
+    b.add(.Post, "/api/discord/disconnect", 20)?
+    b.add(.Get, "/api/dev/games", 21)?
+    b.add(.Get, "/api/dev/games/{slug}/builds", 22)?
+    b.add(.Post, "/api/dev/games/{slug}/builds/publish", 23)?
+    b.add(.Post, "/api/mock/settle", 24)?
+}
+
+priv fn api_dispatch(req: http.Request) -> http.Response needs { Backend } fails { ApiError } {
+    let token: str = req.bearer() ?? ""
+    let p: str = req.param(0) ?? ""
+    match req.route_id() {
+        0 => http.Response.text(200, "${Backend.health()}\n"),
+        1 => {
+            let r: RegisterReq = body_of<RegisterReq>(req)?
+            http.Response.json(200, SessionRes { token: Backend.register(r.email, r.password, r.display_name)? })
+        },
+        2 => {
+            let r: LoginReq = body_of<LoginReq>(req)?
+            http.Response.json(200, SessionRes { token: Backend.login(r.email, r.password)? })
+        },
+        3 => {
+            Backend.logout(token)
+            http.Response.no_content()
+        },
+        4 => http.Response.json(200, Backend.me(token)?),
+        5 => {
+            let found: Vec<Game> = Backend.games(GameQuery {
+                q: query(req, "q"),
+                os: query(req, "os"),
+                drm_free: query(req, "drm_free") == "1" || query(req, "drm_free") == "true",
+                price: query(req, "price"),
+                tag: query(req, "tag"),
+            })?
+            let out: Vec<Game> = []
+            for g in found {
+                out.push(public_game(g))
+            }
+            http.Response.json(200, out)
+        },
+        6 => http.Response.json(200, GameDetailRes { game: public_game(Backend.game(p)?), changelogs: Backend.changelogs(p)? }),
+        7 => http.Response.json(200, Backend.reviews(p)?),
+        8 => {
+            let r: ReviewReq = body_of<ReviewReq>(req)?
+            Backend.post_review(token, p, r.recommend, r.body)?
+            http.Response.no_content()
+        },
+        9 => http.Response.json(200, Backend.entitlements(token)?),
+        10 => {
+            let r: SlugReq = body_of<SlugReq>(req)?
+            Backend.claim_free(token, r.slug)?
+            http.Response.no_content()
+        },
+        11 => {
+            let r: RedeemReq = body_of<RedeemReq>(req)?
+            http.Response.json(200, Backend.redeem(token, r.key)?)
+        },
+        12 => {
+            let r: SlugReq = body_of<SlugReq>(req)?
+            http.Response.json(200, Backend.checkout_intent(token, r.slug)?)
+        },
+        13 => http.Response.json(200, Backend.intent(token, p)?),
+        14 => http.Response.json(200, UrlRes { url: Backend.discord_connect_url(token)? }),
+        15 => http.Response.json(200, MessageRes { message: Backend.discord_sync(token)? }),
+        16 => {
+            let r: SaveGameReq = body_of<SaveGameReq>(req)?
+            Backend.dev_save_game(token, r.game, r.create)?
+            http.Response.no_content()
+        },
+        17 => {
+            let r: KeysReq = body_of<KeysReq>(req)?
+            let res: KeysRes = KeysRes { batches: [], keys: [] }
+            if r.action == "set_publisher_key" {
+                Backend.dev_set_key(token, p, r.public_key)?
+            } else if r.action == "list_batches" {
+                res.batches = Backend.dev_key_batches(token, p)?
+            } else if r.action == "create_batch" {
+                res.batches.push(Backend.dev_create_keys(token, p, r.count)?)
+            } else if r.action == "export_batch" {
+                res.keys = Backend.dev_export_keys(token, p, r.batch)?
+            } else if r.action == "revoke_batch" {
+                Backend.dev_revoke_batch(token, p, r.batch)?
+            } else {
+                fail api_err(400, "Unknown keys action.")
+            }
+            http.Response.json(200, res)
+        },
+        18 => {
+            let r: WebhooksReq = body_of<WebhooksReq>(req)?
+            let res: WebhooksRes = WebhooksRes { deliveries: [] }
+            if r.action == "configure" {
+                Backend.dev_set_webhook(token, p, r.url_template, r.secret)?
+            } else if r.action == "deliveries" {
+                res.deliveries = Backend.dev_deliveries(token, p)?
+            } else {
+                fail api_err(400, "Unknown webhooks action.")
+            }
+            http.Response.json(200, res)
+        },
+        19 => http.Response.json(200, Backend.discord(token)?),
+        20 => {
+            Backend.discord_disconnect(token)?
+            http.Response.no_content()
+        },
+        21 => http.Response.json(200, Backend.dev_games(token)?),
+        22 => http.Response.json(200, Backend.dev_builds(token, p)?),
+        23 => {
+            let r: PublishReq = body_of<PublishReq>(req)?
+            Backend.dev_publish(token, p, r.channel, r.version, r.changelog)?
+            http.Response.no_content()
+        },
+        24 => {
+            let r: SettleReq = body_of<SettleReq>(req)?
+            Backend.mock_settle(r.id, r.paid)?
+            http.Response.no_content()
+        },
+        _ => fail api_err(404, "No such endpoint."),
+    }
+}
+
+/// The mock API as an `http.App`. Errors are `{"message": "..."}` with the failing status.
+pub layer MockApi: http.App needs { Backend } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        api_routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        try { api_dispatch(req)? } catch {
+            ApiError { status, message } => http.Response.json(status, ErrorRes { message })
+        }
+    }
+}
+
+test "mock api: sign in, then read the session and library" {
+    provide { Backend.Mock, MockApi } {
+        let r = http.call(.Post, "/api/auth/login", "", r#"{"email":"player@example.com","password":"playerpass"}"#)
+        assert r.status == 200
+        let token: str = Backend.login("player@example.com", "playerpass")?
+        assert http.call(.Get, "/api/auth/me", "Authorization: Bearer ${token}\r\n").status == 200
+        assert http.call(.Get, "/api/me/entitlements", "Authorization: Bearer ${token}\r\n").status == 200
+        assert http.call(.Get, "/api/me/entitlements").status == 401
+    }
+}
+
+test "mock api: catalogue, detail and errors" {
+    provide { Backend.Mock, MockApi } {
+        assert http.call(.Get, "/api/games?q=marsh&os=linux").status == 200
+        assert http.call(.Get, "/api/games/tidewrights").status == 200
+        assert http.call(.Get, "/api/games/nope").status == 404
+        assert http.call(.Post, "/api/auth/login", "", "not json").status == 400
+        assert http.call(.Post, "/api/auth/login", "", r#"{"email":"x@example.com","password":"bad"}"#).status == 401
+    }
+}

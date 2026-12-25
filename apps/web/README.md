@@ -13,7 +13,11 @@ signed or verified, and the site says so in a strip under the top bar.
 ```sh
 blood build og.web.main -o dist/bin/og-web
 ./dist/bin/og-web            # http://127.0.0.1:8787
-blood test apps/web/         # 19 tests, no network
+blood test apps/web/         # 23 tests, no network
+
+# Over real HTTP: the mock API server, and the site pointed at it
+./dist/bin/og-web --mock-api                                   # http://127.0.0.1:8788
+OG_API_URL=http://127.0.0.1:8788 OG_API_IS_MOCK=1 ./dist/bin/og-web
 ```
 
 Mock accounts: `player@example.com` / `playerpass` and `dev@example.com` / `developerpass`
@@ -53,9 +57,8 @@ Mock accounts: `player@example.com` / `playerpass` and `dev@example.com` / `deve
 
 - **Stand-in types.** The spec says shared types live in `core.blood`, `depot.blood` and
   `pqcrypto.blood`. Those were not available, so `types.blood` mirrors the spec's fields.
-- **No real server backend yet.** The next step is a second `Backend` layer that calls the
-  real API over HTTP. Several portal calls are not in the spec's endpoint table (list my
-  games, list builds, webhook log, Discord status) and need agreeing with the server.
+- **Real server.** Set `OG_API_URL` and the site uses `Backend.Remote` (`src/remote.blood`).
+  The request and response bodies are assumptions, listed in `API-GAPS.md`.
 - **Crypto and TLS.** This app does no cryptography. The spec forbids Blood's unaudited
   `pkg/tls`, so run it behind an audited HTTPS reverse proxy and let it reach the API over
   a private link. Note that `pkg/http` links `pkg/tls` as a dependency even though this app
