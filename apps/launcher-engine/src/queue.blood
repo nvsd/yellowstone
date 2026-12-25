@@ -1,0 +1,209 @@
+namespace og_engine.queue
+
+// Download queue and per-game install state. Plain data and free functions:
+// the UI reads `q.items` each frame and calls these to act.
+
+@derive(Copy, Eq, std.Json)
+pub enum InstallState {
+    NotInstalled
+    Queued
+    Downloading
+    Verifying
+    UpdateAvailable
+    Ready
+    Corrupted
+}
+
+@derive(std.Json)
+pub struct Item {
+    pub slug: str
+    pub state: InstallState
+    pub paused: bool
+    pub chunks_done: u64
+    pub chunks_total: u64
+    pub bytes_downloaded: u64
+    pub bytes_reused: u64
+    pub bytes_total: u64
+    pub speed_bps: u64
+}
+
+@derive(std.Json)
+pub struct Queue {
+    pub items: Vec<Item>
+    /// Bandwidth cap in bytes per second. 0 means no cap.
+    pub cap_bps: u64
+}
+
+pub fn new_queue() -> Queue {
+    Queue { items: [], cap_bps: 0u64 }
+}
+
+pub fn index_of(q: Queue, slug: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < q.items.len() {
+        if q.items[i].slug == slug {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Adds a game at the back of the queue. Returns false if it is already queued.
+pub fn enqueue(mut q: Queue, slug: str, chunks_total: u64, bytes_total: u64) -> bool {
+    if index_of(q, slug).is_some() {
+        return false
+    }
+    q.items.push(Item {
+        slug: slug.clone()
+        state: InstallState.Queued
+        paused: false
+        chunks_done: 0u64
+        chunks_total
+        bytes_downloaded: 0u64
+        bytes_reused: 0u64
+        bytes_total
+        speed_bps: 0u64
+    })
+    true
+}
+
+pub fn set_paused(mut q: Queue, slug: str, paused: bool) -> bool {
+    let .Some(i) = index_of(q, slug) else { return false }
+    q.items[i].paused = paused
+    if paused {
+        q.items[i].speed_bps = 0u64
+        if q.items[i].state == InstallState.Downloading {
+            q.items[i].state = InstallState.Queued
+        }
+    }
+    true
+}
+
+/// Removes a game from the queue. The caller deletes its partial files.
+pub fn cancel(mut q: Queue, slug: str) -> bool {
+    let .Some(i) = index_of(q, slug) else { return false }
+    let kept: Vec<Item> = []
+    let j: u64 = 0u64
+    for it in move std.mem.take(mut q.items) {
+        if j != i {
+            kept.push(move it)
+        }
+        j += 1u64
+    }
+    q.items = move kept
+    true
+}
+
+/// Moves a game to position `to` (clamped to the end of the queue).
+pub fn move_to(mut q: Queue, slug: str, to: u64) -> bool {
+    let .Some(from) = index_of(q, slug) else { return false }
+    let rest: Vec<Item> = []
+    let picked: Vec<Item> = []
+    let j: u64 = 0u64
+    for it in move std.mem.take(mut q.items) {
+        if j == from {
+            picked.push(move it)
+        } else {
+            rest.push(move it)
+        }
+        j += 1u64
+    }
+    let dest = if to > rest.len() { rest.len() } else { to }
+    let out: Vec<Item> = []
+    let k: u64 = 0u64
+    for it in move rest {
+        if k == dest {
+            for p in move picked {
+                out.push(move p)
+            }
+            picked = []
+        }
+        out.push(move it)
+        k += 1u64
+    }
+    for p in move picked {
+        out.push(move p)
+    }
+    q.items = move out
+    true
+}
+
+/// The game that should be downloading now: the first one that is not paused
+/// and still queued or downloading.
+pub fn next_active(q: Queue) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < q.items.len() {
+        let s = q.items[i].state
+        if !q.items[i].paused && (s == InstallState.Queued || s == InstallState.Downloading) {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Records one finished chunk. `reused` is true when the bytes came from files
+/// already on disk (delta update or resume) instead of the network.
+pub fn record_chunk(mut q: Queue, slug: str, bytes: u64, reused: bool) -> bool {
+    let .Some(i) = index_of(q, slug) else { return false }
+    if q.items[i].chunks_done >= q.items[i].chunks_total {
+        return false
+    }
+    q.items[i].state = InstallState.Downloading
+    q.items[i].chunks_done += 1u64
+    if reused {
+        q.items[i].bytes_reused += bytes
+    } else {
+        q.items[i].bytes_downloaded += bytes
+    }
+    if q.items[i].chunks_done == q.items[i].chunks_total {
+        q.items[i].state = InstallState.Verifying
+        q.items[i].speed_bps = 0u64
+    }
+    true
+}
+
+/// Final result of the verify pass. A game only becomes Ready through here.
+pub fn finish_verify(mut q: Queue, slug: str, all_files_ok: bool) -> bool {
+    let .Some(i) = index_of(q, slug) else { return false }
+    if q.items[i].state != InstallState.Verifying {
+        return false
+    }
+    q.items[i].state = if all_files_ok { InstallState.Ready } else { InstallState.Corrupted }
+    true
+}
+
+pub fn bytes_left(it: Item) -> u64 {
+    let done = it.bytes_downloaded + it.bytes_reused
+    if done >= it.bytes_total { 0u64 } else { it.bytes_total - done }
+}
+
+/// Seconds remaining at the current speed. None when the speed is unknown.
+pub fn eta_secs(it: Item) -> Option<u64> {
+    if it.speed_bps == 0u64 {
+        return .None
+    }
+    .Some((bytes_left(it) + it.speed_bps - 1u64) / it.speed_bps)
+}
+
+/// Bandwidth cap: how many bytes may be fetched in a window of `elapsed_ms`,
+/// given `spent` bytes already fetched in that window. No cap returns `want`.
+pub fn allowance(cap_bps: u64, elapsed_ms: u64, spent: u64, want: u64) -> u64 {
+    if cap_bps == 0u64 {
+        return want
+    }
+    let budget = cap_bps * elapsed_ms / 1000u64
+    if spent >= budget {
+        return 0u64
+    }
+    let room = budget - spent
+    if want < room { want } else { room }
+}
+
+/// Retry delay with exponential backoff: 500ms, 1s, 2s ... capped at 30s.
+pub fn backoff_ms(attempt: u64) -> u64 {
+    let a = if attempt > 6u64 { 6u64 } else { attempt }
+    let ms = 500u64 << a
+    if ms > 30000u64 { 30000u64 } else { ms }
+}

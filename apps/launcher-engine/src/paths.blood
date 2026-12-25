@@ -1,0 +1,68 @@
+namespace og_engine.paths
+
+// OS-standard config and data directories. Pure: the caller passes in the
+// environment values, so every platform's rules can be tested on any machine.
+
+@derive(Copy, Eq)
+pub enum Os {
+    Macos
+    Linux
+    Windows
+}
+
+pub struct EnvIn {
+    pub home: str
+    pub xdg_data_home: str
+    pub xdg_config_home: str
+    pub local_app_data: str
+}
+
+pub struct Dirs {
+    pub data: str
+    pub config: str
+}
+
+pub enum PathError {
+    Missing { what: str }
+}
+
+pub fn dirs(os: Os, env: EnvIn) -> Dirs fails { PathError } {
+    match os {
+        Os.Macos => {
+            if env.home.is_empty() {
+                fail PathError.Missing { what: "HOME" }
+            }
+            let base = "${env.home}/Library/Application Support/OpenGames"
+            Dirs { data: base.clone(), config: base }
+        }
+        Os.Linux => {
+            if env.home.is_empty() && (env.xdg_data_home.is_empty() || env.xdg_config_home.is_empty()) {
+                fail PathError.Missing { what: "HOME" }
+            }
+            let d = if env.xdg_data_home.is_empty() { "${env.home}/.local/share" } else { env.xdg_data_home.clone() }
+            let c = if env.xdg_config_home.is_empty() { "${env.home}/.config" } else { env.xdg_config_home.clone() }
+            Dirs { data: "${d}/open-games", config: "${c}/open-games" }
+        }
+        Os.Windows => {
+            if env.local_app_data.is_empty() {
+                fail PathError.Missing { what: "LOCALAPPDATA" }
+            }
+            let base = "${env.local_app_data}\\OpenGames"
+            Dirs { data: base.clone(), config: base }
+        }
+    }
+}
+
+/// Joins a manifest-relative file path onto an install root, refusing anything
+/// that could escape the root (absolute paths, drive letters, "..", backslashes).
+pub fn safe_join(root: str, rel: str) -> str fails { PathError } {
+    if rel.is_empty() || rel.starts_with("/") || rel.contains("\\") || rel.contains(":") {
+        fail PathError.Missing { what: "unsafe path" }
+    }
+    for part in rel.split("/") {
+        if part == ".." || part == "." || part.is_empty() {
+            fail PathError.Missing { what: "unsafe path" }
+        }
+    }
+    "${root}/${rel}"
+}

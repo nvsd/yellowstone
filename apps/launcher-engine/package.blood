@@ -1,0 +1,27 @@
+Package {
+    name: "og_engine"
+    deps: []
+    ffi: Ffi {
+        symbols: [
+            "og_*",
+        ]
+        // libcrypto must be OpenSSL 3.5 or newer for ML-DSA-65 and
+        // X25519MLKEM768. With an older libcrypto everything still links, and
+        // the engine refuses every signature and DRM check at runtime.
+        linux: Link {
+            c_sources: ["native/og_crypto.c"]
+            c_flags: ["-O2"]
+            libs: ["crypto"]
+        }
+        // OpenSSL is not wired into the macOS and Windows builds yet, so those
+        // use a placeholder that refuses everything.
+        macos: Link {
+            c_sources: ["native/og_crypto_none.c"]
+            c_flags: ["-O2"]
+        }
+        windows: Link {
+            c_sources: ["native/og_crypto_none.c"]
+            c_flags: ["-O2"]
+        }
+    }
+}
