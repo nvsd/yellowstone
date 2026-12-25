@@ -696,19 +696,43 @@ priv fn net_get(url: str) -> str needs { og_engine.native.Http } {
 }
 
 // Live network checks. They only run when OG_NET_TESTS=1 (set in CI), so the
-// normal test run needs no internet.
-test "http live: real download works and bad certificates are refused" {
+// normal test run needs no internet. One host per test, so a slow host cannot
+// push the others past the test time limit.
+priv fn net_on() -> bool needs { std.sys.Env } {
+    (std.sys.Env.var("OG_NET_TESTS") ?? "") == "1"
+}
+
+test "http live: real download works and the size cap holds" {
     provide { std.sys.Host, og_engine.native.Http } {
-        let on = (std.sys.Env.var("OG_NET_TESTS") ?? "") == "1"
-        if on {
+        if net_on() {
             let good = "https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh"
             assert net_get(good) == "ok"
             let small = try { og_engine.http.get(good, "", 10u64, 0u64)?; "fit" } catch { og_engine.http.HttpError.TooLarge => "toolarge", _ => "other" }
             assert small == "toolarge"
-            assert net_get("https://self-signed.badssl.com/") == "network"
-            assert net_get("https://expired.badssl.com/") == "network"
-            assert net_get("https://wrong.host.badssl.com/") == "network"
-            assert net_get("https://untrusted-root.badssl.com/") == "network"
         }
+    }
+}
+
+test "http live: self-signed certificate is refused" {
+    provide { std.sys.Host, og_engine.native.Http } {
+        if net_on() { assert net_get("https://self-signed.badssl.com/") == "network" }
+    }
+}
+
+test "http live: expired certificate is refused" {
+    provide { std.sys.Host, og_engine.native.Http } {
+        if net_on() { assert net_get("https://expired.badssl.com/") == "network" }
+    }
+}
+
+test "http live: certificate for the wrong host is refused" {
+    provide { std.sys.Host, og_engine.native.Http } {
+        if net_on() { assert net_get("https://wrong.host.badssl.com/") == "network" }
+    }
+}
+
+test "http live: untrusted root certificate is refused" {
+    provide { std.sys.Host, og_engine.native.Http } {
+        if net_on() { assert net_get("https://untrusted-root.badssl.com/") == "network" }
     }
 }

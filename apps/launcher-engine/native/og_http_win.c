@@ -63,7 +63,7 @@ int64_t og_http_get(const uint8_t *url, size_t url_len, const uint8_t *token, si
         protocols = WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
         if (!WinHttpSetOption(session, WINHTTP_OPTION_SECURE_PROTOCOLS, &protocols, sizeof(protocols))) goto done;
     }
-    WinHttpSetTimeouts(session, 15000, 15000, 30000, 30000);
+    WinHttpSetTimeouts(session, 10000, 10000, 20000, 20000);
     conn = WinHttpConnect(session, host, uc.nPort, 0);
     if (!conn) goto done;
     req = WinHttpOpenRequest(conn, L"GET", path, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
