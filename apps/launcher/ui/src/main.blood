@@ -52,10 +52,10 @@ pub fn apply_variant(mut s: State, variant: str) {
     }
 }
 
-/// Where downloaded cover art is kept: `OG_ART_DIR`, else `og-art` in the working folder.
+/// Where downloaded cover art is kept: `OG_ART_DIR`, else the per-user cache folder.
 priv fn art_dir() -> str needs { std.sys.Env } {
     let d = std.sys.Env.var("OG_ART_DIR") ?? ""
-    if d.len() > 0 { d } else { "og-art" }
+    if d.len() > 0 { d } else { default_art_dir() }
 }
 
 priv fn shot(path: str, page: u64, dark: bool, variant: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, og_engine.native.Http } {
