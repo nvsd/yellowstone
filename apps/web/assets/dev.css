@@ -148,3 +148,6 @@
 .dp-banner a{color:var(--text-primary);text-decoration:underline}
 .dp-foot span{min-width:0}
 .dp-all{user-select:all}
+.dp-block{display:block}
+.dp-strip__masked{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+span.btn[aria-disabled]{cursor:not-allowed}
