@@ -13,15 +13,17 @@ Package {
             c_flags: ["-O2"]
             libs: ["crypto", "curl"]
         }
-        // OpenSSL is not wired into the macOS and Windows builds yet, so those
-        // use a placeholder that refuses everything.
+        // OpenSSL is not wired into the macOS and Windows builds yet, so crypto
+        // there is a placeholder that refuses everything. HTTPS on Windows uses
+        // WinHTTP (the operating system's TLS); macOS has no transport yet.
         macos: Link {
             c_sources: ["native/og_crypto_none.c", "native/og_http_none.c"]
             c_flags: ["-O2"]
         }
         windows: Link {
-            c_sources: ["native/og_crypto_none.c", "native/og_http_none.c"]
+            c_sources: ["native/og_crypto_none.c", "native/og_http_win.c"]
             c_flags: ["-O2"]
+            libs: ["winhttp"]
         }
     }
 }
