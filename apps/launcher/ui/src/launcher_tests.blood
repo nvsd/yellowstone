@@ -284,3 +284,57 @@ test "redeem formats keys and never grants; sign-in validates and masks" {
         }
     }
 }
+
+priv fn install_body(tmp: str) -> bool needs { std.sys.Fs, std.sys.Clock, og_engine.native.Http, og_engine.native.Ossl } fails { og_engine.install.InstallError, std.sys.IoError, std.Malformed } {
+    let depot = "${tmp}/depot"
+    let files: Vec<og_engine.install.SampleFile> = [og_engine.install.SampleFile { path: "bin/game", executable: true, parts: ["AAAA", "BBBB", "CCCC"] }]
+    let s = State.new()
+    s.src = Sources { depot: depot.clone(), library: "${tmp}/library" }
+    // Paper Kingdoms (index 3) is owned and not installed in the sample library.
+    let slug = s.eng.games[3].slug.clone()
+
+    // No publisher key: the engine is never asked and nothing installs.
+    let _ = on(mut s, Msg.Act(3), ui.Cmds.new<Msg>())
+    assert s.eng.games[3].state is .Queued
+    let _ = on(mut s, Msg.Act(1), ui.Cmds.new<Msg>())
+    let _ = on(mut s, Msg.Act(4), ui.Cmds.new<Msg>())
+    let n: u64 = 0
+    while pump(mut s) && n < 50 { n += 1 }
+    assert s.eng.games[3].sig_failed && s.eng.games[3].state is .NotInstalled
+    assert !std.sys.Fs.exists("${tmp}/library/${slug}")?
+
+    if !og_engine.trust.pq_ready() { return true }
+    let pk = og_engine.install.publish_sample(depot, slug, "main", s.eng.games[3].version, files)?
+
+    // A wrong key is refused by the engine and nothing is written.
+    let wrong = pk.clone()
+    wrong[0] = wrong[0] ^ 1u8
+    s.eng.games[3].publisher_pk = move wrong
+    s.eng.games[3].sig_failed = false
+    let _ = on(mut s, Msg.Act(3), ui.Cmds.new<Msg>())
+    n = 0
+    while pump(mut s) && n < 50 { n += 1 }
+    assert s.eng.games[3].sig_failed && !(s.eng.games[3].state is .Ready)
+    assert !std.sys.Fs.exists("${tmp}/library/${slug}")?
+
+    // The right key installs, and only the engine's verify makes it Ready.
+    s.eng.games[3].publisher_pk = move pk
+    s.eng.games[3].sig_failed = false
+    let _ = on(mut s, Msg.Act(3), ui.Cmds.new<Msg>())
+    n = 0
+    while pump(mut s) && n < 50 { n += 1 }
+    assert s.eng.games[3].state is .Ready && !s.eng.games[3].sig_failed
+    assert std.sys.Fs.read_text("${tmp}/library/${slug}/bin/game")? == "AAAABBBBCCCC"
+    assert og_engine.queue.index_of(s.eng.q, slug).is_none()
+    true
+}
+
+test "download worker installs through the engine and refuses unverified builds" {
+    provide { std.sys.Host, og_engine.native.Http, og_engine.native.Ossl } {
+        let tmp = std.r#test.TempDir.with_prefix("og-launcher")?
+        let dir = tmp.path()
+        let ok = try { install_body(dir)? } catch { _ => false }
+        tmp.close_quiet()
+        assert ok
+    }
+}
