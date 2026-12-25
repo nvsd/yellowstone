@@ -39,9 +39,10 @@ static char *og_cstr(const uint8_t *p, size_t n) {
     return s;
 }
 
-int64_t og_http_get(const uint8_t *url, size_t url_len, const uint8_t *token, size_t token_len,
-                    uint64_t max_bytes_per_sec, uint8_t *out, size_t out_cap,
-                    uint32_t *status_out, uint8_t *location_out, size_t location_cap) {
+static int64_t og_http_do(int is_post, const uint8_t *url, size_t url_len, const uint8_t *token, size_t token_len,
+                          const uint8_t *body, size_t body_len,
+                          uint64_t max_bytes_per_sec, uint8_t *out, size_t out_cap,
+                          uint32_t *status_out, uint8_t *location_out, size_t location_cap) {
     if (status_out) *status_out = 0;
     if (location_cap) location_out[0] = 0;
     if (url_len < 9 || url_len > 4096 || memcmp(url, "https://", 8) != 0) return -3;
@@ -56,6 +57,11 @@ int64_t og_http_get(const uint8_t *url, size_t url_len, const uint8_t *token, si
         if (auth) { strcpy(auth, "Authorization: Bearer "); strcat(auth, tok); headers = curl_slist_append(NULL, auth); }
         free(tok);
         if (!headers) { free(auth); free(curl_url); return -4; }
+    }
+    if (is_post) {
+        struct curl_slist *more = curl_slist_append(headers, "Content-Type: application/json");
+        if (!more) { curl_slist_free_all(headers); free(auth); free(curl_url); return -4; }
+        headers = more;
     }
     CURL *c = curl_easy_init();
     if (!c) { curl_slist_free_all(headers); free(auth); free(curl_url); return -4; }
@@ -74,6 +80,11 @@ int64_t og_http_get(const uint8_t *url, size_t url_len, const uint8_t *token, si
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, og_write);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, &sink);
     if (headers) curl_easy_setopt(c, CURLOPT_HTTPHEADER, headers);
+    if (is_post) {
+        curl_easy_setopt(c, CURLOPT_POST, 1L);
+        curl_easy_setopt(c, CURLOPT_POSTFIELDS, (const char *)(body_len ? body : (const uint8_t *)""));
+        curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)body_len);
+    }
     if (max_bytes_per_sec > 0) curl_easy_setopt(c, CURLOPT_MAX_RECV_SPEED_LARGE, (curl_off_t)max_bytes_per_sec);
     CURLcode rc = curl_easy_perform(c);
     int64_t result;
@@ -96,4 +107,19 @@ int64_t og_http_get(const uint8_t *url, size_t url_len, const uint8_t *token, si
     free(auth);
     free(curl_url);
     return result;
+}
+
+int64_t og_http_get(const uint8_t *url, size_t url_len, const uint8_t *token, size_t token_len,
+                    uint64_t max_bytes_per_sec, uint8_t *out, size_t out_cap,
+                    uint32_t *status_out, uint8_t *location_out, size_t location_cap) {
+    return og_http_do(0, url, url_len, token, token_len, NULL, 0, max_bytes_per_sec, out, out_cap, status_out, location_out, location_cap);
+}
+
+// POST with a JSON body (Content-Type: application/json). Same rules and
+// return values as og_http_get.
+int64_t og_http_post(const uint8_t *url, size_t url_len, const uint8_t *token, size_t token_len,
+                     const uint8_t *body, size_t body_len, uint8_t *out, size_t out_cap,
+                     uint32_t *status_out, uint8_t *location_out, size_t location_cap) {
+    if (body_len > 1048576) return -3;
+    return og_http_do(1, url, url_len, token, token_len, body, body_len, 0, out, out_cap, status_out, location_out, location_cap);
 }
