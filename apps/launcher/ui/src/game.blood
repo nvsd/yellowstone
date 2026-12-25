@@ -1,84 +1,270 @@
-/// Game page: art, description, install controls, patch notes and the purchase tray.
+/// Game page: screenshot viewer, description, install controls, patch notes and reviews on the
+/// left; the purchase tray with its five states, details and the Discord card on the right.
 namespace launcher
+
+/// Screenshots per game until real media arrives from the catalog.
+pub const SHOTS: u64 = 4
+
+pub struct PatchNote {
+    version: str
+    date: str
+    text: str
+}
+
+/// The latest note is the game's own; the older two are sample entries until the catalog
+/// returns changelogs (GET /api/games/{slug}).
+pub fn patch_notes(g: Game) -> Vec<PatchNote> {
+    let out: Vec<PatchNote> = []
+    out.push(PatchNote { version: g.version.clone(), date: g.updated.clone(), text: g.note.clone() })
+    out.push(PatchNote { version: "1.4.0", date: "Dec 2", text: "Adds a Linux build and four-player shared sessions." })
+    out.push(PatchNote { version: "1.3.5", date: "Nov 9", text: "Save files load twice as fast. Controller glyphs for handhelds." })
+    out
+}
+
+pub struct Review {
+    who: str
+    good: bool
+    when: str
+    text: str
+}
+
+/// Sample reviews until GET /api/games/{slug}/reviews is wired.
+pub fn sample_reviews() -> Vec<Review> {
+    let out: Vec<Review> = []
+    out.push(Review { who: "marrow", good: true, when: "Dec 20", text: "Played it through twice. The patch cadence is quick and the developer answers on Discord." })
+    out.push(Review { who: "quillfeather", good: true, when: "Dec 14", text: "Runs well on a handheld at 40 fps. Small download thanks to the delta patches." })
+    out.push(Review { who: "tobias-k", good: false, when: "Dec 6", text: "Good ideas, but the late game needs more variety." })
+    out
+}
+
+priv fn licence(g: Game) -> str { if g.drm_free { "DRM-free" } else { "Platform licence" } }
+
+priv fn shot_viewer(mut v: ui.View<Msg>, s: State, i: u64, t: Tok) {
+    v.col("shots", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+        cover(mut v, "big", i + s.shot * 3, "", .Fill, 340.0)
+        v.row("strip", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+            for k in 0..SHOTS {
+                let on_now = k == s.shot
+                let frame = v.style(ui.Style { border_w: 2.0, border: .Some(if on_now { t.inverse } else { t.tray }), hover_border: .Some(t.border_strong), radius: 11.0, pad: ui.Insets.all(2.0) })
+                v.row_ix(k, ui.Box { w: .Fixed(104.0), style: frame }) { mut v =>
+                    v.on_click(Msg.Shot(k))
+                    cover(mut v, "c", i + k * 3, "", .Fill, 52.0)
+                }
+            }
+            v.space()
+            txt(mut v, "pos", "${s.shot + 1}/${SHOTS}", 12.0, ui.FACE_TABULAR_MONO, t.text3)
+            icon_button(mut v, "prev", .Back, false, t, Msg.ShotStep(false))
+            icon_button(mut v, "next", .Forward, false, t, Msg.ShotStep(true))
+        }
+    }
+}
+
+priv fn step(mut v: ui.View<Msg>, key: str, label: str, done: bool, now: bool, t: Tok) {
+    v.row(key, ui.Box { h: .Fixed(24.0), gap: 8.0, align: .Center }) { mut v =>
+        let mark = if done { ui.Style { bg: .Some(t.ok), corners: .Capsule } } else if now { ui.Style { bg: .Some(t.warn), corners: .Capsule } } else { ui.Style { border_w: 1.5, border: .Some(t.idle), corners: .Capsule } }
+        v.rect("dot", ui.Box { w: .Fixed(8.0), h: .Fixed(8.0), style: v.style(mark) })
+        txt(mut v, "l", label, 13.0, if now { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if done || now { t.text } else { t.text3 })
+    }
+}
+
+/// Purchase tray: not owned paid, not owned free, pending, failed, owned.
+priv fn purchase_tray(mut v: ui.View<Msg>, s: State, i: u64, g: Game, t: Tok) {
+    let offline = s.eng.offline_mode
+    let head = if g.owned { "IN YOUR LIBRARY" } else if g.pending { "WAITING FOR PAYMENT" } else if g.checkout_failed { "CHECKOUT NOT COMPLETED" } else { "GET THIS GAME" }
+    let color = if g.owned { t.ok } else if g.pending { t.warn } else if g.checkout_failed { t.danger } else { t.info }
+    v.col("buy", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+        tray_head(mut v, head, color, if g.owned { "v${g.version}" } else { "" }, t)
+        v.col("card", ui.Box { gap: 8.0, style: v.style(card_style(t)) }) { mut v =>
+            if g.owned {
+                v.row("h", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    txt(mut v, "t", "${g.title} is yours", 16.0, ui.FACE_MEDIUM, t.text)
+                    v.space()
+                    state_badge(mut v, "state", g.state, t)
+                }
+                para(mut v, "d", if g.sig_failed { "The build's signature did not verify, so nothing was written. Try again." } else if g.drm_free { "This build is DRM-free. It runs without the launcher once installed." } else { "This build uses a platform licence. Your ticket is kept on this device for offline play." }, 13.0, if g.sig_failed { t.danger } else { t.text2 })
+            } else if g.pending {
+                txt(mut v, "t", "Finish checkout in your browser", 16.0, ui.FACE_MEDIUM, t.text)
+                para(mut v, "d", "${g.developer}'s checkout opened in your browser. The launcher checks every few seconds and adds the game as soon as they confirm.", 13.0, t.text2)
+                step(mut v, "s1", "Intent created", true, false, t)
+                step(mut v, "s2", "Checkout opened", true, false, t)
+                step(mut v, "s3", "Waiting for confirmation", false, true, t)
+            } else if g.checkout_failed {
+                txt(mut v, "t", "Checkout was cancelled or expired", 16.0, ui.FACE_MEDIUM, t.text)
+                para(mut v, "d", "You have not been charged by Open Games. You can start checkout again at any time.", 13.0, t.text2)
+                price(mut v, "price", g, 16.0, t)
+            } else {
+                price(mut v, "price", g, 22.0, t)
+                para(mut v, "d", if g.price_cents == 0 { "Free to claim. It is added to your library at once." } else { "Buy opens ${g.developer}'s checkout in your browser. Open Games never sees your card." }, 13.0, t.text2)
+            }
+        }
+        v.row("foot", ui.Box { gap: 6.0 }) { mut v =>
+            if g.owned {
+                action_button(mut v, "act", i, g, offline, .Fill, 44.0, t)
+                icon_button(mut v, "more", .More, false, t, Msg.Menu(i))
+            } else if offline {
+                button_disabled(mut v, "act", "Unavailable offline", primary_style(t), .Fill, 44.0)
+            } else if g.pending {
+                button(mut v, "reopen", "Reopen checkout", primary_style(t), .Fill, 44.0, Msg.Act(i))
+                button(mut v, "cancel", "Cancel", secondary_style(t), .Fill, 44.0, Msg.CancelPending(i))
+            } else if g.checkout_failed {
+                button(mut v, "retry", "Try again", primary_style(t), .Fill, 44.0, Msg.RetryCheckout(i))
+                button(mut v, "dismiss", "Dismiss", secondary_style(t), .Fill, 44.0, Msg.CancelPending(i))
+            } else {
+                button(mut v, "act", if g.price_cents == 0 { "Claim" } else { "Buy" }, primary_style(t), .Fill, 44.0, Msg.Act(i))
+                button(mut v, "redeem", "Redeem a key", secondary_style(t), .Fill, 44.0, Msg.Go(.Store))
+            }
+        }
+    }
+}
+
+priv fn details_tray(mut v: ui.View<Msg>, g: Game, t: Tok) {
+    v.col("details", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+        tray_head(mut v, "DETAILS", t.idle, "", t)
+        v.col("card", ui.Box { gap: 2.0, style: v.style(ui.Style { pad: ui.Insets.xy(16.0, 10.0), ..card_style(t) }) }) { mut v =>
+            spec_row(mut v, "dev", "Developer", g.developer, false, t)
+            spec_row(mut v, "os", "Runs on", os_text(g), false, t)
+            if g.download_mb > 0 { spec_row(mut v, "dl", "Download size", size_text(g.download_mb), true, t) }
+            spec_row(mut v, "size", "Installed size", size_text(g.size_mb), true, t)
+            spec_row(mut v, "drm", "DRM", licence(g), false, t)
+            spec_row(mut v, "ver", "Latest build", g.version, true, t)
+            if g.rating > 0 { spec_row(mut v, "rating", "Reviews", "${g.rating}% positive", true, t) }
+        }
+    }
+}
+
+priv fn discord_card(mut v: ui.View<Msg>, i: u64, g: Game, linked: bool, t: Tok) {
+    v.col("discord", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+        tray_head(mut v, "COMMUNITY", t.violet, "", t)
+        v.row("row", ui.Box { gap: 10.0, align: .Center, style: v.style(row_style(t)) }) { mut v =>
+            v.col("c", ui.Box { gap: 2.0 }) { mut v =>
+                txt(mut v, "t", "${g.title} on Discord", 14.0, ui.FACE_MEDIUM, t.text)
+                txt(mut v, "d", if linked { "Your owner role syncs automatically" } else { "Owners get a role when Discord is linked" }, 12.0, ui.FACE_REGULAR, t.text2)
+            }
+            button(mut v, "join", "Join", secondary_style(t), .Fixed(72.0), 32.0, Msg.OpenDiscord(i))
+        }
+    }
+}
+
+priv fn review_row(mut v: ui.View<Msg>, k: u64, who: str, good: bool, when: str, text: str, mine: bool, t: Tok) {
+    v.col_ix(k, ui.Box { gap: 6.0, style: v.style(row_style(t)) }) { mut v =>
+        v.row("h", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            tile(mut v, "av", k + 2, 24.0)
+            txt(mut v, "who", who, 14.0, ui.FACE_MEDIUM, t.text)
+            badge(mut v, "verdict", if good { "Recommends" } else { "Doesn't recommend" }, if good { t.ok } else { t.danger }, t)
+            v.space()
+            txt(mut v, "when", when, 12.0, ui.FACE_TABULAR_MONO, t.text3)
+            if mine { button(mut v, "edit", "Edit your review", secondary_style(t), .Hug, 28.0, Msg.EditReview) }
+        }
+        para(mut v, "text", text, 13.0, t.text2)
+    }
+}
+
+priv fn reviews_tray(mut v: ui.View<Msg>, s: State, g: Game, t: Tok) {
+    let list = sample_reviews()
+    let posted = s.review_for == g.slug && s.review_text.len() > 0
+    v.col("reviews", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+        tray_head(mut v, "REVIEWS", t.info, "${list.len() + (if posted { 1 } else { 0 })}", t)
+        if !g.owned {
+            v.row("locked", ui.Box { h: .Fixed(44.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                txt(mut v, "t", "You can review ${g.title} once it is in your library.", 13.0, ui.FACE_REGULAR, t.text3)
+            }
+        } else if posted && !s.review_editing {
+            review_row(mut v, 90, "${s.eng.user} (you)", s.review_rec, "Today", s.review_text, true, t)
+        } else {
+            v.col("form", ui.Box { gap: 10.0, style: v.style(card_style(t)) }) { mut v =>
+                v.row("h", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    txt(mut v, "t", if posted { "Edit your review" } else { "Write a review" }, 14.0, ui.FACE_MEDIUM, t.text)
+                    v.space()
+                    chip(mut v, "yes", "Recommend", s.review_rec, t, Msg.ReviewRec(true))
+                    chip(mut v, "no", "Don't recommend", !s.review_rec, t, Msg.ReviewRec(false))
+                }
+                let fs = v.style(ui.Style { bg: .Some(t.sunken), radius: 8.0, color: .Some(if s.review_text.len() == 0 { t.text3 } else { t.text }) })
+                v.field("text", "What should other players know?", s.review_text, ui.FieldSpec { h: .Fixed(36.0), font: .Some(ui.Font.sized(14.0, ui.FACE_REGULAR)), style: fs }) { move value => Msg.ReviewText { value: move value } }
+                v.row("f", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    txt(mut v, "n", "Reviews are public and show your display name.", 12.0, ui.FACE_REGULAR, t.text3)
+                    v.space()
+                    if s.review_text.len() == 0 {
+                        button_disabled(mut v, "post", if posted { "Save review" } else { "Post review" }, primary_style(t), .Fixed(132.0), 36.0)
+                    } else {
+                        button(mut v, "post", if posted { "Save review" } else { "Post review" }, primary_style(t), .Fixed(132.0), 36.0, Msg.PostReview)
+                    }
+                }
+            }
+        }
+        for k in 0..list.len() { review_row(mut v, k, list[k].who, list[k].good, list[k].when, list[k].text, false, t) }
+    }
+}
+
+priv fn install_tray(mut v: ui.View<Msg>, s: State, i: u64, g: Game, t: Tok) {
+    let e = s.eng
+    let four = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
+    v.col("install", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+        tray_head(mut v, "THIS INSTALL", t.idle, "", t)
+        v.grid("stats", ui.Box { gap: 6.0 }, four) { mut v =>
+            mini_stat(mut v, "ver", "Installed version", "v${g.version}", t)
+            mini_stat(mut v, "size", "Size on disk", size_text(g.size_mb), t)
+            mini_stat(mut v, "chan", "Channel", g.channel, t)
+            mini_stat(mut v, "run", "Last run", if e.crash_code != 0 && e.crash_game == i { "exit ${e.crash_code}" } else { "exit 0" }, t)
+        }
+        v.row("chan", ui.Box { gap: 6.0, align: .Center, style: v.style(row_style(t)) }) { mut v =>
+            v.col("l", ui.Box { gap: 2.0 }) { mut v =>
+                txt(mut v, "t", "Channel", 14.0, ui.FACE_MEDIUM, t.text)
+                txt(mut v, "h", "Beta builds arrive earlier and may be unstable", 13.0, ui.FACE_REGULAR, t.text2)
+            }
+            chip(mut v, "main", "main", g.channel != "beta", t, Msg.Channel(i, 0))
+            chip(mut v, "beta", "beta", g.channel == "beta", t, Msg.Channel(i, 1))
+        }
+        v.row("row", ui.Box { gap: 6.0 }) { mut v =>
+            button(mut v, "verify", "Verify and repair", secondary_style(t), .Fill, 36.0, Msg.Verify(i))
+            button(mut v, "uninstall", "Uninstall", secondary_style(t), .Fill, 36.0, Msg.Uninstall(i))
+            if e.crash_code != 0 && e.crash_game == i { button(mut v, "crash", "View crash report", secondary_style(t), .Fill, 36.0, Msg.CrashOpen) }
+        }
+    }
+}
 
 pub fn draw_game(s: State, t: Tok, mut v: ui.View<Msg>) {
     let i = s.game
     let e = s.eng
+    if i >= e.games.len() {
+        txt(mut v, "missing", "This game is no longer in the catalog.", 14.0, ui.FACE_REGULAR, t.text2)
+        return
+    }
     let g = e.games[i]
-    let offline = e.offline_mode
-    v.row("top", ui.Box { gap: 24.0 }) { mut v =>
+    v.row("top", ui.Box { gap: 16.0 }) { mut v =>
         v.col("left", ui.Box { gap: 16.0 }) { mut v =>
-            cover(mut v, "cover", i, "", .Fill, 280.0)
-            txt(mut v, "title", g.title, 28.0, ui.FACE_MEDIUM, t.text)
-            v.row("by", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                txt(mut v, "dev", g.developer, 14.0, ui.FACE_REGULAR, t.text2)
-                tag(mut v, "tags", g.tags, t)
-                tag(mut v, "lic", if g.drm_free { "DRM-free" } else { "Platform licence" }, t)
-            }
-            para(mut v, "blurb", g.blurb, 14.0, t.text)
-            if g.owned && !(g.state is .NotInstalled) {
-                let four = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
-                v.grid("stats", ui.Box { gap: 6.0 }, four) { mut v =>
-                    mini_stat(mut v, "ver", "Installed version", "v${g.version}", t)
-                    mini_stat(mut v, "size", "Size on disk", size_text(g.size_mb), t)
-                    mini_stat(mut v, "chan", "Channel", g.channel, t)
-                    mini_stat(mut v, "run", "Last run", if e.crash_code != 0 && e.crash_game == i { "exit ${e.crash_code}" } else { "exit 0" }, t)
+            shot_viewer(mut v, s, i, t)
+            v.col("about", ui.Box { gap: 10.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                txt(mut v, "title", g.title, 28.0, ui.FACE_MEDIUM, t.text)
+                v.row("by", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    txt(mut v, "dev", "by ${g.developer}", 14.0, ui.FACE_REGULAR, t.text2)
+                    tag(mut v, "tags", g.tags, t)
+                    tag(mut v, "lic", licence(g), t)
+                    tag(mut v, "os", os_text(g), t)
                 }
-                v.col("install", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
-                    tray_head(mut v, "THIS INSTALL", t.idle, "", t)
-                    v.row("chan", ui.Box { gap: 6.0, align: .Center, style: v.style(row_style(t)) }) { mut v =>
-                        v.col("l", ui.Box { gap: 2.0 }) { mut v =>
-                            txt(mut v, "t", "Channel", 14.0, ui.FACE_MEDIUM, t.text)
-                            txt(mut v, "h", "Beta builds arrive earlier and may be unstable", 13.0, ui.FACE_REGULAR, t.text2)
-                        }
-                        chip(mut v, "main", "main", g.channel != "beta", t, Msg.Channel(i, 0))
-                        chip(mut v, "beta", "beta", g.channel == "beta", t, Msg.Channel(i, 1))
-                    }
-                    v.row("row", ui.Box { gap: 6.0 }) { mut v =>
-                        button(mut v, "verify", "Verify and repair", secondary_style(t), .Fill, 36.0, Msg.Verify(i))
-                        button(mut v, "uninstall", "Uninstall", secondary_style(t), .Fill, 36.0, Msg.Uninstall(i))
-                        if e.crash_code != 0 && e.crash_game == i { button(mut v, "crash", "View crash report", secondary_style(t), .Fill, 36.0, Msg.CrashOpen) }
-                    }
-                }
+                para(mut v, "blurb", g.blurb, 14.0, t.text)
             }
+            if g.owned && !(g.state is .NotInstalled) { install_tray(mut v, s, i, g, t) }
             v.col("notes", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
-                tray_head(mut v, "PATCH NOTES", t.warn, "", t)
-                v.col("row", ui.Box { gap: 4.0, style: v.style(row_style(t)) }) { mut v =>
-                    v.row("h", ui.Box { gap: 8.0, align: .Center }) { mut v =>
-                        txt(mut v, "v", "v${g.version}", 13.0, ui.FACE_TABULAR_MONO, t.text)
-                        badge(mut v, "latest", "Latest", t.ok, t)
-                        v.space()
-                        txt(mut v, "ch", g.channel, 12.0, ui.FACE_TABULAR_MONO, t.text3)
+                tray_head(mut v, "PATCH NOTES", t.warn, "channel: ${g.channel}", t)
+                let notes = patch_notes(g)
+                for k in 0..notes.len() {
+                    v.col_ix(k, ui.Box { gap: 4.0, style: v.style(row_style(t)) }) { mut v =>
+                        v.row("h", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            txt(mut v, "v", notes[k].version, 13.0, ui.FACE_TABULAR_MONO, t.text)
+                            if k == 0 { badge(mut v, "latest", "Latest", t.ok, t) }
+                            v.space()
+                            txt(mut v, "d", notes[k].date, 12.0, ui.FACE_TABULAR_MONO, t.text3)
+                        }
+                        para(mut v, "n", notes[k].text, 13.0, t.text2)
                     }
-                    para(mut v, "n", g.note, 13.0, t.text2)
                 }
             }
+            reviews_tray(mut v, s, g, t)
         }
-        v.col("buy", ui.Box { w: .Fixed(320.0), gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
-            tray_head(mut v, if g.owned { "IN YOUR LIBRARY" } else { "GET THIS GAME" }, if g.owned { t.ok } else { t.info }, "", t)
-            v.col("card", ui.Box { gap: 4.0, style: v.style(card_style(t)) }) { mut v =>
-                if g.owned {
-                    v.row("st", ui.Box { h: .Fixed(32.0), align: .Center }) { mut v => state_badge(mut v, "state", g.state, t) }
-                } else {
-                    price(mut v, "price", g, 22.0, t)
-                    if g.pending {
-                        v.row("pend", ui.Box { h: .Fixed(32.0), align: .Center }) { mut v => badge(mut v, "b", "Waiting for checkout in your browser", t.warn, t) }
-                    }
-                }
-                spec_row(mut v, "dev", "Developer", g.developer, false, t)
-                spec_row(mut v, "os", "Runs on", os_text(g), false, t)
-                spec_row(mut v, "size", "Installed size", size_text(g.size_mb), true, t)
-                spec_row(mut v, "ver", "Latest build", g.version, true, t)
-                spec_row(mut v, "drm", "Licence", if g.drm_free { "DRM-free" } else { "Platform licence" }, false, t)
-            }
-            v.row("foot", ui.Box { gap: 6.0 }) { mut v =>
-                if g.pending {
-                    button(mut v, "reopen", "Reopen checkout", primary_style(t), .Fill, 44.0, Msg.Act(i))
-                    button(mut v, "cancel", "Cancel", secondary_style(t), .Fill, 44.0, Msg.CancelPending(i))
-                } else {
-                    action_button(mut v, "act", i, g, offline, .Fill, 44.0, t)
-                }
-            }
+        v.col("right", ui.Box { w: .Fixed(340.0), gap: 12.0 }) { mut v =>
+            purchase_tray(mut v, s, i, g, t)
+            details_tray(mut v, g, t)
+            if g.discord_invite.len() > 0 { discord_card(mut v, i, g, e.discord_linked, t) }
         }
     }
 }
