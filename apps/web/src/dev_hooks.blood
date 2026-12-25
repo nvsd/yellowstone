@@ -1,0 +1,356 @@
+/// Developer portal: the webhook log (`/dev/g/{slug}/webhooks`) and Discord
+/// (`/dev/g/{slug}/discord`).
+namespace og.web
+
+/// A webhook address safe to show: the host and path prefix, with the secret part hidden.
+pub fn mask_hook(url: str) -> str {
+    if url.len() == 0 { return "Not set" }
+    if url.starts_with("https://discord.com/api/webhooks/") { return "discord.com/api/webhooks/••••" }
+    let rest: str = if url.starts_with("https://") { url[8..url.len()].clone() } else { url.clone() }
+    let end: u64 = rest.len()
+    for i in 0..rest.len() {
+        if rest.byte(i) == '/' && i < end { end = i }
+    }
+    "${rest[0..end]}/••••"
+}
+
+priv fn delivery_ok(d: Delivery) -> bool {
+    d.status >= 200 && d.status < 300
+}
+
+priv fn result_dot(d: Delivery) -> str {
+    if delivery_ok(d) { dp_dot("ok") } else if d.status == 409 { dp_dot("warn") } else { dp_dot("danger") }
+}
+
+priv fn summary_card(label: str, kind: str, state: str, line: str, value: str) -> str {
+    dp_tray(label, kind, state, "<div class='card'><div class='t-small muted'>${line}</div><div class='mono truncate dp-sm dp-gap'>${esc(value)}</div></div>", "")
+}
+
+/// The delivery log card for one tab. `tab` is `payments`, `bugs` or `releases`;
+/// `filter` is `all`, `ok` or `fail`.
+pub fn delivery_log(slug: str, tab: str, filter: str, all: Vec<Delivery>) -> str {
+    let base: str = "/dev/g/${enc(slug)}/webhooks"
+    let here: str = "${base}?tab=${tab}&amp;filter=${filter}"
+    let incoming: bool = tab == "payments"
+    let s: str = "<div class='card card--flush'><div class='dp-strip-top'>"
+    s.push(dp_seg("Kind", [("${base}?tab=payments&filter=${filter}", "Payments"), ("${base}?tab=bugs&filter=${filter}", "Bug reports"), ("${base}?tab=releases&filter=${filter}", "Release notes")], "${base}?tab=${tab}&filter=${filter}"))
+    s.push("<span class='dp-sp'></span>")
+    s.push(dp_seg("Result", [("${base}?tab=${tab}&filter=all", "All"), ("${base}?tab=${tab}&filter=ok", "Delivered"), ("${base}?tab=${tab}&filter=fail", "Failed")], "${base}?tab=${tab}&filter=${filter}"))
+    s.push("</div>")
+    let rows: str = ""
+    for d in all {
+        if filter == "ok" && !delivery_ok(d) { continue }
+        if filter == "fail" && delivery_ok(d) { continue }
+        let sig: str = if !incoming { "" } else if d.signature == "valid" { "<td>${badge("active", "Valid")}</td>" } else { "<td>${badge("failed", "Invalid")}</td>" }
+        let open: str = "${here}&amp;delivery=${enc(d.id)}"
+        let act: str = if !incoming && !delivery_ok(d) {
+            "<form action='${base}/redeliver' method='post'><input type='hidden' name='id' value='${esc(d.id)}'><input type='hidden' name='tab' value='${tab}'><button class='btn btn--sm' type='submit'>Redeliver</button></form>"
+        } else {
+            "<a class='icon-btn icon-btn--sm icon-btn--ghost' href='${open}' aria-label='Details of ${esc(d.event)} at ${esc(d.at)}'><span class='i i-chevron-right' aria-hidden='true'></span></a>"
+        }
+        rows.push("<tr><td class='mono dp-nowrap'>${esc(d.at)}</td><td class='mono'><a class='dp-rowlink' href='${open}'>${esc(d.event)}</a></td><td class='mono dp-nowrap'>${esc(d.subject)}</td>${sig}<td class='num'>${d.status}</td><td><span class='dp-result dp-nowrap'>${result_dot(d)}${esc(d.result)}</span></td><td class='num dp-nowrap'>${dp_num(d.ms)} ms</td><td class='dp-right'>${act}</td></tr>")
+    }
+    if rows.len() == 0 {
+        let why: str = if all.len() == 0 { "No deliveries yet." } else { "No deliveries match this filter." }
+        s.push("<div class='dp-empty'><div>${why}</div></div></div>")
+        return s
+    }
+    let sig_head: str = if incoming { "<th>Signature</th>" } else { "" }
+    s.push("<div class='table-wrap'><table class='table'><thead><tr><th>Time (UTC)</th><th>Event</th><th>${if incoming { "Intent" } else { "Subject" }}</th>${sig_head}<th class='num'>Status</th><th>Result</th><th class='num'>Time</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>")
+    s
+}
+
+pub fn delivery_drawer(slug: str, tab: str, filter: str, d: Delivery) -> str {
+    let base: str = "/dev/g/${enc(slug)}/webhooks"
+    let close: str = "${base}?tab=${tab}&filter=${filter}"
+    let incoming: bool = d.kind == "payments"
+    let rows: str = "${dp_kv("Direction", if incoming { "Incoming, from your server" } else { "Outgoing, to your endpoint" })}${dp_kv_mono("Time", "${d.at} UTC")}${dp_kv_mono("Response", "${d.status} in ${dp_num(d.ms)} ms")}${dp_kv("Result", esc(d.result))}"
+    if incoming {
+        rows.push(dp_kv("Signature", if d.signature == "valid" { badge("active", "Valid") } else { badge("failed", "Invalid") }))
+    } else {
+        rows.push(dp_kv_mono("Attempts", d.attempts))
+    }
+    let s: str = dp_tray("Delivery", "info", "", "<div class='card'><dl class='dp-kv'>${rows}</dl></div>", "")
+    s.push(dp_tray("Headers", "idle", "", "<pre class='dp-pre'>${esc(d.headers)}</pre>", ""))
+    let foot: str = if !incoming && !delivery_ok(d) {
+        "<div class='tray__foot'><span class='t-small muted'>Redelivery sends the same body again.</span><form action='${base}/redeliver' method='post'><input type='hidden' name='id' value='${esc(d.id)}'><input type='hidden' name='tab' value='${tab}'><button class='btn btn--sm' type='submit'><span class='i i-refresh' aria-hidden='true'></span>Redeliver</button></form></div>"
+    } else {
+        ""
+    }
+    s.push(dp_tray("Body", "violet", "", "<pre class='dp-pre'>${esc(d.body)}</pre>", foot))
+    dp_drawer(d.event, close, s)
+}
+
+/// `/dev/g/{slug}/webhooks`: `?tab=`, `?filter=`, `?delivery=`.
+pub fn dev_webhooks_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
+    let base: str = "/dev/g/${enc(slug)}/webhooks"
+    if ctx.user is .None { return need_login(base) }
+    let p: DevPage = dev_load(ctx, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let g: Game = p.g.clone()
+    let tab: str = query(req, "tab")
+    if tab != "bugs" && tab != "releases" { tab = "payments" }
+    let filter: str = query(req, "filter")
+    if filter != "ok" && filter != "fail" { filter = "all" }
+
+    let s: str = ""
+    let overlay: str = ""
+    let retrying: u64 = 0
+    let reported: bool = true
+    let log: Vec<Delivery> = []
+    try {
+        log = DevApi.deliveries(ctx.token, slug, tab)?
+        for d in DevApi.deliveries(ctx.token, slug, "bugs")? {
+            if !delivery_ok(d) { retrying += 1 }
+        }
+    } catch {
+        ApiError { .. } => { reported = false }
+    }
+    s.push("<div class='dp-grid dp-g3'>")
+    s.push(summary_card("Payment confirmations", "violet", if g.webhook_secret_set { badge("active", "Receiving") } else { badge("pending", "No secret") }, "Incoming, signed by you", "/api/dev/games/${g.slug}/webhooks"))
+    let bug_state: str = if g.support_webhook.len() == 0 { badge("queued", "Off") } else if retrying > 0 { badge("pending", "${retrying} retrying") } else { badge("active", "Healthy") }
+    s.push(summary_card("Bug reports", "warn", bug_state, "Outgoing, to your support URL", if g.support_webhook.len() > 0 { g.support_webhook } else { "Not set" }))
+    s.push(summary_card("Release notes", "info", if g.discord_release_webhook.len() > 0 { badge("active", "On") } else { badge("queued", "Off") }, "Outgoing, to Discord", mask_hook(g.discord_release_webhook)))
+    s.push("</div>")
+
+    if reported {
+        s.push(dp_tray("Delivery log", "info", "<span class='mono muted dp-sm'>Kept for 30 days</span>", delivery_log(slug, tab, filter, log), ""))
+        let open: str = query(req, "delivery")
+        for d in log {
+            if open.len() > 0 && d.id == open { overlay = delivery_drawer(slug, tab, filter, d) }
+        }
+    } else {
+        // The spec's own log read: payment confirmations only, without detail.
+        let basic: Vec<WebhookDelivery> = Backend.dev_deliveries(ctx.token, slug) catch {
+            ApiError { status, message } => return error_page(ctx, status, message)
+        }
+        let t: str = "<div class='card card--flush'>"
+        if basic.len() == 0 {
+            t.push("<div class='dp-empty'><div>No deliveries yet.</div></div>")
+        } else {
+            t.push("<div class='table-wrap'><table class='table'><thead><tr><th>Time</th><th>Event</th><th class='num'>Status</th><th>Result</th></tr></thead><tbody>")
+            for w in basic {
+                let ok: bool = w.status >= 200 && w.status < 300
+                t.push("<tr><td class='mono dp-nowrap'>${esc(w.at)}</td><td class='mono'>${esc(w.event)}</td><td class='num'>${w.status}</td><td><span class='dp-result'>${dp_dot(if ok { "ok" } else { "danger" })}${if ok { "Accepted" } else { "Rejected" }}</span></td></tr>")
+            }
+            t.push("</tbody></table></div>")
+        }
+        t.push("</div>")
+        s.push(dp_banner("idle", "This API reports payment confirmations only. Bug report and release note deliveries, headers and bodies are not reported yet."))
+        s.push(dp_tray("Delivery log", "info", "<span class='mono muted dp-sm'>Payments</span>", t, ""))
+    }
+    dev_frame(ctx, req, p, "/webhooks", "Webhooks", "Every webhook for this game: payment confirmations you send us, and the bug reports and release notes we send you.", "", s, overlay)
+}
+
+/// `POST .../webhooks/redeliver`: send a failed outgoing delivery again.
+pub fn dev_redeliver_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { DevApi } {
+    let base: str = "/dev/g/${enc(slug)}/webhooks"
+    if ctx.user is .None { return need_login(base) }
+    let form: Vec<(str, str)> = form_of(req)
+    let tab: str = if field(form, "tab") == "releases" { "releases" } else { "bugs" }
+    let back: str = "${base}?tab=${tab}"
+    DevApi.redeliver(ctx.token, slug, field(form, "id")) catch {
+        ApiError { message, .. } => return redirect_note(back, "err", message)
+    }
+    redirect_note(back, "ok", "Redelivery queued.")
+}
+
+// ---- Discord ----
+
+pub struct DiscordErrors {
+    pub server: str = ""
+    pub role: str = ""
+    pub hook: str = ""
+}
+
+priv fn id_row(id: str, name: str, label: str, value: str, err: str, help: str) -> str {
+    let bad: str = if err.len() > 0 { " aria-invalid='true'" } else { "" }
+    let line: str = if err.len() > 0 { "<span class='help help--error'>${esc(err)}</span>" } else { "<span class='help'>${help}</span>" }
+    "<div class='form__row'><label class='label' for='${id}'>${label}</label><input class='input input--mono' id='${id}' name='${name}' inputmode='numeric' value='${esc(value)}'${bad}>${line}</div>"
+}
+
+/// The Discord page body. `g` carries what to show in the form (saved, or as posted when
+/// `e` has errors); `saved_hook` is the stored webhook URL, which is never printed whole.
+pub fn discord_body(g: Game, saved_hook: str, e: DiscordErrors, status: Option<DiscordStatus>, note: Option<Changelog>) -> str {
+    let here: str = "/dev/g/${enc(g.slug)}/discord"
+    let s: str = "<div class='dp-grid dp-g2'><div class='dp-col'>"
+    let form: str = "<form class='tray' action='${here}' method='post'><div class='tray__head'>${eyebrow("info", "Server")}</div><div class='card'><div class='form'>"
+    form.push(id_row("f-guild", "server_id", "Discord server ID", g.discord_server_id, e.server, "In Discord: enable Developer Mode, then right-click the server and Copy Server ID."))
+    form.push(id_row("f-role", "role_id", "Owner role ID", g.discord_owner_role_id, e.role, "Players who own this game and linked Discord get this role. The Open Games bot's role must sit above it."))
+    let bad: str = if e.hook.len() > 0 { " aria-invalid='true'" } else { "" }
+    let hook_help: str = if e.hook.len() > 0 {
+        "<span class='help help--error'>${esc(e.hook)}</span>"
+    } else if saved_hook.len() > 0 {
+        "<span class='help'>Saved: <span class='mono'>${esc(mask_hook(saved_hook))}</span>. Leave empty to keep it. Published changelogs are posted to this channel.</span>"
+    } else {
+        "<span class='help'>Published changelogs are posted to this channel.</span>"
+    }
+    form.push("<div class='form__row'><label class='label' for='f-rel'>Release notes webhook URL</label><input class='input input--mono' id='f-rel' name='release_webhook' autocomplete='off' placeholder='https://discord.com/api/webhooks/...'${bad}>${hook_help}</div>")
+    if saved_hook.len() > 0 { form.push("<label class='check'><input type='checkbox' name='clear_hook' value='1'>Remove the saved webhook</label>") }
+    form.push("</div></div><div class='dp-foot2'><button class='btn' type='submit' form='discord-test'>Send test note</button><button class='btn btn--primary' type='submit'>Save</button></div></form><form id='discord-test' action='${here}/test' method='post'></form>")
+    s.push(form)
+    s.push("</div><div class='dp-col'>")
+
+    let configured: bool = false
+    let st: str = ""
+    if status is .Some(d) {
+        if d.bot == "not_configured" {
+            st = "<div class='card'>${dp_banner("idle", "Not configured: owners see no Discord button and role sync is skipped.")}</div>"
+        } else {
+            configured = d.bot == "connected"
+            let bot: str = if d.bot == "connected" { badge("active", "Connected") } else { badge("failed", "Cannot manage the role") }
+            st = "<div class='card'>"
+            if d.bot == "role_too_low" {
+                st.push("<div class='dp-mb'>${dp_banner("danger", "The bot cannot manage the owner role. Move “Open Games” above “${esc(d.role_name)}” in Server Settings, Roles.")}</div>")
+            }
+            st.push("<div class='dp-flow dp-mb'><div class='dp-node'><span class='i i-check' aria-hidden='true'></span><span>Entitlement</span></div><div class='dp-conn'></div><div class='dp-node'><span class='tile' style='background:var(--g6)'></span><span>${esc(d.role_name)}</span></div></div>")
+            st.push("<dl class='dp-kv'>${dp_kv("Bot", bot)}${dp_kv("Server", esc(d.server_name))}${dp_kv_mono("Owners with role", "${dp_num(d.owners_with_role)} of ${dp_num(d.owners_linked)} linked")}${dp_kv_mono("Last role sync", if d.last_sync.len() > 0 { d.last_sync } else { "Never" })}${dp_kv_mono("Invite on store page", if g.discord_invite.len() > 0 { g.discord_invite } else { "Not set" })}</dl></div>")
+        }
+    } else {
+        st = "<div class='card'>${dp_banner("idle", "Bot and role status are not reported by this API yet.")}</div>"
+    }
+    let sync: str = if configured { "<form action='${here}/sync' method='post'><button class='btn btn--sm' type='submit'><span class='i i-refresh' aria-hidden='true'></span>Sync roles now</button></form>" } else { "<span class='btn btn--sm og-dim' aria-disabled='true'>Sync roles now</span>" }
+    s.push(dp_tray("Status", if configured { "ok" } else { "idle" }, "", st, "<div class='tray__foot dp-foot'><span class='t-small muted'>Players can also sync from Settings.</span>${sync}</div>"))
+
+    let pv: str = "<div class='card'><div class='dp-preview'><span class='avatar avatar--lg' style='background:var(--g2)'></span><div class='og-grow'><div><span class='dp-strong'>Open Games</span> <span class='badge'>App</span></div><div class='dp-note'>"
+    if note is .Some(c) {
+        pv.push("<div class='dp-strong'>${esc(g.title)} <span class='mono'>${esc(c.version)}</span> is live on ${esc(c.channel)}</div><div class='t-small muted dp-gap'>${esc(c.notes)}</div>")
+    } else {
+        pv.push("<div class='dp-strong'>${esc(g.title)} <span class='mono'>1.0.0</span> is live on main</div><div class='t-small muted dp-gap'>Your changelog appears here when you publish a build.</div>")
+    }
+    pv.push("<div class='mono muted dp-sm dp-gap'>opengames://install/${esc(g.slug)}</div></div></div></div></div>")
+    s.push(dp_tray("Release note preview", "violet", "", pv, ""))
+    s.push("</div></div>")
+    s
+}
+
+priv fn discord_view(ctx: Ctx, req: http.Request, p: DevPage, g: Game, e: DiscordErrors, code: u16) -> http.Response needs { Backend, DevApi } {
+    let status: Option<DiscordStatus> = try { .Some(DevApi.discord_status(ctx.token, p.g.slug)?) } catch { ApiError { .. } => .None }
+    let logs: Vec<Changelog> = try { Backend.changelogs(p.g.slug)? } catch { ApiError { .. } => [] }
+    let note: Option<Changelog> = if logs.len() > 0 { .Some(logs[0].clone()) } else { .None }
+    let s: str = "<div class='dp-page'>${dev_header(p, "/discord", "Discord", "Give owners a role in your server and post release notes when a build is published.", "")}${notice(req)}${discord_body(g, p.g.discord_release_webhook, e, status, note)}</div>"
+    html(code, shell(ctx, "Discord: ${p.g.title}", "/dev", "", s))
+}
+
+/// `/dev/g/{slug}/discord`.
+pub fn dev_discord_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
+    if ctx.user is .None { return need_login("/dev/g/${enc(slug)}/discord") }
+    let p: DevPage = dev_load(ctx, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    discord_view(ctx, req, p, p.g.clone(), DiscordErrors {}, 200)
+}
+
+/// `POST .../discord`: the Discord fields travel in `POST /api/games`. A bad field comes
+/// back on the form and nothing is saved.
+pub fn dev_discord_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
+    let here: str = "/dev/g/${enc(slug)}/discord"
+    if ctx.user is .None { return need_login(here) }
+    let p: DevPage = dev_load(ctx, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let form: Vec<(str, str)> = form_of(req)
+    let g: Game = p.g.clone()
+    let e: DiscordErrors = DiscordErrors {}
+    g.discord_server_id = field(form, "server_id").trim()
+    g.discord_owner_role_id = field(form, "role_id").trim()
+    if !valid_discord_id(g.discord_server_id) { e.server = "Server IDs are 17 to 20 digits." }
+    if !valid_discord_id(g.discord_owner_role_id) { e.role = "Role IDs are 17 to 20 digits." }
+    let hook: str = field(form, "release_webhook").trim()
+    if field(form, "clear_hook") == "1" {
+        g.discord_release_webhook = ""
+    } else if hook.len() > 0 {
+        if public_https(hook) { g.discord_release_webhook = hook } else { e.hook = "Must be a public https URL." }
+    }
+    if e.server.len() + e.role.len() + e.hook.len() > 0 { return discord_view(ctx, req, p, g, e, 422) }
+    Backend.dev_save_game(ctx.token, g, false) catch {
+        ApiError { message, .. } => return redirect_note(here, "err", message)
+    }
+    redirect_note(here, "ok", "Discord settings saved.")
+}
+
+/// `POST .../discord/sync`: owner role sync for every linked owner of this game.
+pub fn dev_discord_sync_action(ctx: Ctx, slug: str) -> http.Response needs { DevApi } {
+    let here: str = "/dev/g/${enc(slug)}/discord"
+    if ctx.user is .None { return need_login(here) }
+    let said: str = DevApi.discord_sync(ctx.token, slug) catch {
+        ApiError { message, .. } => return redirect_note(here, "err", message)
+    }
+    redirect_note(here, "ok", said)
+}
+
+/// `POST .../discord/test`: post a sample release note to the saved webhook.
+pub fn dev_discord_test_action(ctx: Ctx, slug: str) -> http.Response needs { DevApi } {
+    let here: str = "/dev/g/${enc(slug)}/discord"
+    if ctx.user is .None { return need_login(here) }
+    let said: str = DevApi.discord_test_note(ctx.token, slug) catch {
+        ApiError { message, .. } => return redirect_note(here, "err", message)
+    }
+    redirect_note(here, "ok", said)
+}
+
+test "mask_hook never shows the secret part of a webhook address" {
+    assert mask_hook("") == "Not set"
+    assert mask_hook("https://discord.com/api/webhooks/1184430018/s3cr3t-token") == "discord.com/api/webhooks/••••"
+    assert mask_hook("https://hooks.example.com/og/abc123") == "hooks.example.com/••••"
+}
+
+priv fn t_cookie() -> str needs { http.App } {
+    let r = http.call(.Post, "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "email=dev%40example.com&password=developerpass")
+    http.Cookie.get(r.header("Set-Cookie") ?? "", "og_session") ?? ""
+}
+
+priv fn t_get(path: str, token: str) -> str needs { http.App } {
+    http.call_req(http.TestReq.get(path).header("Cookie", "og_session=${token}")).body_text() ?? ""
+}
+
+test "webhooks: tabs, filters, the drawer and redelivery" {
+    provide { Backend.Mock, DevApi.Mock, Site(SiteConfig { css: "" }) } {
+        let token: str = t_cookie()
+        let pay: str = t_get("/dev/g/tidewrights/webhooks", token)
+        assert pay.contains("payment.completed")
+        assert pay.contains("Rejected: bad signature")
+        assert !pay.contains("Redeliver")
+        let failed: str = t_get("/dev/g/tidewrights/webhooks?tab=payments&filter=fail", token)
+        assert !failed.contains("Entitlement granted")
+        assert failed.contains("Duplicate, ignored")
+        let bugs: str = t_get("/dev/g/tidewrights/webhooks?tab=bugs", token)
+        assert bugs.contains("Redeliver")
+        assert bugs.contains("1 retrying")
+        assert t_get("/dev/g/tidewrights/webhooks?tab=bugs&delivery=dlv_b2", token).contains("x-og-delivery: dlv_b2")
+        assert t_get("/dev/g/hollow-circuit/webhooks?tab=bugs", token).contains("No deliveries yet.")
+        let h: str = "Cookie: og_session=${token}\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+        let again = http.call(.Post, "/dev/g/tidewrights/webhooks/redeliver", h, "id=dlv_b2&tab=bugs")
+        assert (again.header("Location") ?? "").contains("ok=")
+        assert t_get("/dev/g/tidewrights/webhooks?tab=bugs", token).contains("Redelivery queued")
+        let incoming = http.call(.Post, "/dev/g/tidewrights/webhooks/redeliver", h, "id=dlv_p3&tab=payments")
+        assert (incoming.header("Location") ?? "").contains("err=")
+    }
+}
+
+test "discord: field errors, the saved webhook stays hidden, and each status shows" {
+    provide { Backend.Mock, DevApi.Mock, Site(SiteConfig { css: "" }) } {
+        let token: str = t_cookie()
+        let page: str = t_get("/dev/g/tidewrights/discord", token)
+        assert page.contains("Connected")
+        assert page.contains("discord.com/api/webhooks/••••")
+        assert !page.contains("1184430018/mock")
+        assert t_get("/dev/g/hollow-circuit/discord", token).contains("Not configured")
+        let bad = http.call_req(http.TestReq.post("/dev/g/tidewrights/discord").header("Cookie", "og_session=${token}").header("Content-Type", "application/x-www-form-urlencoded").body_text("server_id=tidewrights-hq&role_id=1184417720350011402"))
+        assert bad.status == 422
+        let html: str = bad.body_text() ?? ""
+        assert html.contains("Server IDs are 17 to 20 digits.")
+        assert html.contains("tidewrights-hq")
+        assert Backend.dev_games(token)?[0].discord_server_id == "1184402957731840051"
+        let h: str = "Cookie: og_session=${token}\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+        assert (http.call(.Post, "/dev/g/tidewrights/discord/sync", h, "").header("Location") ?? "").contains("ok=")
+        assert (http.call(.Post, "/dev/g/tidewrights/discord/test", h, "").header("Location") ?? "").contains("ok=")
+        assert (http.call(.Post, "/dev/g/hollow-circuit/discord/sync", h, "").header("Location") ?? "").contains("err=")
+        // A role ID ending in 0 is the mock's "bot role too low" case.
+        let low = http.call(.Post, "/dev/g/tidewrights/discord", h, "server_id=1184402957731840051&role_id=1184417720350011400")
+        assert (low.header("Location") ?? "").contains("ok=")
+        assert Backend.dev_games(token)?[0].discord_release_webhook.len() > 0
+        assert t_get("/dev/g/tidewrights/discord", token).contains("The bot cannot manage the owner role")
+    }
+}
