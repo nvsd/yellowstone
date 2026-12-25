@@ -34,7 +34,8 @@ priv fn downloads_tray(mut v: ui.View<Msg>, s: State, with_spark: bool, tray_w: 
     let e = s.eng
     let inner = tray_w - 14.0 - 26.0
     v.col("downloads", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
-        tray_head(mut v, if with_spark { "QUEUE" } else { "DOWNLOADS" }, t.info, if e.active() is .Some(_) { speed_text(e.speed_kbps) } else { "" }, t)
+        let busy = e.count(.Downloading) > 0
+        tray_head(mut v, if with_spark { "QUEUE" } else { "DOWNLOADS" }, t.info, if busy { speed_text(e.speed_kbps) } else { "" }, t)
         let any = false
         for i in 0..e.games.len() {
             let g = e.games[i]
@@ -187,12 +188,6 @@ pub fn draw_home(s: State, t: Tok, mut v: ui.View<Msg>) {
         }
     }
     let four = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
-    v.grid("stats", ui.Box { gap: 12.0 }, four) { mut v =>
-        stat(mut v, "installed", "INSTALLED", t.ok, "${e.count(.Ready) + e.count(.UpdateAvailable)}", "Games ready on this PC", t)
-        stat(mut v, "updates", "UPDATES", t.warn, "${e.count(.UpdateAvailable)}", "Waiting for a newer build", t)
-        stat(mut v, "active", "DOWNLOADING", t.info, "${e.count(.Downloading)}", "${e.count(.Queued)} more in the queue", t)
-        stat(mut v, "disk", "DISK USED", t.violet, size_text(e.disk_mb()), "Across installed games", t)
-    }
     if e.owned() > 1 {
     v.col("games", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
         tray_head(mut v, "YOUR GAMES", t.violet, "${e.owned()}", t)
@@ -206,6 +201,16 @@ pub fn draw_home(s: State, t: Tok, mut v: ui.View<Msg>) {
             }
         }
     }
+    }
+    v.grid("stats", ui.Box { gap: 12.0 }, four) { mut v =>
+        stat(mut v, "installed", "INSTALLED", t.ok, "${e.count(.Ready) + e.count(.UpdateAvailable)}", "Installed on this PC", t)
+        stat(mut v, "updates", "UPDATES", t.warn, "${e.count(.UpdateAvailable)}", "Waiting for a newer build", t)
+        if e.offline_mode {
+            stat(mut v, "active", "DOWNLOADING", t.idle, "0", "Paused while offline", t)
+        } else {
+            stat(mut v, "active", "DOWNLOADING", t.info, "${e.count(.Downloading)}", "${e.count(.Queued)} more in the queue", t)
+        }
+        stat(mut v, "disk", "DISK USED", t.violet, size_text(e.disk_mb()), "Across installed games", t)
     }
     v.grid("two", ui.Box { gap: 12.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
         if e.offline_mode {
