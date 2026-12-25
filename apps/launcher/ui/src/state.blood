@@ -14,6 +14,9 @@ pub enum Msg {
     Act(u64)
     Search { value: str }
     ToggleOffline
+    StoreOs(u64)
+    ToggleDrm
+    CancelPending(u64)
     Quit
 }
 
@@ -26,6 +29,8 @@ pub struct State {
     store_filter: u64 = 0
     lib_filter: u64 = 0
     query: str = ""
+    store_os: u64 = 0
+    store_drm: bool = false
 }
 
 pub fn State.new() -> State { State { eng: Engine.demo() } }
@@ -58,11 +63,19 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .LibFilter(i) => s.lib_filter = i
         .Act(i) => {
             if i < s.eng.games.len() {
-                if !s.eng.games[i].owned && s.eng.games[i].price_cents == 0 { s.eng.games[i].owned = true }
-                if s.eng.games[i].owned { act(mut s.eng.games[i]) }
+                if !s.eng.games[i].owned {
+                    // Free games are claimed at once. Paid games open the developer's checkout
+                    // (engine thread) and wait for the intent to complete.
+                    if s.eng.games[i].price_cents == 0 { s.eng.games[i].owned = true } else { s.eng.games[i].pending = true }
+                } else {
+                    act(mut s.eng.games[i])
+                }
             }
         }
         .Search { value } => s.query = move value
+        .StoreOs(i) => s.store_os = i
+        .ToggleDrm => s.store_drm = !s.store_drm
+        .CancelPending(i) => { if i < s.eng.games.len() { s.eng.games[i].pending = false } }
         .ToggleOffline => s.eng.offline_mode = !s.eng.offline_mode
         .Quit => cmds.quit()
     }

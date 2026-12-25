@@ -52,7 +52,14 @@ pub struct Game {
     windows: bool = true
     macos: bool = false
     linux: bool = false
+    /// Sale discount in percent, 0 when not on sale. `price_cents` is the price before discount.
+    off_pct: u64 = 0
+    /// A checkout intent is open in the browser and is being polled.
+    pending: bool = false
 }
+
+/// Price after any discount.
+pub fn Game.now_cents(g: Game) -> u64 { g.price_cents * (100 - g.off_pct) / 100 }
 
 /// One-word badge text, as the foundation spec asks.
 pub fn InstallState.short(s: InstallState) -> str {
@@ -107,7 +114,7 @@ pub struct Engine {
 }
 
 priv fn game(slug: str, title: str, developer: str, blurb: str, tags: str, price_cents: u64, drm_free: bool, size_mb: u64, owned: bool, state: InstallState, progress: u64, hours_tenths: u64) -> Game {
-    Game { slug: slug.clone(), title: title.clone(), developer: developer.clone(), blurb: blurb.clone(), tags: tags.clone(), price_cents, drm_free, size_mb, version: "1.4.2", owned, state, progress, hours_tenths, last_played: "Yesterday", note: "Fixes save sync and adds controller remapping.", macos: drm_free, linux: drm_free }
+    Game { slug: slug.clone(), title: title.clone(), developer: developer.clone(), blurb: blurb.clone(), tags: tags.clone(), price_cents, drm_free, size_mb, version: "1.4.2", owned, state, progress, hours_tenths, last_played: "Yesterday", note: "Fixes save sync and adds controller remapping.", macos: drm_free, linux: drm_free, off_pct: if price_cents == 1799 { 40 } else if price_cents == 999 { 25 } else { 0 } }
 }
 
 /// Invented sample catalog so the shell runs before the engine exists.

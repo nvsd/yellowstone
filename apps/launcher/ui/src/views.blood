@@ -21,12 +21,17 @@ priv fn game_card(mut v: ui.View<Msg>, i: u64, g: Game, store: bool, t: Tok) {
         v.col("body", ui.Box { gap: 8.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
             txt(mut v, "title", g.title, 14.0, ui.FACE_MEDIUM, t.text)
             txt(mut v, "tags", g.tags, 12.0, ui.FACE_REGULAR, t.text2)
+            if store {
+                v.row("pills", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                    tag(mut v, "os", os_text(g), t)
+                    if g.drm_free { tag(mut v, "drm", "DRM-free", t) }
+                }
+            }
             v.row("meta", ui.Box { h: .Fixed(28.0), gap: 6.0, align: .Center }) { mut v =>
                 if store {
-                    txt(mut v, "price", if g.owned { "Owned" } else { price_text(g.price_cents) }, 13.0, ui.FACE_TABULAR_MONO, t.text)
+                    price(mut v, "price", g, 13.0, t)
                     v.space()
-                    if g.drm_free { tag(mut v, "drm", "DRM-free", t) }
-                    tag(mut v, "os", if g.linux { "Win · Mac · Linux" } else { "Windows" }, t)
+                    if !g.owned { button(mut v, "cta", if g.pending { "Pending" } else { action_label(g) }, if g.pending { secondary_style(t) } else { primary_style(t) }, .Hug, 28.0, Msg.Act(i)) }
                 } else {
                     state_badge(mut v, "state", g.state, t)
                     v.space()
@@ -45,7 +50,12 @@ priv fn matches(s: State, g: Game, filter: u64) -> bool {
         3 => g.drm_free
         _ => true
     }
-    hit && pass
+    let os = match s.store_os {
+        2 => g.macos
+        3 => g.linux
+        _ => true
+    }
+    hit && pass && os && (!s.store_drm || g.drm_free)
 }
 
 priv fn stat(mut v: ui.View<Msg>, key: str, label: str, color: ui.Color, value: str, desc: str, t: Tok) {
@@ -206,11 +216,7 @@ pub fn draw_home(s: State, t: Tok, mut v: ui.View<Msg>) {
 
 pub fn draw_store(s: State, t: Tok, mut v: ui.View<Msg>) {
     let e = s.eng
-    v.row("head", ui.Box { align: .Center }) { mut v =>
-        txt(mut v, "title", "Store", 20.0, ui.FACE_MEDIUM, t.text)
-        v.space()
-        segmented(mut v, "filter", ["All", "Free", "Paid", "DRM-free"], s.store_filter, 0, t)
-    }
+    txt(mut v, "title", "Store", 20.0, ui.FACE_MEDIUM, t.text)
     if e.offline_mode {
         v.col("off", ui.Box { style: v.style(tray_style(t)) }) { mut v =>
             v.row("row", ui.Box { h: .Fixed(44.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
@@ -218,6 +224,40 @@ pub fn draw_store(s: State, t: Tok, mut v: ui.View<Msg>) {
             }
         }
         return
+    }
+    if s.query.len() == 0 {
+        let f: u64 = 0
+        for i in 0..e.games.len() { if !e.games[i].owned && e.games[i].off_pct > 0 && f == 0 { f = i } }
+        let g = e.games[f]
+        v.col("featured", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+            tray_head(mut v, "FEATURED", t.violet, "", t)
+            v.row("card", ui.Box { gap: 20.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.all(8.0), ..card_style(t) }) }) { mut v =>
+                cover(mut v, "cover", f, "", .Fixed(420.0), 220.0)
+                v.col("info", ui.Box { gap: 10.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+                    txt(mut v, "title", g.title, 28.0, ui.FACE_MEDIUM, t.text)
+                    txt(mut v, "dev", g.developer, 14.0, ui.FACE_REGULAR, t.text2)
+                    para(mut v, "blurb", g.blurb, 14.0, t.text2)
+                    v.row("pills", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                        tag(mut v, "os", os_text(g), t)
+                        if g.drm_free { tag(mut v, "drm", "DRM-free", t) }
+                    }
+                    price(mut v, "price", g, 16.0, t)
+                    v.row("cta", ui.Box { gap: 6.0 }) { mut v =>
+                        button(mut v, "buy", if g.owned { "In library" } else { action_label(g) }, primary_style(t), .Fixed(140.0), 44.0, Msg.Act(f))
+                        button(mut v, "details", "Details", secondary_style(t), .Fixed(140.0), 44.0, Msg.Open(f))
+                    }
+                }
+            }
+        }
+    }
+    v.row("filters", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        segmented(mut v, "price", ["Any price", "Free", "Paid"], s.store_filter, 0, t)
+        v.space()
+        chip(mut v, "os0", "Any OS", s.store_os == 0, t, Msg.StoreOs(0))
+        chip(mut v, "os1", "Windows", s.store_os == 1, t, Msg.StoreOs(1))
+        chip(mut v, "os2", "macOS", s.store_os == 2, t, Msg.StoreOs(2))
+        chip(mut v, "os3", "Linux", s.store_os == 3, t, Msg.StoreOs(3))
+        chip(mut v, "drm", "DRM-free only", s.store_drm, t, Msg.ToggleDrm)
     }
     let count: u64 = 0
     for g in e.games { if matches(s, g, s.store_filter) { count += 1 } }
@@ -277,17 +317,25 @@ pub fn draw_game(s: State, t: Tok, mut v: ui.View<Msg>) {
                 if g.owned {
                     v.row("st", ui.Box { h: .Fixed(32.0), align: .Center }) { mut v => state_badge(mut v, "state", g.state, t) }
                 } else {
-                    txt(mut v, "price", price_text(g.price_cents), 22.0, ui.FACE_TABULAR_MONO, t.text)
+                    price(mut v, "price", g, 22.0, t)
+                    if g.pending {
+                        v.row("pend", ui.Box { h: .Fixed(32.0), align: .Center }) { mut v => badge(mut v, "b", "Waiting for checkout in your browser", t.warn, t) }
+                    }
                 }
                 spec_row(mut v, "dev", "Developer", g.developer, false, t)
-                spec_row(mut v, "os", "Runs on", if g.linux { "Windows, macOS, Linux" } else { "Windows" }, false, t)
+                spec_row(mut v, "os", "Runs on", os_text(g), false, t)
                 spec_row(mut v, "size", "Installed size", size_text(g.size_mb), true, t)
                 spec_row(mut v, "ver", "Latest build", g.version, true, t)
                 spec_row(mut v, "drm", "DRM", if g.drm_free { "DRM-free" } else { "Platform license" }, false, t)
             }
             v.row("foot", ui.Box { gap: 6.0 }) { mut v =>
-                action_button(mut v, "act", i, g, .Fill, 44.0, t)
-                button(mut v, "back", "Back", secondary_style(t), .Fill, 44.0, Msg.Back)
+                if g.pending {
+                    button(mut v, "reopen", "Reopen checkout", primary_style(t), .Fill, 44.0, Msg.Act(i))
+                    button(mut v, "cancel", "Cancel", secondary_style(t), .Fill, 44.0, Msg.CancelPending(i))
+                } else {
+                    action_button(mut v, "act", i, g, .Fill, 44.0, t)
+                    button(mut v, "back", "Back", secondary_style(t), .Fill, 44.0, Msg.Back)
+                }
             }
         }
     }

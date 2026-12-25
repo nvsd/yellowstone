@@ -165,3 +165,30 @@ pub fn row_style(t: Tok) -> ui.Style {
 pub fn skeleton(mut v: ui.View<Msg>, key: str, w: f32, h: f32, t: Tok) {
     v.rect(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { bg: .Some(t.sunken), radius: 6.0 }) })
 }
+
+/// Filter chip: white outline, near-black when selected.
+pub fn chip(mut v: ui.View<Msg>, key: str, label: str, selected: bool, t: Tok, move msg: Msg) {
+    let st = if selected {
+        ui.Style { bg: .Some(t.inverse), color: .Some(t.text_inverse), corners: .Capsule, pad: ui.Insets.xy(12.0, 0.0), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) }
+    } else {
+        ui.Style { bg: .Some(t.surface), hover_bg: .Some(t.hover), color: .Some(t.text2), border_w: 1.0, border: .Some(t.border), corners: .Capsule, pad: ui.Insets.xy(12.0, 0.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR) }
+    }
+    v.button_box(key, label, .Hug, .Fixed(28.0), v.style(st), move msg)
+}
+
+/// Price run: optional grey old price, the current price in mono, and a discount badge.
+pub fn price(mut v: ui.View<Msg>, key: str, g: Game, pt: f32, t: Tok) {
+    v.row(key, ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        if g.owned {
+            txt(mut v, "now", "Owned", pt, ui.FACE_TABULAR_MONO, t.text2)
+        } else {
+            if g.off_pct > 0 { txt(mut v, "was", price_text(g.price_cents), pt - 1.0, ui.FACE_TABULAR_MONO, t.text3) }
+            txt(mut v, "now", price_text(g.now_cents()), pt, ui.FACE_TABULAR_MONO, t.text)
+            if g.off_pct > 0 { badge(mut v, "off", "-${g.off_pct}%", t.ok, t) }
+        }
+    }
+}
+
+pub fn os_text(g: Game) -> str {
+    if g.macos && g.linux { "Windows · macOS · Linux" } else if g.macos { "Windows · macOS" } else if g.linux { "Windows · Linux" } else { "Windows" }
+}
