@@ -21,6 +21,7 @@ priv fn nav_item(mut v: ui.View<Msg>, key: str, label: str, ic: Icon, page: Page
 /// Top bar: brand, navigation, search and status. There is no sidebar.
 priv fn titlebar(s: State, t: Tok, mut v: ui.View<Msg>) {
     let e = s.eng
+    let signed_in = e.user.len() > 0
     v.row("bar", ui.Box { h: .Fixed(56.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: v.style(ui.Style { bg: .Some(t.canvas) }) }) { mut v =>
         tile(mut v, "mark", 2, 24.0)
         txt(mut v, "brand", "Open Games", 15.0, ui.FACE_MEDIUM, t.text)
@@ -28,8 +29,8 @@ priv fn titlebar(s: State, t: Tok, mut v: ui.View<Msg>) {
         v.row("nav", ui.Box { w: .Hug, gap: 2.0, align: .Center, style: v.style(ui.Style { bg: .Some(t.sunken), radius: 10.0, pad: ui.Insets.all(3.0) }) }) { mut v =>
             nav_item(mut v, "home", "Home", .Home, .Home, 0, s, t)
             nav_item(mut v, "store", "Store", .Store, .Store, 0, s, t)
-            nav_item(mut v, "library", "Library", .Library, .Library, e.owned(), s, t)
-            nav_item(mut v, "downloads", "Downloads", .Download, .Downloads, e.count(.Downloading) + e.count(.Queued), s, t)
+            nav_item(mut v, "library", "Library", .Library, .Library, if signed_in { e.owned() } else { 0 }, s, t)
+            nav_item(mut v, "downloads", "Downloads", .Download, .Downloads, if signed_in { e.count(.Downloading) + e.count(.Queued) } else { 0 }, s, t)
         }
         if s.page == .Game { icon_button(mut v, "back", .Back, false, t, Msg.Back) }
         v.space()
@@ -41,7 +42,7 @@ priv fn titlebar(s: State, t: Tok, mut v: ui.View<Msg>) {
             kbd(mut v, "kbd", "Ctrl K", t)
         }
         if e.offline_mode { badge(mut v, "off", "Offline", t.idle, t) }
-        if e.active() is .Some(i) {
+        if signed_in && !e.offline_mode && e.active() is .Some(i) {
             let pill = v.style(ui.Style { bg: .Some(t.surface), hover_bg: .Some(t.hover), border_w: 1.0, border: .Some(t.border), corners: .Capsule, pad: ui.Insets.xy(12.0, 0.0) })
             v.row("dl", ui.Box { w: .Hug, h: .Fixed(32.0), gap: 8.0, align: .Center, style: pill }) { mut v =>
                 v.on_click(Msg.Go(.Downloads))
@@ -51,12 +52,16 @@ priv fn titlebar(s: State, t: Tok, mut v: ui.View<Msg>) {
         }
         icon_button(mut v, "theme", .Sun, false, t, Msg.ToggleDark)
         icon_button(mut v, "settings", .Settings, s.page != .Settings, t, Msg.Go(.Settings))
-        v.row("acct", ui.Box { w: .Hug, h: .Fixed(32.0), gap: 8.0, align: .Center, style: v.style(ui.Style { hover_bg: .Some(t.hover), radius: 10.0, pad: ui.Insets.xy(8.0, 0.0) }) }) { mut v =>
-            v.on_click(Msg.AccountMenu)
-            v.describe(0u8, "Account")
-            tile(mut v, "tile", 5, 20.0)
-            txt(mut v, "name", e.user, 13.0, ui.FACE_MEDIUM, t.text)
-            icon(mut v, "chev", .UpDown, 14.0, t.text3)
+        if signed_in {
+            v.row("acct", ui.Box { w: .Hug, h: .Fixed(32.0), gap: 8.0, align: .Center, style: v.style(ui.Style { hover_bg: .Some(t.hover), radius: 10.0, pad: ui.Insets.xy(8.0, 0.0) }) }) { mut v =>
+                v.on_click(Msg.AccountMenu)
+                v.describe(0u8, "Account")
+                tile(mut v, "tile", 5, 20.0)
+                txt(mut v, "name", e.user, 13.0, ui.FACE_MEDIUM, t.text)
+                icon(mut v, "chev", .UpDown, 14.0, t.text3)
+            }
+        } else {
+            button(mut v, "signin", "Sign in", primary_style(t), .Hug, 32.0, Msg.Go(.SignIn))
         }
     }
 }
@@ -70,6 +75,7 @@ priv fn hint(mut v: ui.View<Msg>, key: str, cap: str, label: str, t: Tok) {
 
 /// Hint bar at the foot of every screen.
 priv fn hint_bar(t: Tok, mut v: ui.View<Msg>) {
+    v.rect("hint-rule", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(t.border) }) })
     v.row("hints", ui.Box { h: .Fixed(32.0), gap: 16.0, align: .Center, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
         hint(mut v, "a", "Enter", "Select", t)
         hint(mut v, "tab", "Tab", "Next", t)
