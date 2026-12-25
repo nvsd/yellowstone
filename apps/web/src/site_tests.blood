@@ -77,3 +77,44 @@ test "the mock checkout page is absent when the mock is off" {
         assert http.call(.Get, "/mock/checkout?intent=x").status == 404
     }
 }
+
+/// Signs in through the form and returns the `Cookie` header value for later requests.
+priv fn sign_in(email: str, password: str) -> str needs { http.App } {
+    let r = http.call(.Post, "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "email=${enc(email)}&password=${password}")
+    "og_session=${http.Cookie.get(r.header("Set-Cookie") ?? "", "og_session") ?? ""}"
+}
+
+/// The HTML of `path` as seen with `cookie` (empty for a signed-out visitor).
+priv fn page(path: str, cookie: str) -> str needs { http.App } {
+    http.call_req(http.TestReq.get(path).header("Cookie", cookie)).body_text() ?? ""
+}
+
+/// Posts a form with `cookie` and returns where it redirects to.
+priv fn post_form(path: str, cookie: str, body: str) -> str needs { http.App } {
+    let r = http.call_req(http.TestReq.post(path).header("Cookie", cookie).header("Content-Type", "application/x-www-form-urlencoded").body_text(body))
+    let all: Vec<str> = r.headers_all("Location")
+    if all.len() > 0 { all[0].clone() } else { "" }
+}
+
+test "the game page shows each purchase state" {
+    provide { Backend.Mock, Site(test_cfg()) } {
+        let out: str = page("/g/hollow-circuit?shot=2", "")
+        assert out.contains("action='/g/hollow-circuit/buy'")
+        assert out.contains("You will be asked to sign in first.")
+        assert page("/g/glasswing", "").contains("action='/g/glasswing/claim'")
+        let cookie: str = sign_in("player@example.com", "playerpass")
+        let owned: str = page("/g/tidewrights?edit=1", cookie)
+        assert owned.contains("opengames://install/tidewrights")
+        assert owned.contains("Edit your review")
+        let to: str = post_form("/g/hollow-circuit/buy", cookie, "")
+        assert to.starts_with("/mock/checkout?intent=")
+        let id: str = to.replace("/mock/checkout?intent=", "")
+        let pending: str = page("/g/hollow-circuit?intent=${id}", cookie)
+        assert pending.contains("Waiting for payment")
+        assert pending.contains("http-equiv='refresh'")
+        // An intent for another game never changes this page's tray.
+        assert !page("/g/emberwake?intent=${id}", cookie).contains("Waiting for payment")
+        post_form("/mock/checkout", cookie, "intent=${id}&paid=0")
+        assert page("/g/hollow-circuit?intent=${id}", cookie).contains("Checkout not completed")
+    }
+}
