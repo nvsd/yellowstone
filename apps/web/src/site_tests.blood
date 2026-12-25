@@ -97,7 +97,7 @@ priv fn post_form(path: str, cookie: str, body: str) -> str needs { http.App } {
 }
 
 test "the game page shows each purchase state" {
-    provide { Backend.Mock, Site(test_cfg()) } {
+    provide { Backend.Mock, DevApi.Mock, Site(test_cfg()) } {
         let out: str = page("/g/hollow-circuit?shot=2", "")
         assert out.contains("action='/g/hollow-circuit/buy'")
         assert out.contains("You will be asked to sign in first.")
