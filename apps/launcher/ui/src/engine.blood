@@ -113,7 +113,7 @@ pub fn Engine.disk_mb(e: Engine) -> u64 {
 
 /// Index of the active download, if any.
 pub fn Engine.active(e: Engine) -> Option<u64> {
-    for i in 0..e.games.len() { if e.games[i].state is .Downloading { return .Some(i) } }
+    for i in 0..e.games.len() { if e.games[i].owned && e.games[i].state is .Downloading { return .Some(i) } }
     .None
 }
 
