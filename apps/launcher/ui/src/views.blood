@@ -3,8 +3,8 @@ namespace launcher
 
 priv fn action_label(g: Game) -> str {
     if !g.owned { return if g.price_cents == 0 { "Claim" } else { "Buy" } }
-    if g.state is .Downloading && g.paused { return "Resume" }
-    g.state.action()
+    if g.state is .Verifying { return "Verifying" }
+    action_name(g.primary())
 }
 
 /// The one action a game offers in its state. Play is the hero pill; Install, Update and Repair
@@ -558,8 +558,10 @@ pub fn draw_downloads(s: State, t: Tok, mut v: ui.View<Msg>) {
                         txt(mut v, "n", "${n + 1}", 13.0, ui.FACE_TABULAR_MONO, t.text3)
                         tile(mut v, "tile", i, 24.0)
                         txt(mut v, "title", g.title, 14.0, ui.FACE_MEDIUM, t.text)
+                        if g.paused { tag(mut v, "paused", "Paused", t) }
                         v.space()
                         txt(mut v, "size", size_text(g.size_mb), 12.0, ui.FACE_TABULAR_MONO, t.text3)
+                        button(mut v, "pause", if g.paused { "Resume" } else { "Pause" }, ghost_style(t), .Hug, 28.0, Msg.Act(i))
                         button(mut v, "up", "Move up", ghost_style(t), .Hug, 28.0, Msg.MoveUp(i))
                         button(mut v, "down", "Move down", ghost_style(t), .Hug, 28.0, Msg.MoveDown(i))
                         button(mut v, "rm", "Remove", ghost_style(t), .Hug, 28.0, Msg.Cancel(i))
