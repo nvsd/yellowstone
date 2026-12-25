@@ -1,0 +1,211 @@
+/// The game page (`/g/{slug}`): screenshots, description, patch notes, reviews, details,
+/// and the purchase tray in each of its states.
+namespace og.web
+
+priv fn kv(label: str, value: str) -> str {
+    "<div class='muted'>${label}</div><div>${value}</div>"
+}
+
+/// The signed-in user's entitlement status for `slug`: `active`, `revoked` or empty.
+pub fn entitlement_for(ctx: Ctx, slug: str) -> str needs { Backend } {
+    if ctx.user is .None { return "" }
+    let owned: Vec<Entitlement> = Backend.entitlements(ctx.token) catch {
+        ApiError { .. } => return ""
+    }
+    for e in owned {
+        if e.slug == slug { return e.status.clone() }
+    }
+    ""
+}
+
+/// Stand-in art for screenshot `i`: the game's two colours at a different angle each time.
+priv fn shot_style(g: Game, i: u64) -> str {
+    let angle: u64 = (150 + i * 55) % 360
+    let x: u64 = (78 + i * 37) % 100
+    "background:radial-gradient(circle at ${x}% 22%,rgba(255,255,255,.34),transparent 42%),linear-gradient(${angle}deg,${css_hex(g.art_from)},${css_hex(g.art_to)})"
+}
+
+priv fn shots_block(g: Game, at: u64) -> str {
+    let n: u64 = g.media.len()
+    let base: str = "/g/${enc(g.slug)}"
+    let s: str = "<section class='tray og-first' aria-label='Screenshots'>"
+    if n == 0 {
+        s.push("<div class='og-shot' role='img' aria-label='${esc(g.title)}' style='${art_style(g)}'></div></section>")
+        return s
+    }
+    let cur: u64 = at % n
+    s.push("<div class='og-shot' role='img' aria-label='${esc(g.media[cur])}' style='${shot_style(g, cur)}'></div><div class='og-shotbar'><div class='og-thumbs'>")
+    for i in 0..n {
+        let on: str = if i == cur { " aria-current='true'" } else { "" }
+        s.push("<a class='og-thumb' href='${base}?shot=${i}' aria-label='${esc(g.media[i])}'${on} style='${shot_style(g, i)}'></a>")
+    }
+    s.push("</div><span class='mono muted t-small og-shotbar__pos'>${cur + 1} / ${n}</span><a class='icon-btn' href='${base}?shot=${(cur + n - 1) % n}' aria-label='Previous screenshot'><span class='i i-chevron-left' aria-hidden='true'></span></a><a class='icon-btn' href='${base}?shot=${(cur + 1) % n}' aria-label='Next screenshot'><span class='i i-chevron-right' aria-hidden='true'></span></a></div></section>")
+    s
+}
+
+/// What the purchase tray shows. `state` is `none`, `pending`, `failed`, `owned` or `revoked`.
+priv fn purchase_tray(ctx: Ctx, g: Game, state: str, intent: CheckoutIntent) -> str {
+    let slug: str = enc(g.slug)
+    let free: bool = g.price_cents == 0
+    let s: str = "<section class='tray' aria-live='polite' id='get'>"
+    if state == "owned" {
+        let direct: bool = g.drm_mode == "DrmFree"
+        let note: str = if direct { "Install opens the Open Games launcher. This build is DRM-free, so you can also download it directly." } else { "Install opens the Open Games launcher, which unlocks this build for your device." }
+        s.push("<div class='card og-buy'><div class='og-split'>${badge("active", "In your library")}<span class='mono muted t-caption'>v${esc(g.latest_version)}</span></div><div class='t-title'>${esc(g.title)} is yours</div><p class='muted'>${note}</p></div>")
+        if direct {
+            s.push("<div class='og-two-btn'><a class='btn btn--primary btn--xl' href='opengames://install/${slug}'>Install</a>")
+            if ctx.api_public.len() > 0 {
+                s.push("<a class='btn btn--xl' href='${esc(ctx.api_public)}/api/depot/${slug}/main/${enc(g.latest_version)}/manifest'>Download build</a></div>")
+            } else {
+                s.push("<button class='btn btn--xl' disabled title='Direct downloads need a real server'>Download build</button></div>")
+            }
+        } else {
+            s.push("<a class='btn btn--primary btn--xl btn--block' href='opengames://install/${slug}'>Install</a>")
+        }
+    } else if state == "revoked" {
+        s.push("<div class='card og-buy'><div>${badge("revoked", "Access revoked")}</div><p class='muted'>Your entitlement for this game was revoked, so it can't be installed. Contact ${esc(g.developer)} if you think this is a mistake.</p></div><a class='btn btn--xl btn--block' href='/library'>Go to library</a>")
+    } else if state == "pending" {
+        s.push("<div class='card og-buy'><div class='og-split'><span class='badge'><span class='dot dot--warn og-pulse'></span>Waiting for payment</span><span class='mono muted t-caption'>${esc(intent.id)}</span></div><div class='t-title'>Finish checkout on the developer's site</div><p class='muted'>${esc(g.developer)} takes the payment on their own checkout page. This page checks every few seconds and adds the game as soon as they confirm.</p>")
+        s.push("<div class='og-dash' aria-hidden='true'></div><div class='og-track mono t-caption muted'><span>Intent created</span><span>Checkout opened</span><span>Confirmed</span></div></div><div class='og-two-btn'>")
+        if safe_checkout_url(intent.checkout_url, ctx.mock) {
+            s.push("<a class='btn btn--primary btn--xl' href='${esc(intent.checkout_url)}' rel='noopener noreferrer'>Reopen checkout</a>")
+        } else {
+            s.push("<a class='btn btn--primary btn--xl' href='/checkout/return?intent=${enc(intent.id)}'>Check again</a>")
+        }
+        s.push("<a class='btn btn--xl' href='/g/${slug}'>Cancel</a></div>")
+    } else if state == "failed" {
+        s.push("<div class='card og-buy'><div>${badge("failed", "Checkout not completed")}</div><p class='muted'>The developer's checkout was cancelled or expired. You have not been charged by Open Games.</p></div><form action='/g/${slug}/buy' method='post'><button class='btn btn--primary btn--xl btn--block' type='submit'>Try again</button></form>")
+    } else {
+        let note: str = if free {
+            "Free to claim. It is added to your library straight away."
+        } else if g.pwyw {
+            "Pay what you want: claim it for free, or pay on ${esc(g.developer)}'s own checkout page."
+        } else {
+            "You pay on ${esc(g.developer)}'s own checkout page and come back here when it is done."
+        }
+        s.push("<div class='card og-buy'><div>${price_html(g, "xxl")}</div><p class='muted'>${note}</p>")
+        if ctx.user is .None { s.push("<p class='help'>You will be asked to sign in first.</p>") }
+        s.push("</div><div class='og-two-btn'>")
+        if free {
+            s.push("<form action='/g/${slug}/claim' method='post'><button class='btn btn--primary btn--xl' type='submit'>Claim</button></form>")
+        } else {
+            s.push("<form action='/g/${slug}/buy' method='post'><button class='btn btn--primary btn--xl' type='submit'>Buy</button></form>")
+        }
+        if g.pwyw && !free {
+            s.push("<form action='/g/${slug}/claim' method='post'><button class='btn btn--xl' type='submit'>Claim for free</button></form></div><a class='btn btn--block' href='/redeem'>Redeem a key</a>")
+        } else {
+            s.push("<a class='btn btn--xl' href='/redeem'>Redeem a key</a></div>")
+        }
+    }
+    s.push("</section>")
+    s
+}
+
+priv fn review_form(g: Game, heading: str, cta: str, body: str, recommend: bool, cancel: bool) -> str {
+    let yes: str = if recommend { " checked" } else { "" }
+    let no: str = if recommend { "" } else { " checked" }
+    let s: str = "<form class='card og-review-form' id='review' action='/g/${enc(g.slug)}/review' method='post'><label class='t-title' for='body'>${heading}</label>"
+    s.push("<div class='seg og-radio-seg' role='radiogroup' aria-label='Your verdict'><label><input type='radio' name='recommend' value='1'${yes}><span class='seg__item'>Recommend</span></label><label><input type='radio' name='recommend' value='0'${no}><span class='seg__item'>Don't recommend</span></label></div>")
+    s.push("<textarea class='textarea' id='body' name='body' rows='3' required maxlength='4000' placeholder='What should other players know?'>${esc(body)}</textarea><div class='og-form-end'>")
+    if cancel { s.push("<a class='btn' href='/g/${enc(g.slug)}#reviews'>Cancel</a>") }
+    s.push("<button class='btn btn--primary' type='submit'>${cta}</button></div></form>")
+    s
+}
+
+priv fn reviews_block(ctx: Ctx, g: Game, owned: bool, editing: bool, reviews: Vec<Review>) -> str {
+    let s: str = "<section class='tray' id='reviews'><div class='tray__head'><h2 class='og-h2'>${eyebrow("violet", "Reviews")}</h2><span class='mono muted t-small'>${reviews.len()}</span></div>"
+    let my_id: u64 = if ctx.user is .Some(u) { u.id } else { 0 }
+    let mine_body: str = ""
+    let mine_recommend: bool = true
+    let has_mine: bool = false
+    for r in reviews {
+        if my_id != 0 && r.user_id == my_id {
+            has_mine = true
+            mine_body = r.body.clone()
+            mine_recommend = r.recommend
+        }
+    }
+    if owned && has_mine && editing {
+        s.push(review_form(g, "Edit your review", "Save review", mine_body, mine_recommend, true))
+    } else if owned && !has_mine {
+        s.push(review_form(g, "Write a review", "Post review", "", true, false))
+    } else if !owned {
+        let why: str = if ctx.user is .None { "<a href='/login?next=${enc("/g/${g.slug}")}'>Sign in</a> to review ${esc(g.title)} once it is in your library." } else { "You can review ${esc(g.title)} once it is in your library." }
+        s.push("<div class='card og-note muted'>${why}</div>")
+    }
+    if reviews.len() == 0 {
+        s.push("<div class='card og-empty'><p class='t-title'>No reviews yet</p><p class='muted'>Reviews come from players who own the game.</p></div>")
+    }
+    for r in reviews {
+        let mine: bool = my_id != 0 && r.user_id == my_id
+        if mine && editing && owned { continue }
+        let verdict: str = if r.recommend { badge("active", "Recommends") } else { badge("failed", "Doesn't recommend") }
+        s.push("<article class='card og-review'><div class='og-review__head'><span class='avatar' style='--g:var(--g${r.user_id % 8 + 1})'></span><span class='t-title truncate'>${esc(r.author)}</span>${verdict}<span class='mono muted t-caption og-review__date'>${esc(r.date)}</span></div><p>${esc(r.body)}</p>")
+        if mine && owned { s.push("<div><a class='btn' href='/g/${enc(g.slug)}?edit=1#review'>Edit your review</a></div>") }
+        s.push("</article>")
+    }
+    s.push("</section>")
+    s
+}
+
+/// `/g/{slug}`. `?shot=` picks a screenshot, `?intent=` shows a checkout in progress and
+/// `?edit=1` opens the visitor's own review for editing.
+pub fn game_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+    let g: Game = Backend.game(slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let logs: Vec<Changelog> = Backend.changelogs(slug) catch { ApiError { .. } => [] }
+    let reviews: Vec<Review> = Backend.reviews(slug) catch { ApiError { .. } => [] }
+    let status: str = entitlement_for(ctx, slug)
+    let state: str = if status == "active" { "owned" } else if status == "revoked" { "revoked" } else { "none" }
+    let intent: CheckoutIntent = CheckoutIntent { id: "", slug: "", status: "", checkout_url: "" }
+    let head: str = ""
+    let intent_id: str = query(req, "intent")
+    if state == "none" && intent_id.len() > 0 && ctx.user is .Some(_) {
+        // Only an intent for this game and this user changes the tray.
+        let got: Option<CheckoutIntent> = try { .Some(Backend.intent(ctx.token, intent_id)?) } catch { ApiError { .. } => .None }
+        if got is .Some(i) {
+            if i.slug == g.slug {
+                if i.status == "pending" {
+                    state = "pending"
+                    head = "<meta http-equiv='refresh' content='4'>"
+                } else if i.status == "failed" {
+                    state = "failed"
+                }
+                intent = i
+            }
+        }
+    }
+    let s: str = notice(req)
+    s.push("<nav class='og-crumbs' aria-label='Breadcrumb'><a href='/'>Store</a><span aria-hidden='true'>/</span><span class='mono'>g/${esc(g.slug)}</span></nav>")
+    s.push("<div class='og-game'><div class='og-game__main'>${shots_block(g, std.num.parse_u64(query(req, "shot")) ?? 0)}")
+    s.push("<section class='card og-about og-first'><h1 class='og-about__title'>${esc(g.title)}</h1><div class='muted'>by ${esc(g.developer)}</div><div class='og-pills og-about__tags'>")
+    for t in g.tags {
+        s.push("<a class='tag' href='/search?tag=${enc(t)}'>${esc(t)}</a>")
+    }
+    s.push("</div><p class='og-about__text'>${esc(g.description)}</p></section>")
+    s.push("<section class='tray'><div class='tray__head'><h2 class='og-h2'>${eyebrow("info", "Patch notes")}</h2><span class='tag mono'>channel: main</span></div>")
+    let shown: u64 = 0
+    for c in logs {
+        if c.channel != "main" { continue }
+        shown += 1
+        let latest: str = if c.version == g.latest_version { badge("active", "Latest") } else { "" }
+        s.push("<article class='card og-patch'><div class='og-patch__head'><span class='mono og-patch__ver'>${esc(c.version)}</span>${latest}<span class='mono muted t-caption og-patch__date'>${esc(c.date)}</span></div><p class='muted'>${esc(c.notes)}</p></article>")
+    }
+    if shown == 0 { s.push("<div class='card og-empty'><p class='t-title'>No patch notes yet</p><p class='muted'>They appear here when the developer publishes a build.</p></div>") }
+    s.push("</section>${reviews_block(ctx, g, state == "owned", query(req, "edit") == "1", reviews)}</div><aside class='og-game__side'>${purchase_tray(ctx, g, state, intent)}")
+    s.push("<section class='tray'><div class='tray__head'>${eyebrow("ok", "Details")}</div><div class='card og-kv'>")
+    s.push(kv("Developer", esc(g.developer)))
+    s.push(kv("Runs on", os_line(g)))
+    s.push(kv("Download size", "<span class='mono'>${size_h(g.download_bytes)}</span>"))
+    s.push(kv("Installed size", "<span class='mono'>${size_h(g.installed_bytes)}</span>"))
+    s.push(kv("DRM", drm_label(g.drm_mode)))
+    s.push(kv("Latest build", "<span class='mono'>${esc(g.latest_version)}</span>"))
+    if g.review_count > 0 { s.push(kv("Reviews", "<span class='mono'>${g.rating}%</span> positive of <span class='mono'>${g.review_count}</span>")) }
+    s.push("</div></section>")
+    if g.discord_invite.starts_with("https://") {
+        s.push("<section class='tray'><div class='card og-discord'><span class='og-discord__logo' aria-hidden='true'></span><div class='og-grow'><div class='t-title'>${esc(g.title)} on Discord</div><div class='t-small muted'>Owners get a role when Discord is linked</div></div><a class='btn' href='${esc(g.discord_invite)}' rel='noopener noreferrer'>Join</a></div></section>")
+    }
+    s.push("</aside></div>")
+    html(200, shell(ctx, g.title, "/", head, s))
+}

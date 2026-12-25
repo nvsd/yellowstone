@@ -1,0 +1,168 @@
+/// Developer portal data that `Backend` does not carry: summaries, channels, build
+/// reports, publisher key history, batch labels, the full webhook log and Discord status.
+///
+/// STAND-INS: none of these calls is in the server spec's endpoint table. They are kept in
+/// a service of their own so the portal screens can be finished without changing the
+/// agreed `Backend`. `DevApi.Mock` serves invented sample data. `DevApi.Offline` is used
+/// with a real API: every call fails with 501 and each screen shows what is missing.
+namespace og.web
+
+@derive(std.Json)
+pub struct DevSummary {
+    pub entitlements: u64 = 0
+    pub published_games: u64 = 0
+    pub keys_redeemed: u64 = 0
+    pub keys_generated: u64 = 0
+    pub builds_live: u64 = 0
+    pub hook_total: u64 = 0
+    pub hook_failed: u64 = 0
+}
+
+/// Per-game facts for the games table, the page header and Payments.
+@derive(std.Json)
+pub struct GameExtra {
+    pub slug: str = ""
+    pub published: bool = false
+    pub entitlements: u64 = 0
+    pub pending_builds: u64 = 0
+    pub pwyw_min_cents: u64 = 0
+    pub pwyw_suggested_cents: u64 = 0
+    /// Last four characters of the webhook signing secret. Empty when none is set.
+    pub secret_last4: str = ""
+    pub secret_created: str = ""
+}
+
+@derive(std.Json)
+pub struct ExeRow {
+    pub path: str
+    pub format: str
+    pub arch: str
+    pub os: str
+    pub executable: bool
+}
+
+/// What the upload pipeline reports about one build beyond `Build`.
+@derive(std.Json)
+pub struct BuildExtra {
+    pub channel: str = ""
+    pub version: str = ""
+    pub chunks: u64 = 0
+    pub reused_pct: u64 = 0
+    pub files: u64 = 0
+    pub scan_note: str = ""
+    /// 0 to 100 while a scan is running.
+    pub scan_pct: u64 = 0
+    pub exes: Vec<ExeRow> = []
+}
+
+@derive(std.Json)
+pub struct PublisherKeyRow {
+    pub fingerprint: str
+    pub registered: str
+    pub active: bool
+    pub builds_signed: u64
+}
+
+@derive(std.Json)
+pub struct BatchExtra {
+    pub id: u64 = 0
+    pub label: str = ""
+    pub expires: str = ""
+}
+
+/// One key of a batch as the portal may list it. `masked` never holds a whole unused key.
+/// `status` is `unused`, `redeemed` or `revoked`.
+@derive(std.Json)
+pub struct KeyRow {
+    pub masked: str
+    pub status: str
+    pub redeemed: str
+}
+
+/// One webhook delivery. `kind` is `payments` (incoming, signed by the developer), `bugs`
+/// or `releases` (both outgoing). `signature` is `valid`, `invalid` or empty when the
+/// delivery carries none.
+@derive(std.Json)
+pub struct Delivery {
+    pub id: str
+    pub kind: str
+    pub at: str
+    pub event: str
+    pub subject: str
+    pub signature: str
+    pub status: u16
+    pub result: str
+    pub ms: u64
+    pub attempts: str
+    pub headers: str
+    pub body: str
+}
+
+/// `bot` is `connected`, `role_too_low` or `not_configured`.
+@derive(std.Json)
+pub struct DiscordStatus {
+    pub bot: str = "not_configured"
+    pub server_name: str = ""
+    pub role_name: str = ""
+    pub owners_with_role: u64 = 0
+    pub owners_linked: u64 = 0
+    pub last_sync: str = ""
+}
+
+pub service DevApi {
+    fn summary(token: str) -> DevSummary fails { ApiError }
+    fn extras(token: str) -> Vec<GameExtra> fails { ApiError }
+    fn set_pwyw(token: str, slug: str, min_cents: u64, suggested_cents: u64) fails { ApiError }
+    fn channels(token: str, slug: str) -> Vec<str> fails { ApiError }
+    fn create_channel(token: str, slug: str, name: str, invite_only: bool) fails { ApiError }
+    fn build_extras(token: str, slug: str) -> Vec<BuildExtra> fails { ApiError }
+    fn save_changelog(token: str, slug: str, channel: str, version: str, changelog: str) fails { ApiError }
+    /// The fingerprint the server would record for `public_key`. Computed by the server:
+    /// the web client does no cryptography.
+    fn key_fingerprint(token: str, slug: str, public_key: str) -> str fails { ApiError }
+    fn key_history(token: str, slug: str) -> Vec<PublisherKeyRow> fails { ApiError }
+    fn register_key(token: str, slug: str, public_key: str) fails { ApiError }
+    /// Makes a new webhook signing secret and returns it. It is shown once.
+    fn rotate_secret(token: str, slug: str) -> str fails { ApiError }
+    fn batch_extras(token: str, slug: str) -> Vec<BatchExtra> fails { ApiError }
+    fn label_batch(token: str, slug: str, batch: u64, label: str, expires: str) fails { ApiError }
+    fn batch_keys(token: str, slug: str, batch: u64) -> Vec<KeyRow> fails { ApiError }
+    fn deliveries(token: str, slug: str, kind: str) -> Vec<Delivery> fails { ApiError }
+    fn redeliver(token: str, slug: str, id: str) fails { ApiError }
+    fn discord_status(token: str, slug: str) -> DiscordStatus fails { ApiError }
+    fn discord_sync(token: str, slug: str) -> str fails { ApiError }
+    fn discord_test_note(token: str, slug: str) -> str fails { ApiError }
+    fn support_test(token: str, slug: str) -> str fails { ApiError }
+}
+
+priv fn no_api() -> ApiError {
+    api_err(501, "This API does not offer that yet.")
+}
+
+/// The `DevApi` for a real server, until the server defines these calls. Reads fail with
+/// 501 so the screens show their "not reported" state; a publisher key still registers
+/// through `Backend`.
+pub layer DevApi.Offline: DevApi needs { Backend } {
+    fn summary(token: str) -> DevSummary fails { ApiError } { fail no_api() }
+    fn extras(token: str) -> Vec<GameExtra> fails { ApiError } { fail no_api() }
+    fn set_pwyw(token: str, slug: str, min_cents: u64, suggested_cents: u64) fails { ApiError } { fail no_api() }
+    fn channels(token: str, slug: str) -> Vec<str> fails { ApiError } { fail no_api() }
+    fn create_channel(token: str, slug: str, name: str, invite_only: bool) fails { ApiError } { fail no_api() }
+    fn build_extras(token: str, slug: str) -> Vec<BuildExtra> fails { ApiError } { fail no_api() }
+    fn save_changelog(token: str, slug: str, channel: str, version: str, changelog: str) fails { ApiError } { fail no_api() }
+    fn key_fingerprint(token: str, slug: str, public_key: str) -> str fails { ApiError } { fail no_api() }
+    fn key_history(token: str, slug: str) -> Vec<PublisherKeyRow> fails { ApiError } { fail no_api() }
+    fn register_key(token: str, slug: str, public_key: str) fails { ApiError } {
+        Backend.dev_set_key(token, slug, public_key)?
+    }
+    fn rotate_secret(token: str, slug: str) -> str fails { ApiError } { fail no_api() }
+    fn batch_extras(token: str, slug: str) -> Vec<BatchExtra> fails { ApiError } { fail no_api() }
+    fn label_batch(token: str, slug: str, batch: u64, label: str, expires: str) fails { ApiError } { fail no_api() }
+    fn batch_keys(token: str, slug: str, batch: u64) -> Vec<KeyRow> fails { ApiError } { fail no_api() }
+    fn deliveries(token: str, slug: str, kind: str) -> Vec<Delivery> fails { ApiError } { fail no_api() }
+    fn redeliver(token: str, slug: str, id: str) fails { ApiError } { fail no_api() }
+    fn discord_status(token: str, slug: str) -> DiscordStatus fails { ApiError } { fail no_api() }
+    fn discord_sync(token: str, slug: str) -> str fails { ApiError } { fail no_api() }
+    fn discord_test_note(token: str, slug: str) -> str fails { ApiError } { fail no_api() }
+    fn support_test(token: str, slug: str) -> str fails { ApiError } { fail no_api() }
+}
