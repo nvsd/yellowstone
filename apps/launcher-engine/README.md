@@ -14,6 +14,7 @@ Plain structs and free functions. The launcher UI polls `queue.Queue` each frame
 | `og_engine.launch` | Runs a game, captures exit code and output; DRM games need a verified ticket |
 | `og_engine.crash` | Crash report with the tail of the output; https-only report endpoints |
 | `og_engine.trust` | ML-DSA-65 verify, X25519MLKEM768 device keys and decapsulation, AES-256-GCM chunk open, SHA-256, all through OpenSSL |
+| `og_engine.install` | End to end: fetch manifest, verify signature, stage, hash-check every chunk, swap in, prune; verify and repair |
 | `og_engine.http` | HTTPS GET over libcurl, chunk and manifest fetch with retry, backoff and presigned redirects |
 | `og_engine.native` | FFI binding to `native/og_crypto.c`, a thin shim over OpenSSL's EVP API |
 
@@ -24,7 +25,8 @@ Plain structs and free functions. The launcher UI polls `queue.Queue` each frame
 - Tested on Linux against OpenSSL 3.5.10 (real signature accepted; changed message, signature or key rejected; KEM roundtrip; GCM tamper rejection; NIST GCM and SHA-256 vectors) and against 3.0.13 (post-quantum checks refuse). ML-DSA and ML-KEM were checked by roundtrip and tampering, not against published NIST vectors.
 
 ## Still stand-ins or missing
-- `depot.blood`, `core.blood`, `pqcrypto.blood`, `pkg/depot`, `pkg/sdk` are not in this repository. `plan.Manifest` mirrors the expected depot types. The SignedManifest and EntitlementTicket byte layouts, the chunk id hash, and the DrmEnvelope format are unknown, so `trust.unwrap_drm_key` refuses.
+- `depot.blood`, `core.blood`, `pqcrypto.blood`, `pkg/depot`, `pkg/sdk` are not in this repository. So the signed-manifest format (`install.SignedManifestV1`, marked `1-provisional`), the manifest shape (`plan.Manifest`) and the chunk id (SHA-256 hex) are this engine's own and provisional. DRM (PlatformLicense) builds are refused: `trust.unwrap_drm_key` has no envelope format to follow.
+- Installs work end to end from a local depot folder (`install.Source.LocalDir`), which the tests use. The same path runs over HTTPS (`Source.Https`) but has not been run against a real Open Games server.
 - HTTPS uses libcurl with certificate and host checks on, https only, no automatic redirects (`native/og_http.c`). Linux links the system libcurl; macOS and Windows build a placeholder that fails every request. Concurrent downloads are not wired yet: `http.fetch_chunk` fetches one chunk per call and `api.free_slots` says how many may run.
 - Gamepad and keyboard navigation live in the UI package.
 
