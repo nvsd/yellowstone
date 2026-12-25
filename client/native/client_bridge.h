@@ -29,6 +29,7 @@ int32_t geyser_cli_video_init(uint32_t width, uint32_t height, uint32_t codec,
                               int32_t hdr_enabled, int32_t cas_sharpening);
 void    geyser_cli_video_shutdown(void);
 void    geyser_cli_video_set_sharpening(int32_t enabled);
+void    geyser_cli_video_set_full_range(int32_t full_range);
 
 // Apple Silicon AI features (MetalFX Spatial Scaler, ANE Low-Latency Frame-Gen)
 void    geyser_cli_ai_set_upscale(int32_t enabled);
@@ -91,6 +92,7 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
 void    geyser_cli_ui_set_hosts_json(const uint8_t *json, size_t len);
 void    geyser_cli_ui_set_library_json(const uint8_t *json, size_t len);
 void    geyser_cli_ui_set_recommendation_json(const uint8_t *json, size_t len);
+void    geyser_cli_ui_set_settings_json(const uint8_t *json, size_t len);
 void    geyser_cli_ui_set_artwork_file(uint32_t app_id, const uint8_t *path, size_t path_len);
 void    geyser_cli_ui_set_connection_state(int32_t state, const uint8_t *status_utf8, size_t len);
 void    geyser_cli_ui_prompt_pin(const uint8_t *host_name, size_t name_len,

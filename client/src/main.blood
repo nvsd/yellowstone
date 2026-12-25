@@ -8,20 +8,154 @@ namespace geyser_client
 //   - `--connect IP:PORT [--pin PIN] [--auto-stream]`: auto-connects on launch (great for 1-click demo!).
 //   - `--bench IP PORT FRAMES`: headless end-to-end encrypted VideoToolbox 120Hz verification benchmark!
 
+@derive(std.Json)
+priv struct SavedSettings {
+    pub stream_cfg: geyser_core.protocol.StreamConfig = geyser_core.protocol.StreamConfig {
+        width: 2560u32
+        height: 1440u32
+        fps: 120u32
+        bitrate_kbps: 100000u32
+        fec_percent: 15u8
+    }
+    pub mac_native_keys: bool = false
+    pub lock_bitrate: bool = false
+    pub cas_sharpening: bool = true
+    pub metalfx_upscale: bool = true
+    pub user_customized: bool = false
+}
+
 priv struct ActiveTarget {
     pub ip_str: str = "127.0.0.1"
     pub port: u16 = 47984u16
     pub pin: str = ""
     pub mac_native_keys: bool = false
     pub lock_bitrate: bool = false
+    pub cas_sharpening: bool = true
+    pub metalfx_upscale: bool = true
     pub user_customized: bool = false
     pub stream_cfg: geyser_core.protocol.StreamConfig = geyser_core.protocol.StreamConfig {
-        width: 1920u32
-        height: 1200u32
+        width: 2560u32
+        height: 1440u32
         fps: 120u32
-        bitrate_kbps: 70000u32
+        bitrate_kbps: 100000u32
         fec_percent: 15u8
     }
+}
+
+priv fn load_saved_settings(state_dir: str) -> Option<SavedSettings> needs { std.sys.Fs } {
+    let p = std.path.join(state_dir, "settings.json")
+    let raw = try { std.sys.Fs.read_text(p)? } catch { _ => return .None }
+    try {
+        let s = std.json.decode<SavedSettings>(raw)?
+        .Some(s)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+priv fn save_settings(state_dir: str, s: SavedSettings) needs { std.sys.Fs } {
+    try { std.sys.Fs.make_dir_all(state_dir)? } catch { std.sys.IoError { .. } => () }
+    let p = std.path.join(state_dir, "settings.json")
+    let json = std.json.encode(s)
+    try { std.sys.write_text(p, json)? } catch { std.sys.IoError { .. } => () }
+}
+
+priv fn load_saved_hosts(state_dir: str) -> Vec<geyser_client.session.DiscoveredHost> needs { std.sys.Fs } {
+    let p = std.path.join(state_dir, "saved_hosts.json")
+    let raw = try { std.sys.Fs.read_text(p)? } catch { _ => return [] }
+    try {
+        std.json.decode<Vec<geyser_client.session.DiscoveredHost>>(raw)?
+    } catch {
+        std.json.Bad { .. } => []
+    }
+}
+
+priv fn upsert_saved_host(state_dir: str, h: geyser_client.session.DiscoveredHost) -> Vec<geyser_client.session.DiscoveredHost> needs { std.sys.Fs } {
+    try { std.sys.Fs.make_dir_all(state_dir)? } catch { std.sys.IoError { .. } => () }
+    let list = load_saved_hosts(state_dir)
+    let out: Vec<geyser_client.session.DiscoveredHost> = []
+    out.push(geyser_client.session.DiscoveredHost {
+        host_id: h.host_id.clone()
+        host_name: h.host_name.clone()
+        ip: h.ip.clone()
+        os: h.os.clone()
+        gpu_name: h.gpu_name.clone()
+        mac_address: h.mac_address.clone()
+        control_port: h.control_port
+        media_port: h.media_port
+        input_port: h.input_port
+        supports_hevc: h.supports_hevc
+        supports_hdr: h.supports_hdr
+    })
+    for existing in list {
+        if existing.ip == h.ip && existing.control_port == h.control_port {
+            continue
+        }
+        out.push(geyser_client.session.DiscoveredHost {
+            host_id: existing.host_id.clone()
+            host_name: existing.host_name.clone()
+            ip: existing.ip.clone()
+            os: existing.os.clone()
+            gpu_name: existing.gpu_name.clone()
+            mac_address: existing.mac_address.clone()
+            control_port: existing.control_port
+            media_port: existing.media_port
+            input_port: existing.input_port
+            supports_hevc: existing.supports_hevc
+            supports_hdr: existing.supports_hdr
+        })
+    }
+    let p = std.path.join(state_dir, "saved_hosts.json")
+    let json = std.json.encode(out)
+    try { std.sys.write_text(p, json)? } catch { std.sys.IoError { .. } => () }
+    out
+}
+
+priv fn merge_hosts(
+    lan: [geyser_client.session.DiscoveredHost],
+    saved: [geyser_client.session.DiscoveredHost],
+) -> Vec<geyser_client.session.DiscoveredHost> {
+    let merged: Vec<geyser_client.session.DiscoveredHost> = []
+    for h in lan {
+        merged.push(geyser_client.session.DiscoveredHost {
+            host_id: h.host_id.clone()
+            host_name: h.host_name.clone()
+            ip: h.ip.clone()
+            os: h.os.clone()
+            gpu_name: h.gpu_name.clone()
+            mac_address: h.mac_address.clone()
+            control_port: h.control_port
+            media_port: h.media_port
+            input_port: h.input_port
+            supports_hevc: h.supports_hevc
+            supports_hdr: h.supports_hdr
+        })
+    }
+    for s in saved {
+        let dup = for m in merged {
+            if (m.ip == s.ip && m.control_port == s.control_port) || (!s.host_id.is_empty() && m.host_id == s.host_id && m.ip == s.ip) {
+                break true
+            }
+        } else {
+            false
+        }
+        if !dup {
+            merged.push(geyser_client.session.DiscoveredHost {
+                host_id: s.host_id.clone()
+                host_name: s.host_name.clone()
+                ip: s.ip.clone()
+                os: s.os.clone()
+                gpu_name: s.gpu_name.clone()
+                mac_address: s.mac_address.clone()
+                control_port: s.control_port
+                media_port: s.media_port
+                input_port: s.input_port
+                supports_hevc: s.supports_hevc
+                supports_hdr: s.supports_hdr
+            })
+        }
+    }
+    merged
 }
 
 pub fn main() -> u8 {
@@ -95,18 +229,34 @@ Options:
         let nh: [u32; 1] = [1600u32]
         let nhz: [u32; 1] = [120u32]
         let _ = geyser_client.native.ClientHal.native_display_mode(mut nw, mut nh, mut nhz)
-        let target_mtx = std.sync.Mutex.new(ActiveTarget {
+        let initial_target = ActiveTarget {
             pin: auto_pin.clone()
             lock_bitrate: false
+            cas_sharpening: true
             user_customized: false
             stream_cfg: geyser_core.protocol.StreamConfig {
-                width: 1920u32
-                height: 1200u32
+                width: 2560u32
+                height: 1440u32
                 fps: if nhz[0] >= 120u32 { 120u32 } else { 60u32 }
-                bitrate_kbps: 70000u32
+                bitrate_kbps: 100000u32
                 fec_percent: 15u8
             }
-        })
+        }
+        if load_saved_settings(state_dir) is .Some(ss) {
+            initial_target.stream_cfg = ss.stream_cfg
+            initial_target.mac_native_keys = ss.mac_native_keys
+            initial_target.lock_bitrate = ss.lock_bitrate
+            initial_target.cas_sharpening = ss.cas_sharpening
+            initial_target.metalfx_upscale = ss.metalfx_upscale
+            initial_target.user_customized = ss.user_customized
+            geyser_client.native.ClientHal.video_set_sharpening(if ss.cas_sharpening { 1 } else { 0 })
+            geyser_client.native.ClientHal.video_set_metalfx(if ss.metalfx_upscale { 1 } else { 0 })
+            geyser_client.native.ClientHal.ui_set_settings_json(std.json.encode(ss))
+        } else {
+            geyser_client.native.ClientHal.video_set_sharpening(1)
+            geyser_client.native.ClientHal.video_set_metalfx(1)
+        }
+        let target_mtx = std.sync.Mutex.new(move initial_target)
 
         scope {
             let worker = fork {
@@ -132,12 +282,18 @@ priv fn gui_controller_worker(
     running: std.sync.Atomic<bool>,
     stream_stop: std.sync.Atomic<bool>,
 ) -> () needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, geyser_client.native.ClientHal } {
-    // 1. Initial LAN scan for Geyser Windows/macOS hosts
-    let hosts = geyser_client.session.discover_lan_hosts(600u64)
+    // 1. Show previously saved hosts immediately (works for sleeping PCs / WoL and Tailscale away from home!),
+    //    then merge live LAN discovery beacons on top.
+    let saved_hosts = load_saved_hosts(state_dir)
+    if !saved_hosts.is_empty() {
+        geyser_client.native.ClientHal.ui_set_hosts_json(std.json.encode(saved_hosts))
+    }
+    let lan_hosts = geyser_client.session.discover_lan_hosts(600u64)
+    let hosts = merge_hosts(lan_hosts.view_of(), saved_hosts.view_of())
     let last_hosts_json = std.json.encode(hosts)
     geyser_client.native.ClientHal.ui_set_hosts_json(last_hosts_json)
     if hosts.len() > 0u64 {
-        geyser_client.native.ClientHal.ui_set_connection_state(0, "Found ${hosts.len()} host(s) on LAN")
+        geyser_client.native.ClientHal.ui_set_connection_state(0, "Found ${hosts.len()} host(s)")
     } else {
         geyser_client.native.ClientHal.ui_set_connection_state(0, "Scanning LAN for Geyser hosts…")
     }
@@ -190,9 +346,11 @@ priv fn gui_controller_worker(
                 // Stop Stream
                 stream_stop.store(false, std.sync.Ordering.Relaxed)
             } else if k == 4u32 {
-                // Rescan LAN
+                // Rescan LAN & merge with saved Tailscale/WoL hosts
                 geyser_client.native.ClientHal.ui_set_connection_state(0, "Scanning LAN…")
-                let found = geyser_client.session.discover_lan_hosts(600u64)
+                let found_lan = geyser_client.session.discover_lan_hosts(600u64)
+                let saved = load_saved_hosts(state_dir)
+                let found = merge_hosts(found_lan.view_of(), saved.view_of())
                 let j = std.json.encode(found)
                 last_hosts_json = j.clone()
                 geyser_client.native.ClientHal.ui_set_hosts_json(j)
@@ -216,12 +374,30 @@ priv fn gui_controller_worker(
                 }
                 if decoded is .Some(sc) {
                     let flags_u32 = cmd_u32[0]
+                    let mac_k = (flags_u32 & 1u32) != 0u32
+                    let lock_b = (flags_u32 & 2u32) != 0u32
+                    let cas_s = (flags_u32 & 4u32) != 0u32
+                    let mfx_u = (flags_u32 & 8u32) != 0u32
                     target_mtx.with { mut t =>
                         t.stream_cfg = sc
-                        t.mac_native_keys = (flags_u32 & 1u32) != 0u32
-                        t.lock_bitrate = (flags_u32 & 2u32) != 0u32
+                        t.mac_native_keys = mac_k
+                        t.lock_bitrate = lock_b
+                        t.cas_sharpening = cas_s
+                        t.metalfx_upscale = mfx_u
                         t.user_customized = true
                     }
+                    geyser_client.native.ClientHal.video_set_sharpening(if cas_s { 1 } else { 0 })
+                    geyser_client.native.ClientHal.video_set_metalfx(if mfx_u { 1 } else { 0 })
+                    let ss = SavedSettings {
+                        stream_cfg: sc
+                        mac_native_keys: mac_k
+                        lock_bitrate: lock_b
+                        cas_sharpening: cas_s
+                        metalfx_upscale: mfx_u
+                        user_customized: true
+                    }
+                    save_settings(state_dir, ss)
+                    geyser_client.native.ClientHal.ui_set_settings_json(std.json.encode(ss))
                     let mbps = sc.bitrate_kbps / 1000u32
                     geyser_client.native.ClientHal.ui_set_connection_state(1, "Settings saved (${sc.width}×${sc.height} @ ${sc.fps}Hz · ${mbps} Mbps)")
                 }
@@ -238,7 +414,9 @@ priv fn gui_controller_worker(
             let now_us = geyser_core.protocol.now_us()
             if now_us >= last_bg_scan_us + 2500000u64 {
                 last_bg_scan_us = now_us
-                let found = geyser_client.session.discover_lan_hosts(350u64)
+                let found_lan = geyser_client.session.discover_lan_hosts(350u64)
+                let saved = load_saved_hosts(state_dir)
+                let found = merge_hosts(found_lan.view_of(), saved.view_of())
                 let j = std.json.encode(found)
                 if j != last_hosts_json {
                     last_hosts_json = j.clone()
@@ -280,9 +458,13 @@ priv fn connect_and_load_library(
     geyser_client.native.ClientHal.ui_set_connection_state(0, "Connecting to $addr…")
     let pin_opt: Option<str> = if pin.is_empty() { .None } else { .Some(pin.clone()) }
     let ok = try {
-        let (_, rec_opt) = geyser_client.session.fetch_host_library_and_artwork(ip, port, pin_opt, state_dir)?
+        let (_, rec_opt, saved_host_opt) = geyser_client.session.fetch_host_library_and_artwork(ip, port, pin_opt, state_dir)?
+        if saved_host_opt is .Some(sh) {
+            let updated_hosts = upsert_saved_host(state_dir, sh)
+            geyser_client.native.ClientHal.ui_set_hosts_json(std.json.encode(updated_hosts))
+        }
         if rec_opt is .Some(bundle) {
-            let applied = target_mtx.with { mut t =>
+            let (applied, ss_out) = target_mtx.with { mut t =>
                 if !t.user_customized {
                     t.stream_cfg.width = bundle.recommended.width
                     t.stream_cfg.height = bundle.recommended.height
@@ -292,12 +474,22 @@ priv fn connect_and_load_library(
                     t.stream_cfg.fec_percent = bundle.recommended.fec_percent
                     t.stream_cfg.match_client_display = bundle.recommended.match_client_display
                     t.lock_bitrate = bundle.recommended.lock_bitrate
-                    true
+                    let ss = SavedSettings {
+                        stream_cfg: t.stream_cfg
+                        mac_native_keys: t.mac_native_keys
+                        lock_bitrate: t.lock_bitrate
+                        cas_sharpening: t.cas_sharpening
+                        metalfx_upscale: t.metalfx_upscale
+                        user_customized: false
+                    }
+                    (true, ss)
                 } else {
-                    false
+                    (false, SavedSettings {})
                 }
             }
             if applied {
+                save_settings(state_dir, ss_out)
+                geyser_client.native.ClientHal.ui_set_settings_json(std.json.encode(ss_out))
                 geyser_client.native.ClientHal.ui_set_connection_state(1, "Auto: ${bundle.recommended.summary}")
             }
         }
@@ -334,7 +526,7 @@ priv fn auto_tune_target(
         _ => .None
     }
     if rec_opt is .Some(bundle) {
-        target_mtx.with { mut t =>
+        let ss = target_mtx.with { mut t =>
             t.stream_cfg.width = bundle.recommended.width
             t.stream_cfg.height = bundle.recommended.height
             t.stream_cfg.fps = bundle.recommended.fps
@@ -344,7 +536,17 @@ priv fn auto_tune_target(
             t.stream_cfg.match_client_display = bundle.recommended.match_client_display
             t.lock_bitrate = bundle.recommended.lock_bitrate
             t.user_customized = false
+            SavedSettings {
+                stream_cfg: t.stream_cfg
+                mac_native_keys: t.mac_native_keys
+                lock_bitrate: t.lock_bitrate
+                cas_sharpening: t.cas_sharpening
+                metalfx_upscale: t.metalfx_upscale
+                user_customized: false
+            }
         }
+        save_settings(state_dir, ss)
+        geyser_client.native.ClientHal.ui_set_settings_json(std.json.encode(ss))
         geyser_client.native.ClientHal.ui_set_connection_state(1, "Auto: ${bundle.recommended.summary}")
     } else {
         geyser_client.native.ClientHal.ui_set_connection_state(-1, "Auto-Tune failed (connect to PC first)")

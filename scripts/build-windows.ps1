@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Builds and configures Geyser Native Steam Streaming Host on Windows 10/11 (x86-64).
 
@@ -87,6 +87,16 @@ if (-not $Vigem) {
     Write-Host "       install ViGEmBus (https://github.com/nefarius/ViGEmBus/releases) for virtual Xbox 360 gamepad support."
 } else {
     Write-Host "[OK] ViGEmBus virtual gamepad driver detected." -ForegroundColor Green
+}
+
+# Check optional Windows Virtual Display Driver (for edge-to-edge 16:10 MacBook fullscreen)
+$Vdd = Get-PnpDevice -Class Display -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match "Virtual Display|MttVDD|SudoVDA|IddSample" }
+if (-not $Vdd) {
+    Write-Host "[Tip] Want edge-to-edge 16:10 MacBook fullscreen (zero black bars) without changing your physical monitor?" -ForegroundColor Cyan
+    Write-Host "      Install Virtual Display Driver: winget install MikeTheTech.VirtualDisplayDriver" -ForegroundColor White
+    Write-Host "      Geyser automatically detects and targets it!" -ForegroundColor Gray
+} else {
+    Write-Host "[OK] Virtual Display Driver detected — Geyser will auto-match your Mac's 16:10 resolution & 120Hz!" -ForegroundColor Green
 }
 
 if ($AddFirewallRules) {

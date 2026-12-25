@@ -134,6 +134,15 @@ pub fn run_host(cfg: HostRunConfig) -> u8
     needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Env, std.tasks.Tasks, geyser_host.native.HostHal }
     fails { geyser_core.protocol.Error }
 {
+    let running = std.sync.Atomic.new(true)
+    run_host_until(cfg, running)?
+}
+
+/// Runs the complete Geyser streaming host until `running` becomes `false` (enables live loopback tests).
+pub fn run_host_until(cfg: HostRunConfig, running: std.sync.Atomic<bool>) -> u8
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Env, std.tasks.Tasks, geyser_host.native.HostHal }
+    fails { geyser_core.protocol.Error }
+{
     let rc = geyser_host.native.HostHal.init()
     if rc != 0 {
         fail geyser_core.protocol.Error.Platform { msg: "host HAL init failed" }
@@ -220,11 +229,12 @@ pub fn run_host(cfg: HostRunConfig) -> u8
 
     let trusted_mtx = std.sync.Mutex.new(move trusted)
     let shared_state = std.sync.Mutex.new(SharedStreamState {})
-    let running = std.sync.Atomic.new(true)
+    try { std.sys.Net.set_nonblocking(ctrl_listener, true)? } catch { std.sys.IoError { .. } => () }
 
-    let (_, _, _, _) = all {
+    let (_, _, _, _, _) = all {
         discovery_loop(disc_sock, identity, cfg, shared_state, running),
         media_streamer_loop(media_sock, shared_state, running, cfg.capture_mode),
+        audio_streamer_loop(media_sock, shared_state, running),
         input_and_feedback_loop(input_sock, media_sock, shared_state, running),
         control_accept_loop(ctrl_listener, identity, trusted_mtx, peers_path, pin, cfg, steam_root, shared_state, running),
     }
@@ -329,6 +339,8 @@ priv fn control_accept_loop(
         match move accepted {
             .Some(cfd) => {
                 defer std.sys.Net.close_quiet(move cfd)
+                // Winsock2 inherits non-blocking mode from listening socket; force accepted client blocking!
+                try { std.sys.Net.set_nonblocking(cfd, false)? } catch { std.sys.IoError { .. } => () }
                 let _ = geyser_host.native.HostHal.tune_tcp_socket(cfd.borrow().raw_fd())
                 next_session_id += 1u32
                 handle_client_connection(
@@ -449,13 +461,31 @@ priv fn handle_client_connection(
                 mut ah,
                 mut ahz,
             )
+            // Keep monitor native resolution intact, and if the user explicitly requested a lower
+            // resolution (e.g., 1920x1080 Low Latency), compute aspect-locked GPU downscale dimensions
+            // so circles never stretch and borderless games never crop!
+            let enc_w = aw[0]
+            let enc_h = ah[0]
+            if scfg.width >= 640u32 && scfg.height >= 480u32 && aw[0] > 0u32 && ah[0] > 0u32 {
+                if scfg.width < aw[0] || scfg.height < ah[0] {
+                    let scale_w = scfg.width.to_f64() / aw[0].to_f64()
+                    let scale_h = scfg.height.to_f64() / ah[0].to_f64()
+                    let s = if scale_w < scale_h { scale_w } else { scale_h }
+                    let tw = ((aw[0].to_f64() * s).to_u32()) & 0xFFFFFFFEu32
+                    let th = ((ah[0].to_f64() * s).to_u32()) & 0xFFFFFFFEu32
+                    if tw >= 640u32 && th >= 480u32 {
+                        enc_w = tw
+                        enc_h = th
+                    }
+                }
+            }
             if scfg.game_id > 0u32 {
                 let _ = geyser_host.native.HostHal.launch_steam_game(scfg.game_id)
             }
 
             let vrc = geyser_host.native.HostHal.video_start(
-                aw[0],
-                ah[0],
+                enc_w,
+                enc_h,
                 scfg.fps,
                 scfg.video_codec.to_u32(),
                 scfg.bitrate_kbps,
@@ -485,8 +515,8 @@ priv fn handle_client_connection(
                     st.client_ip = cli_ip
                     st.client_media_port = msg.client_media_port
                     st.udp_key = conn.udp_key
-                    st.width = aw[0]
-                    st.height = ah[0]
+                    st.width = enc_w
+                    st.height = enc_h
                     st.fps = scfg.fps
                     st.video_codec = actual_codec
                     st.audio_codec = scfg.audio_codec
@@ -497,8 +527,8 @@ priv fn handle_client_connection(
                 }
                 let sinfo = geyser_core.protocol.StreamSessionInfo {
                     session_id
-                    actual_width: aw[0]
-                    actual_height: ah[0]
+                    actual_width: enc_w
+                    actual_height: enc_h
                     actual_fps: scfg.fps
                     video_codec: actual_codec
                     audio_codec: scfg.audio_codec
@@ -625,7 +655,168 @@ priv fn stop_active_stream(shared_state: std.sync.Mutex<SharedStreamState>) need
     }
 }
 
-/// Real-time hardware capture -> encode -> Reed-Solomon FEC -> paced encrypted UDP video & audio loop.
+/// Dedicated real-time 48kHz stereo audio streamer with 3+1 XOR FEC protection.
+/// Runs independently of the video encode/pacing loop so audio leaves the PC like clockwork
+/// every 5 ms and survives single Wi-Fi packet drops or reordering with zero fuzz or pops!
+priv fn audio_streamer_loop(
+    media_sock: std.os.Fd,
+    shared_state: std.sync.Mutex<SharedStreamState>,
+    running: std.sync.Atomic<bool>,
+) -> () needs { std.sys.Net, std.sys.Clock, geyser_host.native.HostHal } {
+    geyser_host.native.HostHal.elevate_thread(1)
+
+    let wire_buf = std.bytes.Bytes.with_capacity(2048u64)
+    let audio_pcm: [i16; 480] = [0i16; 480] // 5ms @ 48kHz stereo
+    let accum_pcm: [i16; 480] = [0i16; 480]
+    let accum_len: u64 = 0u64
+    let audio_encoded = std.bytes.Bytes.with_capacity(1024u64)
+    let fec_acc = geyser_core.audio.AudioFecAccumulator.new()
+
+    // Disjoint upper half of 32-bit sequence space prevents AEAD nonce collision with video seq!
+    let audio_seq: u32 = 0x80000001u32
+    let last_sess_id: u32 = 0u32
+
+    while running.load(std.sync.Ordering.Relaxed) {
+        let (active, sess_id, cli_ip, cli_port, udp_key, acodec) = shared_state.with { st =>
+            (st.active, st.session_id, st.client_ip, st.client_media_port, st.udp_key, st.audio_codec)
+        }
+        if !active || cli_port == 0u16 {
+            accum_len = 0u64
+            fec_acc.reset()
+            std.time.sleep(std.time.millis(10))
+            continue
+        }
+        if sess_id != last_sess_id {
+            last_sess_id = sess_id
+            accum_len = 0u64
+            fec_acc.reset()
+            audio_seq = 0x80000001u32
+        }
+
+        let target = std.sys.SocketAddr.v4(cli_ip, cli_port)
+        let cipher = geyser_core.crypto.UdpCipher.new(udp_key)
+        let sent_any = false
+
+        for _ in 0u64..8u64 {
+            let need = geyser_core.audio.AUDIO_PCM_CHUNK_SAMPLES - accum_len
+            let got = geyser_host.native.HostHal.audio_read_i16(mut audio_pcm[0..need])
+            if got < 2 {
+                break
+            }
+            let got_u = got.to_u64()
+            for i in 0u64..got_u {
+                accum_pcm[accum_len + i] = audio_pcm[i]
+            }
+            accum_len += got_u
+            if accum_len < geyser_core.audio.AUDIO_PCM_CHUNK_SAMPLES {
+                break
+            }
+            // Full exact 5ms (480-sample = 960-byte) stereo chunk ready!
+            accum_len = 0u64
+            sent_any = true
+
+            if acodec == geyser_core.protocol.AUDIO_ADPCM {
+                let ok = try {
+                    geyser_core.audio.encode_stereo_adpcm(accum_pcm, mut audio_encoded)?
+                    true
+                } catch {
+                    _ => false
+                }
+                if ok && !audio_encoded.is_empty() {
+                    let ahdr = geyser_core.protocol.MediaPacketHeader {
+                        packet_type: geyser_core.protocol.PKT_AUDIO_DATA
+                        flags: geyser_core.protocol.FLAG_AUDIO_ADPCM
+                        session_id: sess_id
+                        seq: audio_seq
+                        frame_id: fec_acc.group_id
+                        shard_index: 0u16
+                        data_shards: 1u16
+                        parity_shards: 0u16
+                        payload_len: audio_encoded.len().to_u16()
+                        timestamp_us: geyser_core.protocol.now_us()
+                    }
+                    audio_seq = if audio_seq == 0xFFFFFFFFu32 { 0x80000001u32 } else { audio_seq + 1u32 }
+                    fec_acc.group_id += 1u32
+                    try {
+                        geyser_core.transport.seal_media_datagram(
+                            cipher,
+                            geyser_core.crypto.DIR_HOST_TO_CLIENT_MEDIA,
+                            ahdr,
+                            audio_encoded.view_of(),
+                            mut wire_buf,
+                        )?
+                        let _ = std.sys.Net.send_to(media_sock, target, wire_buf.view_of())?
+                    } catch {
+                        _ => ()
+                    }
+                }
+            } else {
+                // Lossless 48kHz stereo PCM16 with 3+1 XOR FEC protection!
+                geyser_core.audio.encode_pcm16_le(accum_pcm, mut audio_encoded)
+                let (gid, sidx, parity_ready) = fec_acc.push_data(audio_encoded.view_of())
+                let ahdr = geyser_core.protocol.MediaPacketHeader {
+                    packet_type: geyser_core.protocol.PKT_AUDIO_DATA
+                    flags: 0u8
+                    session_id: sess_id
+                    seq: audio_seq
+                    frame_id: gid
+                    shard_index: sidx
+                    data_shards: geyser_core.audio.AUDIO_FEC_DATA_SHARDS
+                    parity_shards: geyser_core.audio.AUDIO_FEC_PARITY_SHARDS
+                    payload_len: audio_encoded.len().to_u16()
+                    timestamp_us: geyser_core.protocol.now_us()
+                }
+                audio_seq = if audio_seq == 0xFFFFFFFFu32 { 0x80000001u32 } else { audio_seq + 1u32 }
+                try {
+                    geyser_core.transport.seal_media_datagram(
+                        cipher,
+                        geyser_core.crypto.DIR_HOST_TO_CLIENT_MEDIA,
+                        ahdr,
+                        audio_encoded.view_of(),
+                        mut wire_buf,
+                    )?
+                    let _ = std.sys.Net.send_to(media_sock, target, wire_buf.view_of())?
+                } catch {
+                    _ => ()
+                }
+
+                if parity_ready {
+                    let phdr = geyser_core.protocol.MediaPacketHeader {
+                        packet_type: geyser_core.protocol.PKT_AUDIO_DATA
+                        flags: 0u8
+                        session_id: sess_id
+                        seq: audio_seq
+                        frame_id: gid
+                        shard_index: geyser_core.audio.AUDIO_FEC_DATA_SHARDS
+                        data_shards: geyser_core.audio.AUDIO_FEC_DATA_SHARDS
+                        parity_shards: geyser_core.audio.AUDIO_FEC_PARITY_SHARDS
+                        payload_len: fec_acc.parity_buf.len().to_u16()
+                        timestamp_us: geyser_core.protocol.now_us()
+                    }
+                    audio_seq = if audio_seq == 0xFFFFFFFFu32 { 0x80000001u32 } else { audio_seq + 1u32 }
+                    try {
+                        geyser_core.transport.seal_media_datagram(
+                            cipher,
+                            geyser_core.crypto.DIR_HOST_TO_CLIENT_MEDIA,
+                            phdr,
+                            fec_acc.parity_buf.view_of(),
+                            mut wire_buf,
+                        )?
+                        let _ = std.sys.Net.send_to(media_sock, target, wire_buf.view_of())?
+                    } catch {
+                        _ => ()
+                    }
+                }
+            }
+        }
+
+        if !sent_any {
+            std.time.sleep(std.time.millis(2))
+        }
+    }
+}
+
+/// Real-time hardware capture -> encode -> Reed-Solomon FEC -> smooth paced encrypted UDP video loop.
 priv fn media_streamer_loop(
     media_sock: std.os.Fd,
     shared_state: std.sync.Mutex<SharedStreamState>,
@@ -640,84 +831,41 @@ priv fn media_streamer_loop(
     let enc_buf: Vec<u8> = Vec.with_capacity<u8>(4194304u64)
     for _ in 0u64..4194304u64 { enc_buf.push(0u8) }
     let wire_buf = std.bytes.Bytes.with_capacity(2048u64)
-    let audio_pcm: [i16; 480] = [0i16; 480] // 5ms @ 48kHz stereo
-    let audio_encoded = std.bytes.Bytes.with_capacity(1024u64)
 
     let is_key_out: [u32; 1] = [0u32]
     let cap_us_out: [u32; 1] = [0u32]
     let enc_us_out: [u32; 1] = [0u32]
 
+    // Lower half of 32-bit sequence space (1..0x7FFFFFFF) — strictly disjoint from audio_seq!
     let seq: u32 = 1u32
     let frame_id: u32 = 1u32
+    let last_sess_id: u32 = 0u32
     let next_frame_due_us: u64 = 0u64
     let static_streak: u32 = 0u32
     let static_refined: bool = true
 
     while running.load(std.sync.Ordering.Relaxed) {
-        let (active, sess_id, cli_ip, cli_port, udp_key, fps, codec, acodec, full_range, fec_pct) = shared_state.with { st =>
-            (st.active, st.session_id, st.client_ip, st.client_media_port, st.udp_key, st.fps, st.video_codec, st.audio_codec, st.full_range, st.fec_percent)
+        let (active, sess_id, cli_ip, cli_port, udp_key, fps, codec, full_range, fec_pct) = shared_state.with { st =>
+            (st.active, st.session_id, st.client_ip, st.client_media_port, st.udp_key, st.fps, st.video_codec, st.full_range, st.fec_percent)
         }
         if !active || cli_port == 0u16 {
             next_frame_due_us = 0u64
+            static_streak = 0u32
+            static_refined = true
             std.time.sleep(std.time.millis(10))
             continue
+        }
+        if sess_id != last_sess_id {
+            last_sess_id = sess_id
+            seq = 1u32
+            frame_id = 1u32
+            next_frame_due_us = 0u64
+            static_streak = 0u32
+            static_refined = true
         }
 
         let target = std.sys.SocketAddr.v4(cli_ip, cli_port)
         let cipher = geyser_core.crypto.UdpCipher.new(udp_key)
-
-        // Drain all ready 5ms stereo audio chunks continuously (48kHz stereo = 800 samples per 120Hz frame,
-        // so draining in a loop ensures zero dropped samples and crisp glitch-free audio!)
-        for _ in 0u64..8u64 {
-            let samples_read = geyser_host.native.HostHal.audio_read_i16(mut audio_pcm)
-            if samples_read < 2 {
-                break
-            }
-            let a_slice = audio_pcm[0..samples_read.to_u64()]
-            let a_flags: u8 = 0u8
-            let ok = if acodec == geyser_core.protocol.AUDIO_ADPCM {
-                a_flags = geyser_core.protocol.FLAG_AUDIO_ADPCM
-                try {
-                    geyser_core.audio.encode_stereo_adpcm(a_slice, mut audio_encoded)?
-                    true
-                } catch {
-                    _ => false
-                }
-            } else {
-                geyser_core.audio.encode_pcm16_le(a_slice, mut audio_encoded)
-                true
-            }
-            if ok && !audio_encoded.is_empty() {
-                let ahdr = geyser_core.protocol.MediaPacketHeader {
-                    packet_type: geyser_core.protocol.PKT_AUDIO_DATA
-                    flags: a_flags
-                    session_id: sess_id
-                    seq
-                    frame_id
-                    shard_index: 0u16
-                    data_shards: 1u16
-                    parity_shards: 0u16
-                    payload_len: audio_encoded.len().to_u16()
-                    timestamp_us: geyser_core.protocol.now_us()
-                }
-                seq += 1u32
-                try {
-                    geyser_core.transport.seal_media_datagram(
-                        cipher,
-                        geyser_core.crypto.DIR_HOST_TO_CLIENT_MEDIA,
-                        ahdr,
-                        audio_encoded.view_of(),
-                        mut wire_buf,
-                    )?
-                    let _ = std.sys.Net.send_to(media_sock, target, wire_buf.view_of())?
-                } catch {
-                    _ => ()
-                }
-            }
-            if samples_read < 480 {
-                break
-            }
-        }
 
         let now = geyser_core.protocol.now_us()
         let frame_period_us = if fps > 0u32 { 1000000u64 / fps.to_u64() } else { 16666u64 }
@@ -732,7 +880,12 @@ priv fn media_streamer_loop(
             }
             continue
         }
-        next_frame_due_us = now + frame_period_us
+        // Phase-stable frame cadence without accumulating drift
+        next_frame_due_us = if (now - next_frame_due_us) > frame_period_us * 2u64 {
+            now + frame_period_us
+        } else {
+            next_frame_due_us + frame_period_us
+        }
 
         // 1. Capture + Hardware Encode Video Frame
         let enc_len = geyser_host.native.HostHal.video_encode_frame(
@@ -754,8 +907,9 @@ priv fn media_streamer_loop(
                 flags = flags | geyser_core.protocol.FLAG_HDR
             }
 
-            // Build-to-Lossless static-frame refinement: when motion settles (e.g. scrolling stops
-            // in an IDE or browser), trigger one crisp refinement keyframe ~150ms later.
+            // Build-to-Lossless static-frame refinement: when motion settles (e.g. map panning
+            // stops in RimWorld/Factorio/BG3 or scrolling stops in a UI), trigger one crisp
+            // refinement keyframe ~150ms later so 1px tooltips & text snap razor-sharp!
             if is_key_out[0] != 0u32 {
                 static_streak = 0u32
                 static_refined = true
@@ -796,20 +950,19 @@ priv fn media_streamer_loop(
             if maybe_pf is .Some(pf) {
                 let total = pf.total_shards()
                 let k = pf.data_shards.to_u64()
-                // Sub-millisecond QPC-paced bursts (avoids Windows Sleep(1) turning 150us into 1.5ms/burst!)
-                let burst_sz: u64 = if total > 48u64 { 8u64 } else if total > 16u64 { 4u64 } else { total }
-                let groups = if burst_sz > 0u64 { (total + burst_sz - 1u64) / burst_sz } else { 1u64 }
-                let pace_us: u64 = if groups > 1u64 {
-                    let spread = if frame_period_us > 2500u64 { 2000u64 } else { frame_period_us / 3u64 }
-                    let p = spread / groups
-                    if p > 180u64 { 180u64 } else { p }
-                } else {
-                    0u64
-                }
+                // Smooth deadline-scheduled pacing using compute_pacing_plan (1-2 packets per step)
+                // so a 1 Gbps Ethernet PC never overflows a Wi-Fi AP's TX burst queue!
+                let plan = geyser_core.media.compute_pacing_plan(total, fps)
+                let burst_sz = if plan.burst_size > 0u64 { plan.burst_size } else { 1u64 }
+                let groups = (total + burst_sz - 1u64) / burst_sz
+                let pace_start_us = geyser_core.protocol.now_us()
                 for idx in 0u64..total {
                     let shard = pf.shard_slice(idx)
                     let ptype = if idx < k { geyser_core.protocol.PKT_VIDEO_DATA } else { geyser_core.protocol.PKT_VIDEO_FEC }
                     let s_flags = if idx + 1u64 == total { flags | geyser_core.protocol.FLAG_END_OF_FRAME } else { flags }
+                    // Stamp actual per-packet send time so Mac ABR delay-gradient measures real
+                    // Wi-Fi queuing instead of mistaking our own smooth pacing for bufferbloat!
+                    let pkt_ts = geyser_core.protocol.now_us()
                     let hdr = geyser_core.protocol.MediaPacketHeader {
                         packet_type: ptype
                         flags: s_flags
@@ -820,9 +973,9 @@ priv fn media_streamer_loop(
                         data_shards: pf.data_shards
                         parity_shards: pf.parity_shards
                         payload_len: shard.len().to_u16()
-                        timestamp_us: ts
+                        timestamp_us: pkt_ts
                     }
-                    seq += 1u32
+                    seq = if seq >= 0x7FFFFFFFu32 { 1u32 } else { seq + 1u32 }
                     try {
                         geyser_core.transport.seal_media_datagram(
                             cipher,
@@ -835,9 +988,10 @@ priv fn media_streamer_loop(
                     } catch {
                         _ => ()
                     }
-                    if pace_us > 0u64 && burst_sz > 0u64 && ((idx + 1u64) % burst_sz) == 0u64 && (idx + 1u64) < total {
-                        let until = geyser_core.protocol.now_us() + pace_us
-                        while geyser_core.protocol.now_us() < until {}
+                    if plan.spread_us > 0u64 && groups > 1u64 && ((idx + 1u64) % burst_sz) == 0u64 && (idx + 1u64) < total {
+                        let next_grp = (idx + 1u64) / burst_sz
+                        let target_us = pace_start_us + (next_grp * plan.spread_us) / (groups - 1u64)
+                        while geyser_core.protocol.now_us() < target_us {}
                     }
                 }
                 frame_id += 1u32
@@ -865,6 +1019,7 @@ priv fn input_and_feedback_loop(
 
     let input_fd = input_sock.borrow().raw_fd()
     let media_fd = media_sock.borrow().raw_fd()
+    let last_forced_idr_us: u64 = 0u64
 
     while running.load(std.sync.Ordering.Relaxed) {
         let (active, sess_id, udp_key) = shared_state.with { st => (st.active, st.session_id, st.udp_key) }
@@ -973,7 +1128,11 @@ priv fn input_and_feedback_loop(
                             }
                         }
                         if hdr.packet_type == geyser_core.protocol.PKT_IDR_REQUEST {
-                            geyser_host.native.HostHal.video_force_keyframe()
+                            let now_idr = geyser_core.protocol.now_us()
+                            if now_idr >= last_forced_idr_us + 250000u64 {
+                                last_forced_idr_us = now_idr
+                                geyser_host.native.HostHal.video_force_keyframe()
+                            }
                         } else if hdr.packet_type == geyser_core.protocol.PKT_TELEMETRY_FEEDBACK {
                             let maybe_fb: Option<geyser_core.protocol.ClientFeedback> = try {
                                 let f = geyser_core.protocol.ClientFeedback.decode(plain.view_of())?
@@ -982,9 +1141,22 @@ priv fn input_and_feedback_loop(
                                 _ => .None
                             }
                             if maybe_fb is .Some(fb) {
-                                if fb.requested_bitrate_kbps >= 1000u32 {
-                                    geyser_host.native.HostHal.video_set_bitrate(fb.requested_bitrate_kbps)
-                                    shared_state.with { mut st => st.bitrate_kbps = fb.requested_bitrate_kbps }
+                                let (cur_br, cur_fec) = shared_state.with { st => (st.bitrate_kbps, st.fec_percent) }
+                                if fb.requested_bitrate_kbps >= 4000u32 {
+                                    let diff = if fb.requested_bitrate_kbps > cur_br {
+                                        fb.requested_bitrate_kbps - cur_br
+                                    } else {
+                                        cur_br - fb.requested_bitrate_kbps
+                                    }
+                                    // Only reconfigure NVENC bitrate when delta >= 2% to avoid constant MFT churn
+                                    if diff * 50u32 >= cur_br {
+                                        geyser_host.native.HostHal.video_set_bitrate(fb.requested_bitrate_kbps)
+                                        shared_state.with { mut st => st.bitrate_kbps = fb.requested_bitrate_kbps }
+                                    }
+                                }
+                                let req_fec = if fb.requested_fec_percent > 35u8 { 35u8 } else { fb.requested_fec_percent }
+                                if req_fec != cur_fec {
+                                    shared_state.with { mut st => st.fec_percent = req_fec }
                                 }
                             }
                         }

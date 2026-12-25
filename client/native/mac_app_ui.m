@@ -23,6 +23,7 @@ extern void geyser_cli_metal_attach_layer(void *layer_ptr, int32_t hdr_enabled);
 extern void geyser_cli_metal_get_video_size(uint32_t *out_w, uint32_t *out_h);
 extern void geyser_cli_input_push_internal(uint32_t kind, uint32_t flags, uint32_t a, uint32_t b, uint32_t c);
 extern int32_t geyser_cli_input_is_pointer_locked(void);
+extern int32_t geyser_cli_input_raw_mouse_recent(void);
 extern int32_t geyser_cli_input_natural_scroll_enabled(void);
 
 // -----------------------------------------------------------------------------
@@ -344,6 +345,11 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
 
 - (void)sendMouseMove:(NSEvent *)event {
     if (geyser_cli_input_is_pointer_locked()) {
+        // When GCMouse is actively delivering raw unaccelerated HID deltas for an external mouse,
+        // skip NSEvent deltas to avoid double-movement (while still supporting the MacBook trackpad!).
+        if (geyser_cli_input_raw_mouse_recent()) {
+            return;
+        }
         int32_t dx = (int32_t)llround(event.deltaX);
         int32_t dy = (int32_t)llround(event.deltaY);
         if (dx != 0 || dy != 0) {
@@ -571,6 +577,7 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSImage *> *artworkCache;
 @property (nonatomic, strong) NSDictionary *diagInfo;
 @property (nonatomic, strong) NSDictionary *recBundle;
+@property (nonatomic, strong) NSDictionary *savedSettings;
 @property (nonatomic, assign) BOOL appliedInitialRec;
 @property (nonatomic, copy) NSString *selectedHostAddr;
 @property (nonatomic, copy) NSString *selectedHostMac;
@@ -589,6 +596,7 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
 @property (nonatomic, strong) NSButton *lockBitrateCheck;
 @property (nonatomic, strong) NSButton *awdlSuppressCheck;
 @property (nonatomic, strong) NSButton *casCheck;
+@property (nonatomic, strong) NSButton *metalfxCheck;
 @property (nonatomic, strong) NSButton *matchDisplayCheck;
 @property (nonatomic, strong) NSButton *muteHostCheck;
 @property (nonatomic, strong) NSButton *macNativeKeysCheck;
@@ -1141,7 +1149,7 @@ static GeyserAppController *g_app_ctrl = nil;
 - (void)openPreferences:(id)sender {
     (void)sender;
     if (!_settingsWindow) {
-        _settingsWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 500, 565)
+        _settingsWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 500, 593)
             styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
               backing:NSBackingStoreBuffered defer:NO];
         _settingsWindow.releasedWhenClosed = NO;
@@ -1150,7 +1158,7 @@ static GeyserAppController *g_app_ctrl = nil;
         [_settingsWindow center];
 
         NSView *v = _settingsWindow.contentView;
-        CGFloat y = 518;
+        CGFloat y = 546;
 
         // Smart Presets + Auto-Tune Row
         NSTextField *pL = [NSTextField labelWithString:@"Preset:"];
@@ -1245,9 +1253,14 @@ static GeyserAppController *g_app_ctrl = nil;
         _awdlSuppressCheck.frame = NSMakeRect(24, y, 450, 22); [v addSubview:_awdlSuppressCheck];
         y -= 28;
 
-        _casCheck = [NSButton checkboxWithTitle:@"Crisp Text Mode (Luma-Guided Chroma + Metal CAS)" target:nil action:nil];
+        _casCheck = [NSButton checkboxWithTitle:@"Crisp Text Mode (CfL Bilateral Chroma + Luma CAS)" target:nil action:nil];
         _casCheck.state = NSControlStateValueOn;
-        _casCheck.frame = NSMakeRect(24, y, 440, 22); [v addSubview:_casCheck];
+        _casCheck.frame = NSMakeRect(24, y, 450, 22); [v addSubview:_casCheck];
+        y -= 28;
+
+        _metalfxCheck = [NSButton checkboxWithTitle:@"MetalFX Spatial Upscaling (Auto-active below native res · ⌥⌘U)" target:nil action:nil];
+        _metalfxCheck.state = geyser_cli_ai_get_upscale() ? NSControlStateValueOn : NSControlStateValueOff;
+        _metalfxCheck.frame = NSMakeRect(24, y, 450, 22); [v addSubview:_metalfxCheck];
         y -= 28;
 
         _matchDisplayCheck = [NSButton checkboxWithTitle:@"Auto-match Windows display aspect ratio & restore on exit" target:nil action:nil];
@@ -1270,11 +1283,38 @@ static GeyserAppController *g_app_ctrl = nil;
         saveBtn.frame = NSMakeRect(344, 18, 130, 30);
         [v addSubview:saveBtn];
     }
-    if (_recBundle && !_appliedInitialRec) {
+    if (_savedSettings) {
+        [self applySavedSettingsDict:_savedSettings];
+    } else if (_recBundle && !_appliedInitialRec) {
         _appliedInitialRec = YES;
         [self applyPresetIndex:0];
     }
     [_settingsWindow makeKeyAndOrderFront:nil];
+}
+
+- (void)applySavedSettingsDict:(NSDictionary *)s {
+    if (!s || !_settingsWindow) return;
+    NSDictionary *cfg = [s[@"stream_cfg"] isKindOfClass:[NSDictionary class]] ? s[@"stream_cfg"] : s;
+    [self applyPresetDict:cfg];
+    if (s[@"lock_bitrate"] != nil) {
+        _lockBitrateCheck.state = [s[@"lock_bitrate"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    if (s[@"cas_sharpening"] != nil) {
+        BOOL cas = [s[@"cas_sharpening"] boolValue];
+        _casCheck.state = cas ? NSControlStateValueOn : NSControlStateValueOff;
+        geyser_cli_video_set_sharpening(cas ? 1 : 0);
+    }
+    if (s[@"metalfx_upscale"] != nil) {
+        BOOL mfx = [s[@"metalfx_upscale"] boolValue];
+        _metalfxCheck.state = mfx ? NSControlStateValueOn : NSControlStateValueOff;
+        geyser_cli_ai_set_upscale(mfx ? 1 : 0);
+    }
+    if (s[@"mac_native_keys"] != nil) {
+        _macNativeKeysCheck.state = [s[@"mac_native_keys"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    if (cfg[@"mute_host_audio"] != nil) {
+        _muteHostCheck.state = [cfg[@"mute_host_audio"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
+    }
 }
 
 - (void)applyPresetDict:(NSDictionary *)p {
@@ -1392,11 +1432,13 @@ static GeyserAppController *g_app_ctrl = nil;
     uint32_t br = (uint32_t)mbps * 1000u;
     uint32_t fec = (uint32_t)_fecSlider.integerValue;
     BOOL cas = (_casCheck.state == NSControlStateValueOn);
+    BOOL mfx = (_metalfxCheck.state == NSControlStateValueOn);
     BOOL matchD = (_matchDisplayCheck.state == NSControlStateValueOn);
     BOOL muteH = (_muteHostCheck.state == NSControlStateValueOn);
     BOOL lockBr = (_lockBitrateCheck.state == NSControlStateValueOn);
     BOOL suppressAwdl = (_awdlSuppressCheck.state == NSControlStateValueOn);
     geyser_cli_video_set_sharpening(cas ? 1 : 0);
+    geyser_cli_ai_set_upscale(mfx ? 1 : 0);
     geyser_cli_set_awdl_policy(suppressAwdl ? 1 : 0);
 
     NSString *json = [NSString stringWithFormat:
@@ -1404,7 +1446,10 @@ static GeyserAppController *g_app_ctrl = nil;
         "\"bitrate_kbps\":%u,\"hdr\":%@,\"fec_percent\":%u,\"match_client_display\":%@,"
         "\"mute_host_audio\":%@,\"audio_frame_ms\":5,\"game_id\":0}",
         w, h, fps, codec, br, hdr ? @"true" : @"false", fec, matchD ? @"true" : @"false", muteH ? @"true" : @"false"];
-    uint32_t flags = ((_macNativeKeysCheck.state == NSControlStateValueOn) ? 1u : 0u) | (lockBr ? 2u : 0u);
+    uint32_t flags = ((_macNativeKeysCheck.state == NSControlStateValueOn) ? 1u : 0u)
+                   | (lockBr ? 2u : 0u)
+                   | (cas ? 4u : 0u)
+                   | (mfx ? 8u : 0u);
     push_ui_cmd(6, flags, json, nil);
     [_settingsWindow close];
 }
@@ -1512,9 +1557,31 @@ void geyser_cli_ui_set_recommendation_json(const uint8_t *json, size_t len) {
         NSDictionary *dict = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
         if ([dict isKindOfClass:[NSDictionary class]]) {
             g_app_ctrl.recBundle = dict;
-            if (g_app_ctrl.settingsWindow && !g_app_ctrl.appliedInitialRec) {
+            if (g_app_ctrl.settingsWindow && !g_app_ctrl.appliedInitialRec && !g_app_ctrl.savedSettings) {
                 g_app_ctrl.appliedInitialRec = YES;
                 [g_app_ctrl applyPresetIndex:(g_app_ctrl.presetControl ? g_app_ctrl.presetControl.selectedSegment : 0)];
+            }
+        }
+    });
+}
+
+void geyser_cli_ui_set_settings_json(const uint8_t *json, size_t len) {
+    if (!json || len == 0) return;
+    NSData *d = [NSData dataWithBytes:json length:len];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!g_app_ctrl) return;
+        NSDictionary *dict = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+        if ([dict isKindOfClass:[NSDictionary class]]) {
+            g_app_ctrl.savedSettings = dict;
+            if (g_app_ctrl.settingsWindow) {
+                [g_app_ctrl applySavedSettingsDict:dict];
+            } else {
+                if (dict[@"cas_sharpening"] != nil) {
+                    geyser_cli_video_set_sharpening([dict[@"cas_sharpening"] boolValue] ? 1 : 0);
+                }
+                if (dict[@"metalfx_upscale"] != nil) {
+                    geyser_cli_ai_set_upscale([dict[@"metalfx_upscale"] boolValue] ? 1 : 0);
+                }
             }
         }
     });

@@ -13,6 +13,8 @@
 #import <CoreHaptics/CoreHaptics.h>
 #import <stdatomic.h>
 #import <string.h>
+#import <math.h>
+#import <time.h>
 
 #include "client_bridge.h"
 
@@ -34,6 +36,40 @@ static dispatch_semaphore_t g_in_sem = nil;
 
 static _Atomic int32_t g_pointer_locked = 0;
 static _Atomic int32_t g_translate_natural_scroll = 1;
+static _Atomic int32_t g_raw_gcmouse_active = 0;
+static _Atomic uint64_t g_last_gcmouse_ns = 0;
+static double g_raw_rem_x = 0.0;
+static double g_raw_rem_y = 0.0;
+static id g_mouse_conn_obs = nil;
+static id g_mouse_disc_obs = nil;
+
+static void attach_raw_gcmouse(GCMouse *mouse) {
+    if (!mouse || !mouse.mouseInput) return;
+    atomic_store(&g_raw_gcmouse_active, 1);
+    mouse.mouseInput.mouseMovedHandler = ^(GCMouseInput *mi, float deltaX, float deltaY) {
+        (void)mi;
+        if (!atomic_load_explicit(&g_pointer_locked, memory_order_relaxed)) return;
+        atomic_store_explicit(&g_last_gcmouse_ns, clock_gettime_nsec_np(CLOCK_UPTIME_RAW), memory_order_relaxed);
+        // GCMouse delivers true raw unaccelerated HID deltas (Y is up-positive, Windows is down-positive)
+        g_raw_rem_x += (double)deltaX;
+        g_raw_rem_y -= (double)deltaY;
+        int32_t ix = (int32_t)trunc(g_raw_rem_x);
+        int32_t iy = (int32_t)trunc(g_raw_rem_y);
+        g_raw_rem_x -= (double)ix;
+        g_raw_rem_y -= (double)iy;
+        if (ix != 0 || iy != 0) {
+            geyser_cli_input_push_internal(2, 0, (uint32_t)ix, (uint32_t)iy, 0);
+        }
+    };
+}
+
+int32_t geyser_cli_input_raw_mouse_recent(void) {
+    if (!atomic_load_explicit(&g_raw_gcmouse_active, memory_order_relaxed)) return 0;
+    uint64_t last = atomic_load_explicit(&g_last_gcmouse_ns, memory_order_relaxed);
+    if (last == 0) return 0;
+    uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    return (now >= last && (now - last) < 120000000ULL) ? 1 : 0; // 120ms window
+}
 
 // Internal enqueue helper called from mac_app_ui.m NSView responders and GameController timer.
 // Coalesces consecutive mouse moves in-place and wakes the UDP sender immediately via semaphore.
@@ -111,6 +147,8 @@ void geyser_cli_input_set_pointer_lock(int32_t locked) {
     if (prev == (locked ? 1 : 0)) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         if (locked) {
+            g_raw_rem_x = 0.0;
+            g_raw_rem_y = 0.0;
             CGAssociateMouseAndMouseCursorPosition(false);
             [NSCursor hide];
         } else {
@@ -250,6 +288,30 @@ static void poll_gamepads_once(void) {
 }
 
 void geyser_cli_input_start_gamepads(void) {
+    // Attach raw unaccelerated GCMouse (macOS 11+) so pointer-locked FPS aiming skips macOS acceleration!
+    if (@available(macOS 11.0, *)) {
+        if (!g_mouse_conn_obs) {
+            if ([GCMouse current]) {
+                attach_raw_gcmouse([GCMouse current]);
+            }
+            for (GCMouse *m in [GCMouse mice]) {
+                attach_raw_gcmouse(m);
+            }
+            NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+            g_mouse_conn_obs = [nc addObserverForName:GCMouseDidConnectNotification object:nil queue:nil
+                                           usingBlock:^(NSNotification *note) {
+                GCMouse *m = (GCMouse *)note.object;
+                attach_raw_gcmouse(m);
+            }];
+            g_mouse_disc_obs = [nc addObserverForName:GCMouseDidDisconnectNotification object:nil queue:nil
+                                           usingBlock:^(NSNotification *note) {
+                (void)note;
+                if ([GCMouse mice].count == 0) {
+                    atomic_store(&g_raw_gcmouse_active, 0);
+                }
+            }];
+        }
+    }
     if (g_gp_timer) return;
     dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
     g_gp_timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, q);
@@ -262,6 +324,15 @@ void geyser_cli_input_start_gamepads(void) {
 }
 
 void geyser_cli_input_stop_gamepads(void) {
+    if (g_mouse_conn_obs) {
+        [[NSNotificationCenter defaultCenter] removeObserver:g_mouse_conn_obs];
+        g_mouse_conn_obs = nil;
+    }
+    if (g_mouse_disc_obs) {
+        [[NSNotificationCenter defaultCenter] removeObserver:g_mouse_disc_obs];
+        g_mouse_disc_obs = nil;
+    }
+    atomic_store(&g_raw_gcmouse_active, 0);
     if (g_gp_timer) {
         dispatch_source_cancel(g_gp_timer);
         g_gp_timer = nil;

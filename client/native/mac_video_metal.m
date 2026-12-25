@@ -66,43 +66,46 @@ static NSString *const kEmbeddedMetalSource = @""
 "    }\n"
 "    return clamp(float3(yv + 1.5748*uv.y, yv - 0.187324*uv.x - 0.468124*uv.y, yv + 1.8556*uv.x), 0.0, 1.0);\n"
 "}\n"
-"static inline float3 sample_vid(texture2d<float> tY, texture2d<float> tUV, sampler s, float2 uv, constant StreamUniforms &u) {\n"
-"    float y = tY.sample(s, uv).r;\n"
-"    float2 cbcr;\n"
-"    if (u.sharpen != 0) {\n"
-"        float2 px = 1.0 / max(u.texSize, float2(1.0));\n"
-"        float yN = tY.sample(s, uv + float2(0.0, -px.y)).r;\n"
-"        float yS = tY.sample(s, uv + float2(0.0,  px.y)).r;\n"
-"        float yW = tY.sample(s, uv + float2(-px.x, 0.0)).r;\n"
-"        float yE = tY.sample(s, uv + float2( px.x, 0.0)).r;\n"
-"        float wC = 1.25;\n"
-"        float wN = 1.0 / (abs(yN - y) * 18.0 + 0.35);\n"
-"        float wS = 1.0 / (abs(yS - y) * 18.0 + 0.35);\n"
-"        float wW = 1.0 / (abs(yW - y) * 18.0 + 0.35);\n"
-"        float wE = 1.0 / (abs(yE - y) * 18.0 + 0.35);\n"
-"        cbcr = (tUV.sample(s, uv).rg * wC + tUV.sample(s, uv + float2(0.0, -px.y)).rg * wN + tUV.sample(s, uv + float2(0.0, px.y)).rg * wS + tUV.sample(s, uv + float2(-px.x, 0.0)).rg * wW + tUV.sample(s, uv + float2(px.x, 0.0)).rg * wE) / (wC + wN + wS + wW + wE);\n"
-"    } else {\n"
-"        cbcr = tUV.sample(s, uv).rg;\n"
-"    }\n"
-"    return yuv_to_rgb(y, cbcr, u.fullRange, u.isHdrPq);\n"
+"static inline float2 cfl_bilateral_chroma(texture2d<float> tY, texture2d<float> tUV, sampler lin, float2 uv, float yC, float2 px) {\n"
+"    float2 cpx = px * 2.0;\n"
+"    float2 pN = uv + float2(0.0, -cpx.y), pS = uv + float2(0.0, cpx.y);\n"
+"    float2 pW = uv + float2(-cpx.x, 0.0), pE = uv + float2(cpx.x, 0.0);\n"
+"    float y0 = yC, y1 = tY.sample(lin, pN).r, y2 = tY.sample(lin, pS).r, y3 = tY.sample(lin, pW).r, y4 = tY.sample(lin, pE).r;\n"
+"    float2 c0 = tUV.sample(lin, uv).rg, c1 = tUV.sample(lin, pN).rg, c2 = tUV.sample(lin, pS).rg, c3 = tUV.sample(lin, pW).rg, c4 = tUV.sample(lin, pE).rg;\n"
+"    float w0 = 1.5;\n"
+"    float w1 = 1.0 / (abs(y1 - yC) * 20.0 + 0.15);\n"
+"    float w2 = 1.0 / (abs(y2 - yC) * 20.0 + 0.15);\n"
+"    float w3 = 1.0 / (abs(y3 - yC) * 20.0 + 0.15);\n"
+"    float w4 = 1.0 / (abs(y4 - yC) * 20.0 + 0.15);\n"
+"    float invW = 1.0 / (w0 + w1 + w2 + w3 + w4);\n"
+"    float meanY = (w0*y0 + w1*y1 + w2*y2 + w3*y3 + w4*y4) * invW;\n"
+"    float2 meanC = (w0*c0 + w1*c1 + w2*c2 + w3*c3 + w4*c4) * invW;\n"
+"    float dy0 = y0 - meanY, dy1 = y1 - meanY, dy2 = y2 - meanY, dy3 = y3 - meanY, dy4 = y4 - meanY;\n"
+"    float varY = (w0*dy0*dy0 + w1*dy1*dy1 + w2*dy2*dy2 + w3*dy3*dy3 + w4*dy4*dy4) * invW;\n"
+"    float2 covC = (w0*dy0*(c0 - meanC) + w1*dy1*(c1 - meanC) + w2*dy2*(c2 - meanC) + w3*dy3*(c3 - meanC) + w4*dy4*(c4 - meanC)) * invW;\n"
+"    float2 alpha = clamp(covC / (varY + 0.0012), float2(-1.5), float2(1.5));\n"
+"    float2 cMin = min(c0, min(min(c1, c2), min(c3, c4)));\n"
+"    float2 cMax = max(c0, max(max(c1, c2), max(c3, c4)));\n"
+"    return clamp(meanC + alpha * (yC - meanY), cMin, cMax);\n"
 "}\n"
 "fragment float4 geyser_fragment(VertexOut in [[stage_in]], texture2d<float> tY [[texture(0)]], texture2d<float> tUV [[texture(1)]], constant StreamUniforms &u [[buffer(0)]]) {\n"
 "    if (in.uv.x < 0.0 || in.uv.x > 1.0 || in.uv.y < 0.0 || in.uv.y > 1.0) return float4(0.0, 0.0, 0.0, 1.0);\n"
 "    constexpr sampler lin(address::clamp_to_edge, filter::linear);\n"
-"    float3 c = sample_vid(tY, tUV, lin, in.uv, u);\n"
+"    float2 px = 1.0 / max(u.texSize, float2(1.0));\n"
+"    float y = tY.sample(lin, in.uv).r;\n"
+"    float2 cbcr = (u.sharpen != 0) ? cfl_bilateral_chroma(tY, tUV, lin, in.uv, y, px) : tUV.sample(lin, in.uv).rg;\n"
 "    if (u.sharpen != 0 && u.isHdrPq == 0) {\n"
-"        float2 px = 1.0 / max(u.texSize, float2(1.0));\n"
-"        float3 n = sample_vid(tY, tUV, lin, in.uv + float2(0.0, -px.y), u);\n"
-"        float3 s = sample_vid(tY, tUV, lin, in.uv + float2(0.0,  px.y), u);\n"
-"        float3 w = sample_vid(tY, tUV, lin, in.uv + float2(-px.x, 0.0), u);\n"
-"        float3 e = sample_vid(tY, tUV, lin, in.uv + float2( px.x, 0.0), u);\n"
-"        float3 mn = min(c, min(min(n, s), min(w, e)));\n"
-"        float3 mx = max(c, max(max(n, s), max(w, e)));\n"
-"        float3 amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, 1e-4), 0.0, 1.0));\n"
-"        float3 wt = amp * (-0.18);\n"
-"        c = clamp((c + (n + s + w + e) * wt) / (1.0 + 4.0 * wt), 0.0, 1.0);\n"
+"        float yN = tY.sample(lin, in.uv + float2(0.0, -px.y)).r;\n"
+"        float yS = tY.sample(lin, in.uv + float2(0.0,  px.y)).r;\n"
+"        float yW = tY.sample(lin, in.uv + float2(-px.x, 0.0)).r;\n"
+"        float yE = tY.sample(lin, in.uv + float2( px.x, 0.0)).r;\n"
+"        float mn = min(y, min(min(yN, yS), min(yW, yE)));\n"
+"        float mx = max(y, max(max(yN, yS), max(yW, yE)));\n"
+"        float amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, 1e-4), 0.0, 1.0));\n"
+"        float wt = amp * (-0.14);\n"
+"        y = clamp((y + (yN + yS + yW + yE) * wt) / (1.0 + 4.0 * wt), 0.0, 1.0);\n"
 "    }\n"
-"    return float4(c, 1.0);\n"
+"    return float4(yuv_to_rgb(y, cbcr, u.fullRange, u.isHdrPq), 1.0);\n"
 "}\n";
 
 typedef struct {
@@ -260,6 +263,7 @@ static CMVideoFormatDescriptionRef g_fmt_desc = NULL;
 static uint32_t g_dec_codec = 2; // 1=H264, 2=HEVC, 3=HEVC HDR10
 static _Atomic int32_t g_dec_hdr = 0;
 static _Atomic int32_t g_dec_sharpen = 1;
+static _Atomic int32_t g_dec_full_range = 0;
 static _Atomic uint64_t g_decoded_frames = 0;
 static _Atomic uint32_t g_present_w = 0;
 static _Atomic uint32_t g_present_h = 0;
@@ -405,7 +409,7 @@ static void render_pb_to_drawable_locked(CVPixelBufferRef pb, CAMetalLayer *laye
             }
             u.texSize[0] = (float)vw;
             u.texSize[1] = (float)vh;
-            u.fullRange = isFull ? 1 : 0;
+            u.fullRange = (isFull || atomic_load(&g_dec_full_range) != 0) ? 1 : 0;
             u.isHdrPq = (atomic_load(&g_dec_hdr) && is10bit) ? 1 : 0;
             u.sharpen = atomic_load(&g_dec_sharpen);
             u.edrHeadroom = 2.0f;
@@ -502,6 +506,7 @@ static void render_pb_to_drawable_locked(CVPixelBufferRef pb, CAMetalLayer *laye
     }
     if (cvY) CFRelease(cvY);
     if (cvUV) CFRelease(cvUV);
+    CVMetalTextureCacheFlush(cache, 0);
 }
 
 static void present_pixel_buffer_metal(CVPixelBufferRef pb) {
@@ -691,11 +696,29 @@ static void present_with_ai_framegen(CVPixelBufferRef pb, uint64_t pts_us) {
     present_pixel_buffer_metal(pb);
 }
 
-typedef struct {
-    dispatch_semaphore_t sem;
-    CVPixelBufferRef pixelBuffer;
-    OSStatus status;
-} DecodeContext;
+@interface GeyserDecodeWaiter : NSObject
+@property (nonatomic, strong) dispatch_semaphore_t sem;
+@property (nonatomic, assign) CVPixelBufferRef pixelBuffer;
+@property (nonatomic, assign) OSStatus status;
+@end
+
+@implementation GeyserDecodeWaiter
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _sem = dispatch_semaphore_create(0);
+        _pixelBuffer = NULL;
+        _status = noErr;
+    }
+    return self;
+}
+- (void)dealloc {
+    if (_pixelBuffer) {
+        CVPixelBufferRelease(_pixelBuffer);
+        _pixelBuffer = NULL;
+    }
+}
+@end
 
 static void vt_decode_callback(void *decompressionOutputRefCon,
                                void *sourceFrameRefCon,
@@ -709,14 +732,14 @@ static void vt_decode_callback(void *decompressionOutputRefCon,
     (void)presentationTimeStamp;
     (void)presentationDuration;
 
-    DecodeContext *ctx = (DecodeContext *)sourceFrameRefCon;
-    if (ctx) {
-        ctx->status = status;
-        if (status == noErr && imageBuffer) {
-            ctx->pixelBuffer = (CVPixelBufferRef)CFRetain(imageBuffer);
-        }
-        dispatch_semaphore_signal(ctx->sem);
+    if (!sourceFrameRefCon) return;
+    // Transfer ownership back to ARC so even on a wait timeout, the waiter object is always freed safely
+    GeyserDecodeWaiter *waiter = (__bridge_transfer GeyserDecodeWaiter *)sourceFrameRefCon;
+    waiter.status = status;
+    if (status == noErr && imageBuffer) {
+        waiter.pixelBuffer = (CVPixelBufferRef)CFRetain(imageBuffer);
     }
+    dispatch_semaphore_signal(waiter.sem);
 }
 
 static int rebuild_vt_decoder_from_param_sets(void) {
@@ -747,9 +770,16 @@ static int rebuild_vt_decoder_from_param_sets(void) {
     NSDictionary *dec_spec = @{
         (NSString *)kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder: @YES,
     };
-    OSType out_pixfmt = (g_dec_codec == 3)
-        ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-        : kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
+    OSType out_pixfmt;
+    if (g_dec_codec == 3) {
+        out_pixfmt = atomic_load(&g_dec_full_range)
+            ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+            : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange;
+    } else {
+        out_pixfmt = atomic_load(&g_dec_full_range)
+            ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+            : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+    }
     NSDictionary *dst_attrs = @{
         (NSString *)kCVPixelBufferPixelFormatTypeKey: @(out_pixfmt),
         (NSString *)kCVPixelBufferMetalCompatibilityKey: @YES,
@@ -802,6 +832,10 @@ void geyser_cli_video_shutdown(void) {
 
 void geyser_cli_video_set_sharpening(int32_t enabled) {
     atomic_store(&g_dec_sharpen, enabled ? 1 : 0);
+}
+
+void geyser_cli_video_set_full_range(int32_t full_range) {
+    atomic_store(&g_dec_full_range, full_range ? 1 : 0);
 }
 
 uint64_t geyser_cli_video_decoded_frames(void) {
@@ -903,33 +937,35 @@ int32_t geyser_cli_video_decode_annexb(const uint8_t *annexb, size_t len,
     CFRelease(block);
     if (st != noErr || !sb) return -4;
 
-    DecodeContext ctx;
-    ctx.sem = dispatch_semaphore_create(0);
-    ctx.pixelBuffer = NULL;
-    ctx.status = noErr;
+    GeyserDecodeWaiter *waiter = [[GeyserDecodeWaiter alloc] init];
+    void *retainedWaiter = (__bridge_retained void *)waiter;
 
     VTDecodeInfoFlags out_flags = 0;
-    st = VTDecompressionSessionDecodeFrame(g_vt_dec, sb, 0, &ctx, &out_flags);
+    st = VTDecompressionSessionDecodeFrame(g_vt_dec, sb, 0, retainedWaiter, &out_flags);
     CFRelease(sb);
-    if (st != noErr) return -5;
+    if (st != noErr) {
+        GeyserDecodeWaiter *unused = (__bridge_transfer GeyserDecodeWaiter *)retainedWaiter;
+        (void)unused;
+        return -5;
+    }
 
-    dispatch_semaphore_wait(ctx.sem, dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC));
+    long timed_out = dispatch_semaphore_wait(waiter.sem, dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC));
     uint64_t t1 = cli_now_us();
 
-    if (ctx.status != noErr || !ctx.pixelBuffer) {
-        if (ctx.pixelBuffer) CVPixelBufferRelease(ctx.pixelBuffer);
+    if (timed_out != 0 || waiter.status != noErr || !waiter.pixelBuffer) {
         return -6;
     }
 
-    g_last_w = (uint32_t)CVPixelBufferGetWidth(ctx.pixelBuffer);
-    g_last_h = (uint32_t)CVPixelBufferGetHeight(ctx.pixelBuffer);
+    CVPixelBufferRef pb = (CVPixelBufferRef)CFRetain(waiter.pixelBuffer);
+    g_last_w = (uint32_t)CVPixelBufferGetWidth(pb);
+    g_last_h = (uint32_t)CVPixelBufferGetHeight(pb);
     if (out_width) *out_width = g_last_w;
     if (out_height) *out_height = g_last_h;
     if (out_decode_us) *out_decode_us = (uint32_t)(t1 - t0);
 
     // Zero-copy Metal presentation (+ optional ANE 60->120Hz low-latency frame interpolation)
-    present_with_ai_framegen(ctx.pixelBuffer, pts_us);
-    CVPixelBufferRelease(ctx.pixelBuffer);
+    present_with_ai_framegen(pb, pts_us);
+    CVPixelBufferRelease(pb);
     atomic_fetch_add(&g_decoded_frames, 1);
     return 0;
 }

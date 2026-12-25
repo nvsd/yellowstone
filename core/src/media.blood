@@ -1,36 +1,42 @@
 namespace geyser_core.media
 
 /// MTU-aware video NAL packetizer, burst-smoothing send scheduler,
-/// jitter-tolerant FrameReassembler with GF(2^8) Reed-Solomon FEC recovery,
+/// jitter-tolerant reorder-safe FrameReassembler with GF(2^8) Reed-Solomon FEC recovery,
 /// and Annex-B H.264 / HEVC keyframe/parameter-set detector.
 pub const MAX_SHARD_DATA: u64 = 1350u64 // Leaves headroom for 32B header + 16B AEAD tag + 28B IP/UDP inside 1500B MTU
 pub const WAN_SAFE_SHARD_DATA: u64 = 1080u64 // Zero-fragmentation shard size for Tailscale/WireGuard 1280B MTU
 pub const REASSEMBLER_SLOTS: u64 = 8u64 // Handles out-of-order Wi-Fi frames smoothly without blocking
+pub const REORDER_GRACE_US: u64 = 16000u64 // Grace window for an older frame's straggler shard before expiring
 
 @derive(Copy, Eq)
 pub struct PacingPlan {
     pub total_packets: u64
+    pub spread_us: u64
     pub interval_us: u64
     pub burst_size: u64
 }
 
-/// Computes an inter-packet pacing schedule across 65% of the frame budget so large
-/// keyframes don't burst into the Wi-Fi AP TX queue and cause tail drops.
+/// Computes a smooth inter-packet pacing schedule so 1 Gbps wired PCs don't blast
+/// 100+ shards into a Wi-Fi AP TX queue in 0.1 ms and trigger tail drops.
+/// - Small P-frames (<= 6 shards) finish in < 350 us (minimal latency)
+/// - Medium/large P-frames & keyframes spread smoothly across up to 62% of the frame window
+///   with small bursts (1-2 packets per step) so instantaneous Wi-Fi rate stays steady.
 pub fn compute_pacing_plan(total_packets: u64, fps: u32) -> PacingPlan {
     if total_packets <= 2u64 || fps == 0u32 {
-        return PacingPlan { total_packets, interval_us: 0u64, burst_size: total_packets }
+        return PacingPlan { total_packets, spread_us: 0u64, interval_us: 0u64, burst_size: total_packets }
     }
     let frame_us = 1000000u64 / fps.to_u64()
-    // Target 60% of frame time for spread so receiver finishes decoding before next frame arrives
-    let spread_us = (frame_us * 60u64) / 100u64
-    let burst: u64 = if total_packets > 48u64 { 4u64 } else if total_packets > 16u64 { 2u64 } else { 1u64 }
+    let max_spread_us = (frame_us * 62u64) / 100u64
+    // Target ~38 us per packet (~280 Mbps instantaneous ceiling) capped at 62% of frame interval
+    let ideal_spread_us = (total_packets - 1u64) * 38u64
+    let spread_us = if ideal_spread_us > max_spread_us { max_spread_us } else { ideal_spread_us }
+    let burst: u64 = if total_packets > 80u64 { 2u64 } else { 1u64 }
     let groups = (total_packets + burst - 1u64) / burst
-    let interval = if groups > 1u64 { spread_us / groups } else { 0u64 }
-    // Cap pacing interval so small frames never add unnecessary latency
-    let clamped = if interval > 350u64 { 350u64 } else { interval }
+    let interval = if groups > 1u64 { spread_us / (groups - 1u64) } else { 0u64 }
     PacingPlan {
         total_packets
-        interval_us: clamped
+        spread_us
+        interval_us: interval
         burst_size: burst
     }
 }
@@ -182,6 +188,7 @@ pub struct AssembledFrame {
 
 priv struct FrameSlot {
     active: bool
+    ready: bool
     frame_id: u32
     flags: u8
     timestamp_us: u64
@@ -191,13 +198,16 @@ priv struct FrameSlot {
     shard_len: u64
     received_data: u64
     received_total: u64
+    ready_fec_recovered: u16
     present: Vec<bool>
     shards_flat: Vec<u8>
+    ready_data: Vec<u8>
 }
 
 priv fn FrameSlot.empty() -> FrameSlot {
     FrameSlot {
         active: false
+        ready: false
         frame_id: 0u32
         flags: 0u8
         timestamp_us: 0u64
@@ -207,8 +217,10 @@ priv fn FrameSlot.empty() -> FrameSlot {
         shard_len: 0u64
         received_data: 0u64
         received_total: 0u64
+        ready_fec_recovered: 0u16
         present: []
         shards_flat: []
+        ready_data: []
     }
 }
 
@@ -292,10 +304,17 @@ pub fn FrameReassembler.push_shard(
         } else {
             // Evict oldest incomplete frame -> count as drop & flag IDR request
             slot_idx = oldest_idx
-            r.frames_dropped += 1u64
-            r.needs_idr = true
+            if !r.slots[slot_idx].ready {
+                r.frames_dropped += 1u64
+                r.needs_idr = true
+            }
         }
         init_slot(mut r.slots[slot_idx], hdr, payload.len(), now_us)
+    }
+
+    // Ignore extra shards once this frame is already assembled & waiting in reorder queue
+    if r.slots[slot_idx].ready {
+        return r.pop_ready(now_us)
     }
 
     let sl = r.slots[slot_idx].shard_len
@@ -360,44 +379,110 @@ pub fn FrameReassembler.push_shard(
             out.push(r.slots[slot_idx].shards_flat[4u64 + b])
         }
 
-        let f_id = r.slots[slot_idx].frame_id
-        let f_flags = r.slots[slot_idx].flags
-        let f_ts = r.slots[slot_idx].timestamp_us
-        r.slots[slot_idx].active = false
+        r.slots[slot_idx].ready = true
+        r.slots[slot_idx].ready_fec_recovered = recovered.to_u16()
+        r.slots[slot_idx].ready_data = move out
 
-        // Expire any older incomplete slots once a newer frame completes
-        for i in 0u64..REASSEMBLER_SLOTS {
-            if r.slots[i].active && frame_is_older(r.slots[i].frame_id, f_id) {
-                r.slots[i].active = false
-                r.frames_dropped += 1u64
-                r.needs_idr = true
-            }
-        }
-
-        r.last_completed_frame = f_id
-        r.has_completed_any = true
-        r.frames_completed += 1u64
-        if (f_flags & geyser_core.protocol.FLAG_KEYFRAME) != 0u8 {
-            r.needs_idr = false
-        }
-
-        return .Some(AssembledFrame {
-            frame_id: f_id
-            flags: f_flags
-            timestamp_us: f_ts
-            fec_recovered: recovered.to_u16()
-            data: move out
-        })
+        return r.pop_ready(now_us)
     }
 
     .None
+}
+
+/// Pops the oldest completely assembled frame in strict frame_id order.
+/// Holds a newer ready frame briefly (up to REORDER_GRACE_US) if an immediately preceding
+/// frame is still receiving shards over Wi-Fi, preventing false drops & IDR storms!
+pub fn FrameReassembler.pop_ready(mut r: FrameReassembler, now_us: u64) -> Option<AssembledFrame> {
+    // 1. Find the newest ready frame_id (if any) so we can expire hopelessly behind incomplete frames
+    let has_ready = false
+    let newest_ready_id: u32 = 0u32
+    let oldest_ready_idx: u64 = REASSEMBLER_SLOTS
+    let oldest_ready_id: u32 = 0u32
+
+    for i in 0u64..REASSEMBLER_SLOTS {
+        if r.slots[i].active && r.slots[i].ready {
+            let fid = r.slots[i].frame_id
+            if !has_ready {
+                has_ready = true
+                newest_ready_id = fid
+                oldest_ready_id = fid
+                oldest_ready_idx = i
+            } else {
+                if frame_is_older(newest_ready_id, fid) {
+                    newest_ready_id = fid
+                }
+                if frame_is_older(fid, oldest_ready_id) {
+                    oldest_ready_id = fid
+                    oldest_ready_idx = i
+                }
+            }
+        }
+    }
+
+    if !has_ready {
+        return .None
+    }
+
+    // 2. Check if any older incomplete slot is blocking oldest_ready_id.
+    //    If it's >= 3 frames behind OR older than REORDER_GRACE_US, expire it so we never stall!
+    //    If oldest_ready is a keyframe (IDR), it resets decoder state anyway so expire older incomplete slots immediately!
+    let is_key = (r.slots[oldest_ready_idx].flags & geyser_core.protocol.FLAG_KEYFRAME) != 0u8
+    let blocked = false
+    for i in 0u64..REASSEMBLER_SLOTS {
+        if r.slots[i].active && !r.slots[i].ready && frame_is_older(r.slots[i].frame_id, oldest_ready_id) {
+            let gap = frame_gap(oldest_ready_id, r.slots[i].frame_id)
+            let too_old = now_us > r.slots[i].first_seen_us && (now_us - r.slots[i].first_seen_us) > REORDER_GRACE_US
+            let newest_gap = frame_gap(newest_ready_id, r.slots[i].frame_id)
+            if is_key || gap >= 3u32 || newest_gap >= 3u32 || too_old {
+                r.slots[i].active = false
+                r.frames_dropped += 1u64
+                if !is_key {
+                    r.needs_idr = true
+                }
+            } else {
+                blocked = true
+            }
+        }
+    }
+
+    if blocked {
+        return .None
+    }
+
+    // 3. Emit oldest_ready_idx cleanly in order!
+    let f_id = r.slots[oldest_ready_idx].frame_id
+    let f_flags = r.slots[oldest_ready_idx].flags
+    let f_ts = r.slots[oldest_ready_idx].timestamp_us
+    let f_rec = r.slots[oldest_ready_idx].ready_fec_recovered
+    let out: Vec<u8> = []
+    for b in r.slots[oldest_ready_idx].ready_data {
+        out.push(b)
+    }
+    r.slots[oldest_ready_idx].ready_data.clear()
+    r.slots[oldest_ready_idx].ready = false
+    r.slots[oldest_ready_idx].active = false
+
+    r.last_completed_frame = f_id
+    r.has_completed_any = true
+    r.frames_completed += 1u64
+    if (f_flags & geyser_core.protocol.FLAG_KEYFRAME) != 0u8 {
+        r.needs_idr = false
+    }
+
+    .Some(AssembledFrame {
+        frame_id: f_id
+        flags: f_flags
+        timestamp_us: f_ts
+        fec_recovered: f_rec
+        data: move out
+    })
 }
 
 /// Sweeps expired incomplete slots older than `max_age_us` (e.g., 45ms) so stalls never linger.
 pub fn FrameReassembler.expire_stale(mut r: FrameReassembler, now_us: u64, max_age_us: u64) -> u64 {
     let dropped: u64 = 0u64
     for i in 0u64..REASSEMBLER_SLOTS {
-        if r.slots[i].active && now_us > r.slots[i].first_seen_us && (now_us - r.slots[i].first_seen_us) > max_age_us {
+        if r.slots[i].active && !r.slots[i].ready && now_us > r.slots[i].first_seen_us && (now_us - r.slots[i].first_seen_us) > max_age_us {
             r.slots[i].active = false
             r.frames_dropped += 1u64
             r.needs_idr = true
@@ -412,6 +497,7 @@ priv fn init_slot(mut slot: FrameSlot, hdr: geyser_core.protocol.MediaPacketHead
     let m = hdr.parity_shards.to_u64()
     let total = k + m
     slot.active = true
+    slot.ready = false
     slot.frame_id = hdr.frame_id
     slot.flags = hdr.flags
     slot.timestamp_us = hdr.timestamp_us
@@ -421,6 +507,8 @@ priv fn init_slot(mut slot: FrameSlot, hdr: geyser_core.protocol.MediaPacketHead
     slot.shard_len = shard_len
     slot.received_data = 0u64
     slot.received_total = 0u64
+    slot.ready_fec_recovered = 0u16
+    slot.ready_data.clear()
     slot.present.clear()
     for _ in 0u64..total {
         slot.present.push(false)
@@ -430,6 +518,11 @@ priv fn init_slot(mut slot: FrameSlot, hdr: geyser_core.protocol.MediaPacketHead
     for _ in 0u64..need_bytes {
         slot.shards_flat.push(0u8)
     }
+}
+
+@overflow(wrap)
+pub fn frame_gap(newer: u32, older: u32) -> u32 {
+    newer - older
 }
 
 @overflow(wrap)
