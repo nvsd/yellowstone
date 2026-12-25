@@ -29,6 +29,7 @@ int32_t geyser_cli_video_init(uint32_t width, uint32_t height, uint32_t codec,
                               int32_t hdr_enabled, int32_t cas_sharpening);
 void    geyser_cli_video_shutdown(void);
 void    geyser_cli_video_set_sharpening(int32_t enabled);
+void    geyser_cli_video_set_occluded(int32_t occluded);
 void    geyser_cli_video_set_full_range(int32_t full_range);
 
 // Apple Silicon AI features (MetalFX Spatial Scaler, ANE Low-Latency Frame-Gen)

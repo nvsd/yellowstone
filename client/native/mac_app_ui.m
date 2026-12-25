@@ -1019,6 +1019,9 @@ static GeyserAppController *g_app_ctrl = nil;
 
 - (void)closeStreamWindowSafely {
     atomic_store(&g_stream_stop_flag, 1);
+    g_last_sent_resize_w = 0;
+    g_last_sent_resize_h = 0;
+    geyser_cli_video_set_occluded(0);
     geyser_cli_set_awdl_suppressed(0);
     geyser_cli_input_set_pointer_lock(0);
     geyser_cli_metal_attach_layer(NULL, 0);
@@ -1033,19 +1036,45 @@ static GeyserAppController *g_app_ctrl = nil;
     [_streamWindow close];
 }
 
-- (void)windowDidEndLiveResize:(NSNotification *)notification {
-    if (notification.object == _streamWindow && _streamView) {
-        CGFloat scale = _streamWindow.backingScaleFactor > 0 ? _streamWindow.backingScaleFactor : 2.0;
-        // Convert logical points to mod-2 pixel dimensions (capped at 3840x2160) for Windows single-app resize
-        uint32_t pw = ((uint32_t)llround(_streamView.bounds.size.width * scale)) & ~1u;
-        uint32_t ph = ((uint32_t)llround(_streamView.bounds.size.height * scale)) & ~1u;
-        if (pw >= 320 && ph >= 240) {
-            if (pw > 3840) pw = 3840;
-            if (ph > 2160) ph = 2160;
+static uint32_t g_last_sent_resize_w = 0;
+static uint32_t g_last_sent_resize_h = 0;
+
+- (void)queueStreamResizeIfChanged {
+    if (!_streamWindow || !_streamView) return;
+    CGFloat scale = _streamWindow.backingScaleFactor > 0 ? _streamWindow.backingScaleFactor : 2.0;
+    // Convert logical points to mod-2 pixel dimensions (capped at 3840x2160) for Windows single-app resize
+    uint32_t pw = ((uint32_t)llround(_streamView.bounds.size.width * scale)) & ~1u;
+    uint32_t ph = ((uint32_t)llround(_streamView.bounds.size.height * scale)) & ~1u;
+    if (pw >= 320 && ph >= 240) {
+        if (pw > 3840) pw = 3840;
+        if (ph > 2160) ph = 2160;
+        if (pw != g_last_sent_resize_w || ph != g_last_sent_resize_h) {
+            g_last_sent_resize_w = pw;
+            g_last_sent_resize_h = ph;
             atomic_store(&g_pending_resize_w, pw);
             atomic_store(&g_pending_resize_h, ph);
             atomic_store(&g_pending_resize_flag, 1);
         }
+    }
+}
+
+- (void)windowDidEndLiveResize:(NSNotification *)notification {
+    if (notification.object == _streamWindow) {
+        [self queueStreamResizeIfChanged];
+    }
+}
+
+- (void)windowDidResize:(NSNotification *)notification {
+    // Handle macOS Sequoia/Tahoe window tiling & Zoom/Maximize (which bypass windowDidEndLiveResize)
+    if (notification.object == _streamWindow && !_streamWindow.inLiveResize) {
+        [self queueStreamResizeIfChanged];
+    }
+}
+
+- (void)windowDidChangeOcclusionState:(NSNotification *)notification {
+    if (notification.object == _streamWindow) {
+        BOOL visible = (_streamWindow.occlusionState & NSWindowOcclusionStateVisible) != 0;
+        geyser_cli_video_set_occluded(visible ? 0 : 1);
     }
 }
 

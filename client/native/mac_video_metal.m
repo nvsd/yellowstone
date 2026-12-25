@@ -145,7 +145,10 @@ static NSUInteger g_fx_in_w = 0, g_fx_in_h = 0, g_fx_out_w = 0, g_fx_out_h = 0;
 static MTLPixelFormat g_fx_fmt = MTLPixelFormatInvalid;
 
 // Apple Silicon ANE Low-Latency Frame Generation (VTLowLatencyFrameInterpolation, macOS 26+)
-static _Atomic int32_t g_ai_framegen = 1;
+// Defaults OFF (opt-in via Opt+Cmd+I for <=60fps streams); auto-disables after 3 consecutive errors.
+static _Atomic int32_t g_ai_framegen = 0;
+static _Atomic uint32_t g_fg_consec_errors = 0;
+static _Atomic int32_t g_window_occluded = 0;
 static _Atomic uint64_t g_fg_gen = 0;
 static dispatch_queue_t g_fg_queue = nil;
 static id g_fg_proc = nil;
@@ -192,10 +195,18 @@ int32_t geyser_cli_ai_get_upscale(void) {
     return atomic_load(&g_ai_upscale);
 }
 void geyser_cli_ai_set_framegen(int32_t enabled) {
+    atomic_store(&g_fg_consec_errors, 0);
     atomic_store(&g_ai_framegen, enabled ? 1 : 0);
 }
 int32_t geyser_cli_ai_get_framegen(void) {
     return atomic_load(&g_ai_framegen);
+}
+void geyser_cli_video_set_occluded(int32_t occluded) {
+    int32_t prev = atomic_exchange(&g_window_occluded, occluded ? 1 : 0);
+    if (prev && !occluded) {
+        // Force immediate redraw of the retained IOSurface when window becomes visible again
+        atomic_store(&g_pending_dirty, 1);
+    }
 }
 
 static void ai_reset_metalfx_locked(void) {
@@ -273,6 +284,10 @@ static void render_pb_to_drawable_locked(CVPixelBufferRef pb, CAMetalLayer *laye
 @implementation GeyserMetalDisplayLinkDelegate
 - (void)metalDisplayLink:(CAMetalDisplayLink *)link needsUpdate:(CAMetalDisplayLinkUpdate *)update API_AVAILABLE(macos(14.0)) {
     (void)link;
+    if (atomic_load_explicit(&g_window_occluded, memory_order_relaxed)) {
+        atomic_fetch_add_explicit(&g_stat_present_skips, 1, memory_order_relaxed);
+        return;
+    }
     if (!atomic_exchange(&g_pending_dirty, 0)) {
         atomic_fetch_add_explicit(&g_stat_present_skips, 1, memory_order_relaxed);
         return;
@@ -456,9 +471,11 @@ static void render_pb_to_drawable_locked(CVPixelBufferRef pb, CAMetalLayer *laye
             if (dstW > (NSUInteger)dw) dstW = (NSUInteger)dw;
             if (dstH > (NSUInteger)dh) dstH = (NSUInteger)dh;
 
+            // Only engage MetalFX Spatial Scaler when upscaling meaningfully (>15% larger than stream)
+            // to avoid burning 4-5ms GPU time on near-1:1 frames.
             BOOL useMetalFX = (atomic_load(&g_ai_upscale) != 0) &&
                               pso != nil &&
-                              (dstW > vw || dstH > vh) &&
+                              ((dstW * 100 > vw * 115) || (dstH * 100 > vh * 115)) &&
                               dstW >= 64 && dstH >= 64 &&
                               ai_ensure_metalfx_locked(vw, vh, dstW, dstH,
                                                        layer.pixelFormat,
@@ -474,10 +491,11 @@ static void render_pb_to_drawable_locked(CVPixelBufferRef pb, CAMetalLayer *laye
             atomic_fetch_add_explicit(&g_stat_present_count, 1, memory_order_relaxed);
 
             if (useMetalFX) {
-                // Pass 1: YCbCr -> RGB + Luma-Guided Chroma Reconstruction at native video resolution
+                // Pass 1: Fast YCbCr -> RGB at native stream resolution (skip 25-tap CAS since MetalFX sharpens!)
                 StreamUniforms u1 = u;
                 u1.scale[0] = 1.0f;
                 u1.scale[1] = 1.0f;
+                u1.sharpen = 0;
                 MTLRenderPassDescriptor *rpd1 = [MTLRenderPassDescriptor renderPassDescriptor];
                 rpd1.colorAttachments[0].texture = g_fx_src_tex;
                 rpd1.colorAttachments[0].loadAction = MTLLoadActionDontCare;
@@ -716,6 +734,7 @@ static void present_with_ai_framegen(CVPixelBufferRef pb, uint64_t pts_us) {
             CVPixelBufferRelease(prev_pb);
 
             if (ok && dst_pb && atomic_load(&g_fg_gen) == gen) {
+                atomic_store_explicit(&g_fg_consec_errors, 0, memory_order_relaxed);
                 atomic_fetch_add_explicit(&g_stat_ane_interp, 1, memory_order_relaxed);
                 atomic_store_explicit(&g_stat_ane_us_last, (uint32_t)(fg_t1 - fg_t0), memory_order_relaxed);
                 // Present interpolated midpoint immediately, then real frame half an interval later
@@ -730,7 +749,12 @@ static void present_with_ai_framegen(CVPixelBufferRef pb, uint64_t pts_us) {
                     CVPixelBufferRelease(curr_ret);
                 });
             } else {
-                if (!ok) atomic_fetch_add_explicit(&g_stat_ane_errors, 1, memory_order_relaxed);
+                if (!ok) {
+                    atomic_fetch_add_explicit(&g_stat_ane_errors, 1, memory_order_relaxed);
+                    if (atomic_fetch_add_explicit(&g_fg_consec_errors, 1, memory_order_relaxed) + 1 >= 3) {
+                        atomic_store(&g_ai_framegen, 0); // Auto-disable unsupported ANE FG mode
+                    }
+                }
                 if (dst_pb) CVPixelBufferRelease(dst_pb);
                 if (atomic_load(&g_fg_gen) == gen) {
                     present_pixel_buffer_metal(curr_ret);
@@ -869,6 +893,8 @@ int32_t geyser_cli_video_init(uint32_t width, uint32_t height, uint32_t codec,
     atomic_store(&g_stat_ane_bypass, 0);
     atomic_store(&g_stat_ane_errors, 0);
     atomic_store(&g_stat_ane_us_last, 0);
+    atomic_store(&g_fg_consec_errors, 0);
+    atomic_store(&g_window_occluded, 0);
     return 0;
 }
 
@@ -906,8 +932,14 @@ int32_t geyser_cli_video_decode_annexb(const uint8_t *annexb, size_t len,
                                        uint32_t *out_decode_us,
                                        uint32_t *out_width,
                                        uint32_t *out_height) {
-    (void)is_keyframe;
     if (!annexb || len < 5) return -1;
+    // Occlusion-gated decode pause: skip P-frames while window is hidden/off-Space (audio stays live!)
+    if (atomic_load_explicit(&g_window_occluded, memory_order_relaxed) && !is_keyframe && g_vt_dec != NULL) {
+        if (out_decode_us) *out_decode_us = 0;
+        if (out_width) *out_width = g_last_w;
+        if (out_height) *out_height = g_last_h;
+        return 0;
+    }
 
     uint64_t t0 = cli_now_us();
     BOOL params_changed = NO;
