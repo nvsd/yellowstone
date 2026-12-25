@@ -94,6 +94,7 @@ pub fn icon_button(mut v: ui.View<Msg>, key: str, ic: Icon, ghost: bool, t: Tok,
     }
     v.row(key, ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center, style: st }) { mut v =>
         v.on_click(move msg)
+        v.describe(0u8, key)
         icon(mut v, "i", ic, 16.0, t.text2)
     }
 }
@@ -199,5 +200,50 @@ pub fn price(mut v: ui.View<Msg>, key: str, g: Game, pt: f32, t: Tok) {
 }
 
 pub fn os_text(g: Game) -> str {
-    if g.macos && g.linux { "Windows · macOS · Linux" } else if g.macos { "Windows · macOS" } else if g.linux { "Windows · Linux" } else { "Windows" }
+    if g.macos && g.linux { "Win · Mac · Linux" } else if g.macos { "Win · Mac" } else if g.linux { "Win · Linux" } else { "Windows" }
+}
+
+/// A button that does nothing and shows at 45% opacity.
+pub fn button_disabled(mut v: ui.View<Msg>, key: str, label: str, st: ui.Style, w: ui.Sizing, h: f32) {
+    let label_st = ui.Style { font: ui.Font.sized(st.font.effective_pt(), ui.FACE_MEDIUM), color: st.color }
+    v.row(key, ui.Box { w, h: .Fixed(h), align: .Center, justify: .Center, style: v.style(ui.Style { opacity: 0.45, hover_bg: st.bg, ..st }) }) { mut v =>
+        v.describe(ui.DISABLED, "")
+        v.text("label", label, v.style(label_st))
+    }
+}
+
+/// Tab row with mono counts. Sends `Msg.LibTab`.
+pub fn tabs(mut v: ui.View<Msg>, key: str, labels: [str], counts: [u64], active: u64, t: Tok) {
+    let track = v.style(ui.Style { bg: .Some(t.sunken), radius: 10.0, pad: ui.Insets.all(3.0) })
+    v.row(key, ui.Box { w: .Hug, gap: 2.0, style: track }) { mut v =>
+        for i in 0..labels.len() {
+            let on_now = i == active
+            let st = if on_now {
+                ui.Style { bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border_strong), radius: 7.0, pad: ui.Insets.xy(12.0, 0.0), shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.08 }
+            } else {
+                ui.Style { hover_bg: .Some(t.hover), radius: 7.0, pad: ui.Insets.xy(12.0, 0.0) }
+            }
+            v.row(labels[i], ui.Box { w: .Hug, h: .Fixed(28.0), gap: 8.0, align: .Center, style: v.style(st) }) { mut v =>
+                v.on_click(Msg.LibTab(i))
+                txt(mut v, "l", labels[i], 13.0, if on_now { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on_now { t.text } else { t.text2 })
+                txt(mut v, "n", "${counts[i]}", 12.0, ui.FACE_TABULAR_MONO, t.text3)
+            }
+        }
+    }
+}
+
+/// Menu row inside a sheet: min height 36, radius 8.
+pub fn menu_item(mut v: ui.View<Msg>, key: str, label: str, danger: bool, t: Tok, move msg: Msg) {
+    v.row(key, ui.Box { h: .Fixed(36.0), align: .Center, style: v.style(ui.Style { hover_bg: .Some(t.sunken), radius: 8.0, pad: ui.Insets.xy(10.0, 0.0) }) }) { mut v =>
+        v.on_click(move msg)
+        txt(mut v, "l", label, 14.0, ui.FACE_REGULAR, if danger { t.danger } else { t.text })
+    }
+}
+
+/// Keyboard key cap.
+pub fn kbd(mut v: ui.View<Msg>, key: str, label: str, t: Tok) {
+    let st = v.style(ui.Style { bg: .Some(t.sunken), radius: 5.0, pad: ui.Insets.xy(6.0, 0.0) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center, style: st }) { mut v =>
+        txt(mut v, "t", label, 11.0, ui.FACE_MONO, t.text2)
+    }
 }
