@@ -4,7 +4,13 @@
 # (ML-DSA-65 and X25519MLKEM768). Usage: vendor-openssl-macos.sh [prefix]
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
-prefix=${1:-$(brew --prefix openssl@3)}
+if [ $# -ge 1 ]; then
+  prefix=$1
+elif brew --prefix --installed openssl@3 >/dev/null 2>&1; then
+  prefix=$(brew --prefix --installed openssl@3)
+else
+  prefix=$(brew --prefix --installed openssl)
+fi
 ver=$("$prefix/bin/openssl" version | awk '{print $2}')
 major=$(echo "$ver" | cut -d. -f1)
 minor=$(echo "$ver" | cut -d. -f2)
