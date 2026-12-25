@@ -590,7 +590,7 @@ static void apply_codec_api_settings(uint32_t fps, uint32_t bitrate_kbps) {
     v.vt = VT_UI4; v.ulVal = 0; // Zero B-frame reorder latency!
     ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncMPVDefaultBPictureCount, &v);
 
-    v.vt = VT_UI4; v.ulVal = fps * 2; // 2-second GOP (plus instant on-demand IDR)
+    v.vt = VT_UI4; v.ulVal = fps * 5; // 5-second GOP (minimizes Wi-Fi IDR bursts; relies on FEC + on-demand IDR + static refinement)
     ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncMPVGOPSize, &v);
 
     v.vt = VT_UI4; v.ulVal = 0; // Fastest low-latency hardware encoder preset

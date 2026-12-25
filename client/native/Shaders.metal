@@ -81,7 +81,29 @@ static inline float3 sample_video(texture2d<float> texY,
                                   float2 uv,
                                   constant StreamUniforms &u) {
     float y = texY.sample(s, uv).r;
-    float2 cbcr = texUV.sample(s, uv).rg;
+    float2 cbcr;
+    if (u.sharpen != 0) {
+        // Luma-Guided Chroma Reconstruction (Chung et al., IEEE TIP 2017):
+        // Uses full-res luma edges to snap 4:2:0 chroma to sharp glyph/UI boundaries.
+        float2 px = 1.0 / max(u.texSize, float2(1.0));
+        float yN = texY.sample(s, uv + float2(0.0, -px.y)).r;
+        float yS = texY.sample(s, uv + float2(0.0,  px.y)).r;
+        float yW = texY.sample(s, uv + float2(-px.x, 0.0)).r;
+        float yE = texY.sample(s, uv + float2( px.x, 0.0)).r;
+        float wC = 1.25;
+        float wN = 1.0 / (abs(yN - y) * 18.0 + 0.35);
+        float wS = 1.0 / (abs(yS - y) * 18.0 + 0.35);
+        float wW = 1.0 / (abs(yW - y) * 18.0 + 0.35);
+        float wE = 1.0 / (abs(yE - y) * 18.0 + 0.35);
+        float2 cC = texUV.sample(s, uv).rg;
+        float2 cN = texUV.sample(s, uv + float2(0.0, -px.y)).rg;
+        float2 cS = texUV.sample(s, uv + float2(0.0,  px.y)).rg;
+        float2 cW = texUV.sample(s, uv + float2(-px.x, 0.0)).rg;
+        float2 cE = texUV.sample(s, uv + float2( px.x, 0.0)).rg;
+        cbcr = (cC * wC + cN * wN + cS * wS + cW * wW + cE * wE) / (wC + wN + wS + wW + wE);
+    } else {
+        cbcr = texUV.sample(s, uv).rg;
+    }
     return ycbcr_to_rgb(y, cbcr, u.fullRange, u.isHdrPq);
 }
 

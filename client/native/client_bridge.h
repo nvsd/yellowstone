@@ -17,6 +17,8 @@ int32_t geyser_cli_set_udp_broadcast(int32_t fd, int32_t enable);
 int32_t geyser_cli_list_broadcast_addrs(uint32_t *out_ips_be, uint32_t max_count);
 // Queries the primary macOS display's native pixel dimensions and max refresh rate.
 int32_t geyser_cli_native_display_mode(uint32_t *out_w, uint32_t *out_h, uint32_t *out_hz);
+// Probes macOS Wi-Fi / AWDL (awdl0) / Tailscale (utun 100.64.0.0/10) network health into UTF-8 JSON.
+int32_t geyser_cli_probe_network_health(uint8_t *out_json, size_t cap);
 
 // VideoToolbox Hardware Decoder (H.264 / HEVC / HEVC 10-bit HDR) + Zero-Copy Metal Renderer
 // codec: 1 = H.264, 2 = HEVC, 3 = HEVC 10-bit HDR

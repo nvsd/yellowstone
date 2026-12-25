@@ -676,12 +676,32 @@ priv fn input_sender_worker(
     let c: [u32; 1] = [0u32]
     let wire: [u8; 48] = [0u8; 48]
     let seq: u32 = 1u32
+    let held_keys: u32 = 0u32
+    let held_btns: u32 = 0u32
+    let last_sync_us: u64 = geyser_core.protocol.now_us()
 
     while stop_flag.load(std.sync.Ordering.Relaxed) && session_active.load(std.sync.Ordering.Relaxed) {
         let popped = geyser_client.native.ClientHal.input_pop(mut kind, mut flags, mut a, mut b, mut c)
         if popped != 0 {
             let k = kind[0].to_u8()
             let ts = geyser_core.protocol.now_us()
+            if k == geyser_core.input.EVT_KEY {
+                if flags[0] != 0u32 {
+                    held_keys += 1u32
+                } else if held_keys > 0u32 {
+                    held_keys -= 1u32
+                }
+            } else if k == geyser_core.input.EVT_MOUSE_BTN {
+                let bit = 1u32 << (a[0] & 7u32)
+                if b[0] != 0u32 {
+                    held_btns = held_btns | bit
+                } else {
+                    held_btns = held_btns & (0xFFFFFFFFu32 ^ bit)
+                }
+            } else if k == geyser_core.input.EVT_RELEASE_ALL {
+                held_keys = 0u32
+                held_btns = 0u32
+            }
             let pkt_opt: Option<geyser_core.input.InputPacket> = if k == geyser_core.input.EVT_KEY {
                 // Translate macOS Carbon kVK_* -> Windows PS/2 Hardware Scan Code + VK
                 if geyser_core.input.mac_keycode_to_win(a[0].to_u16(), mode) is .Some(m) {
@@ -717,6 +737,30 @@ priv fn input_sender_worker(
                 seq += 1u32
                 try {
                     geyser_core.transport.seal_input_datagram(cipher, geyser_core.crypto.DIR_CLIENT_TO_HOST_INPUT, pkt, mut wire)?
+                    let _ = std.sys.Net.send_to(input_sock, host_input_addr, wire)?
+                } catch {
+                    _ => ()
+                }
+            }
+        } else {
+            // Mosh SSP-inspired idempotent input state heartbeat (every 100ms):
+            // guarantees dropped KeyUp / MouseUp UDP packets never leave stuck keys on host.
+            let now_us = geyser_core.protocol.now_us()
+            if now_us >= last_sync_us + 100000u64 {
+                last_sync_us = now_us
+                let sync_pkt = geyser_core.input.InputPacket {
+                    kind: geyser_core.input.EVT_KEY_STATE_SYNC
+                    flags: 0u8
+                    session_id
+                    seq
+                    a: held_keys
+                    b: held_btns
+                    c: 0u32
+                    timestamp_us: now_us
+                }
+                seq += 1u32
+                try {
+                    geyser_core.transport.seal_input_datagram(cipher, geyser_core.crypto.DIR_CLIENT_TO_HOST_INPUT, sync_pkt, mut wire)?
                     let _ = std.sys.Net.send_to(input_sock, host_input_addr, wire)?
                 } catch {
                     _ => ()

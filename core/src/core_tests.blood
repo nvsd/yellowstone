@@ -594,6 +594,40 @@ test "recommendation engine picks optimal pc monitor mode and bitrate for wifi a
     assert eth_rec.quality.bitrate_kbps == 200000u32
 }
 
+test "mosh ssp input state sync and tooth frame-aware wan mtu fec" {
+    let sync = geyser_core.input.InputPacket {
+        kind: geyser_core.input.EVT_KEY_STATE_SYNC
+        flags: 0u8
+        session_id: 77u32
+        seq: 5u32
+        a: 0u32
+        b: 0u32
+        c: 0u32
+        timestamp_us: 123456u64
+    }
+    let raw = sync.encode_array()
+    let dec = geyser_core.input.InputPacket.decode(raw)?
+    assert dec.kind == geyser_core.input.EVT_KEY_STATE_SYNC
+    assert dec.session_id == 77u32
+
+    let gf = geyser_core.fec.Gf256.new()
+    // Tiny P-frame: Tooth frame-aware FEC uses exactly 1 parity shard
+    let tiny: [u8; 2000] = [0x42u8; 2000]
+    let pf_tiny = geyser_core.media.packetize_video_frame_mtu(
+        gf, 1u32, tiny, 0u8, 1000u64, 20u8, geyser_core.media.WAN_SAFE_SHARD_DATA,
+    )?
+    assert pf_tiny.shard_len.to_u64() <= geyser_core.media.WAN_SAFE_SHARD_DATA
+    assert pf_tiny.parity_shards == 1u16
+
+    // Large keyframe on Tailscale/WAN MTU: stays <= 1080B shard size and boosts parity
+    let key: [u8; 16000] = [0xABu8; 16000]
+    let pf_key = geyser_core.media.packetize_video_frame_mtu(
+        gf, 2u32, key, geyser_core.protocol.FLAG_KEYFRAME, 2000u64, 20u8, geyser_core.media.WAN_SAFE_SHARD_DATA,
+    )?
+    assert pf_key.shard_len.to_u64() <= geyser_core.media.WAN_SAFE_SHARD_DATA
+    assert pf_key.parity_shards >= 4u16
+}
+
 pub fn bench_fec_encode_16x4_1120b(mut b: std.perf.Bencher) -> u64 {
     let gf = geyser_core.fec.Gf256.new()
     let data: Vec<u8> = Vec.with_capacity<u8>(16u64 * 1120u64)

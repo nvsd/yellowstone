@@ -297,9 +297,8 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
         return;
     }
     if ((f & NSEventModifierFlagCommand) && event.keyCode == 0x2F) {
-        // ⌘. Disconnect stream cleanly
-        atomic_store(&g_stream_stop_flag, 1);
-        [self.window close];
+        // ⌘. Disconnect stream cleanly (exits Fullscreen Space before closing)
+        [NSApp sendAction:@selector(actionStopStream:) to:nil from:self];
         return;
     }
     if ((f & NSEventModifierFlagCommand) && event.keyCode == 0x0C) {
@@ -509,6 +508,7 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
 @property (nonatomic, strong) NSWindow *mainWindow;
 @property (nonatomic, strong) NSWindow *streamWindow;
 @property (nonatomic, strong) GeyserStreamView *streamView;
+@property (nonatomic, assign) BOOL closingStreamAfterFullScreenExit;
 @property (nonatomic, strong) NSWindow *settingsWindow;
 @property (nonatomic, strong) NSStatusItem *statusItem;
 
@@ -612,6 +612,7 @@ static GeyserAppController *g_app_ctrl = nil;
                               NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable |
                               NSWindowStyleMaskFullSizeContentView;
     _mainWindow = [[NSWindow alloc] initWithContentRect:frame styleMask:style backing:NSBackingStoreBuffered defer:NO];
+    _mainWindow.releasedWhenClosed = NO;
     _mainWindow.title = @"Geyser";
     _mainWindow.titlebarAppearsTransparent = YES;
     _mainWindow.titleVisibility = NSWindowTitleHidden;
@@ -777,13 +778,35 @@ static GeyserAppController *g_app_ctrl = nil;
     }
     [s appendString:@"GEYSER NATIVE BLOOD PIPELINE ADVANTAGES:\n"];
     [s appendString:@"  ✓ 100% Blood core: zero-GC, verified 0 heap allocations on UDP hot path\n"];
-    [s appendString:@"  ✓ Mach THREAD_TIME_CONSTRAINT_POLICY + USER_INTERACTIVE QoS on macOS\n"];
-    [s appendString:@"  ✓ Windows MMCSS ('Games' + 'Pro Audio') + timeBeginPeriod(1) on host\n"];
-    [s appendString:@"  ✓ Wi-Fi WMM Video AC_VI priority (SO_NET_SERVICE_TYPE=VI / DSCP 0xA0) + 4MB buffers\n"];
-    [s appendString:@"  ✓ GF(2^8) Cauchy Reed-Solomon FEC (>640 MB/s) absorbs 20% Wi-Fi burst loss at 0ms RTT\n"];
-    [s appendString:@"  ✓ Delay-Gradient ABR reacts to router queue buildup BEFORE frames drop\n"];
-    [s appendString:@"  ✓ Zero-Copy VideoToolbox -> CVMetalTextureCache -> Display P3 / EDR Metal + CAS\n"];
-    [s appendString:@"  ✓ Automatic Windows 16:10 display mode match + crash-safe restore\n"];
+    [s appendString:@"  ✓ CAMetalDisplayLink ProMotion VRR pacing + Age-of-Information latest-frame handoff\n"];
+    [s appendString:@"  ✓ Luma-Guided Chroma Reconstruction + Metal CAS for crisp Retina IDE/UI text\n"];
+    [s appendString:@"  ✓ Build-to-Lossless static-frame refinement snaps text sharp when scrolling stops\n"];
+    [s appendString:@"  ✓ Tooth frame-size-aware Reed-Solomon FEC + 5s GOP minimizes Wi-Fi IDR bursts\n"];
+    [s appendString:@"  ✓ Mosh SSP idempotent input state sync prevents stuck keys on dropped UDP packets\n"];
+    [s appendString:@"  ✓ Automatic 1080B MTU clamping for Tailscale/WireGuard WAN links\n\n"];
+
+    // Live macOS Wi-Fi / AWDL / Tailscale / Thunderbolt Bridge probe
+    uint8_t netBuf[256] = {0};
+    int32_t netLen = geyser_cli_probe_network_health(netBuf, sizeof(netBuf));
+    if (netLen > 0) {
+        NSData *nd = [NSData dataWithBytes:netBuf length:(NSUInteger)netLen];
+        NSDictionary *net = [NSJSONSerialization JSONObjectWithData:nd options:0 error:nil];
+        if ([net isKindOfClass:[NSDictionary class]]) {
+            BOOL awdl = [net[@"awdl_active"] boolValue];
+            BOOL ts = [net[@"tailscale_active"] boolValue];
+            BOOL tb = [net[@"thunderbolt_bridge"] boolValue];
+            NSString *pif = net[@"primary_if"] ?: @"en0";
+            [s appendString:@"LIVE MACOS NETWORK HEALTH:\n"];
+            [s appendFormat:@"  • Primary Interface  : %@%@\n", pif, tb ? @" (+ Thunderbolt Bridge active)" : @""];
+            [s appendFormat:@"  • Tailscale / WG WAN : %@\n", ts ? @"Active (auto 1080B MTU clamping enabled)" : @"Not detected (LAN 1350B MTU)"];
+            if (awdl) {
+                [s appendString:@"  ⚠ AWDL (awdl0) ACTIVE: macOS AirDrop/AirPlay radio-hopping can cause periodic 50–150ms Wi-Fi spikes.\n"];
+                [s appendString:@"    Fix: Pin your 5GHz Wi-Fi AP to Channel 44 or 149, or run: sudo ifconfig awdl0 down\n"];
+            } else {
+                [s appendString:@"  ✓ AWDL (awdl0)       : Inactive (zero AirDrop radio-hop stutter)\n"];
+            }
+        }
+    }
     _diagTextView.string = s;
 }
 
@@ -919,11 +942,49 @@ static GeyserAppController *g_app_ctrl = nil;
     }
 }
 
+- (void)closeStreamWindowSafely {
+    atomic_store(&g_stream_stop_flag, 1);
+    geyser_cli_input_set_pointer_lock(0);
+    geyser_cli_metal_attach_layer(NULL, 0);
+    if (!_streamWindow) return;
+    if ((_streamWindow.styleMask & NSWindowStyleMaskFullScreen) != 0) {
+        if (!_closingStreamAfterFullScreenExit) {
+            _closingStreamAfterFullScreenExit = YES;
+            [_streamWindow toggleFullScreen:nil];
+        }
+        return;
+    }
+    [_streamWindow close];
+}
+
+- (void)windowDidResignKey:(NSNotification *)notification {
+    if (notification.object == _streamWindow) {
+        // Release all held keys/modifiers when stream window loses focus (Mosh SSP safety)
+        geyser_cli_input_push_internal(8, 0, 0, 0, 0);
+    }
+}
+
+- (void)windowDidExitFullScreen:(NSNotification *)notification {
+    if (notification.object == _streamWindow && _closingStreamAfterFullScreenExit) {
+        _closingStreamAfterFullScreenExit = NO;
+        [_streamWindow close];
+    }
+}
+
+- (void)windowDidFailToExitFullScreen:(NSWindow *)window {
+    if (window == _streamWindow && _closingStreamAfterFullScreenExit) {
+        _closingStreamAfterFullScreenExit = NO;
+        [_streamWindow close];
+    }
+}
+
 - (void)windowWillClose:(NSNotification *)notification {
     if (notification.object == _streamWindow) {
         atomic_store(&g_stream_stop_flag, 1);
         geyser_cli_input_set_pointer_lock(0);
         geyser_cli_metal_attach_layer(NULL, 0);
+        _closingStreamAfterFullScreenExit = NO;
+        _streamWindow.delegate = nil;
         _streamWindow = nil;
         _streamView = nil;
         push_ui_cmd(3, 0, nil, nil);
@@ -965,8 +1026,8 @@ static GeyserAppController *g_app_ctrl = nil;
 
 - (void)actionStopStream:(id)sender {
     (void)sender;
-    atomic_store(&g_stream_stop_flag, 1);
     push_ui_cmd(3, 0, nil, nil);
+    [self closeStreamWindowSafely];
 }
 
 - (void)actionRescan:(id)sender {
@@ -1030,6 +1091,7 @@ static GeyserAppController *g_app_ctrl = nil;
         _settingsWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 500, 535)
             styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
               backing:NSBackingStoreBuffered defer:NO];
+        _settingsWindow.releasedWhenClosed = NO;
         _settingsWindow.title = @"Geyser Stream Settings";
         _settingsWindow.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
         [_settingsWindow center];
@@ -1125,7 +1187,7 @@ static GeyserAppController *g_app_ctrl = nil;
         _lockBitrateCheck.frame = NSMakeRect(24, y, 440, 22); [v addSubview:_lockBitrateCheck];
         y -= 28;
 
-        _casCheck = [NSButton checkboxWithTitle:@"Metal Contrast Adaptive Sharpening (CAS)" target:nil action:nil];
+        _casCheck = [NSButton checkboxWithTitle:@"Crisp Text Mode (Luma-Guided Chroma + Metal CAS)" target:nil action:nil];
         _casCheck.state = NSControlStateValueOn;
         _casCheck.frame = NSMakeRect(24, y, 440, 22); [v addSubview:_casCheck];
         y -= 28;
@@ -1288,7 +1350,13 @@ static GeyserAppController *g_app_ctrl = nil;
 }
 
 - (void)openStreamWindowWithTitle:(NSString *)title width:(uint32_t)w height:(uint32_t)h fps:(uint32_t)fps hdr:(BOOL)hdr {
-    if (_streamWindow) [_streamWindow close];
+    if (_streamWindow) {
+        _streamWindow.delegate = nil;
+        [_streamWindow close];
+        _streamWindow = nil;
+        _streamView = nil;
+    }
+    _closingStreamAfterFullScreenExit = NO;
     NSRect scr = NSScreen.mainScreen ? NSScreen.mainScreen.visibleFrame : NSMakeRect(0, 0, 1440, 900);
     CGFloat winW = MIN(scr.size.width * 0.88, (CGFloat)w / 1.5);
     CGFloat winH = winW * ((CGFloat)h / (CGFloat)(w > 0 ? w : 1));
@@ -1302,6 +1370,7 @@ static GeyserAppController *g_app_ctrl = nil;
     NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                              NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
     _streamWindow = [[NSWindow alloc] initWithContentRect:rect styleMask:mask backing:NSBackingStoreBuffered defer:NO];
+    _streamWindow.releasedWhenClosed = NO;
     _streamWindow.title = title ?: @"Geyser Stream";
     _streamWindow.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
     _streamWindow.backgroundColor = [NSColor blackColor];
@@ -1493,8 +1562,8 @@ int32_t geyser_cli_ui_stream_should_stop(void) {
 
 void geyser_cli_ui_close_stream_window(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (g_app_ctrl && g_app_ctrl.streamWindow) {
-            [g_app_ctrl.streamWindow close];
+        if (g_app_ctrl) {
+            [g_app_ctrl closeStreamWindowSafely];
         }
     });
 }

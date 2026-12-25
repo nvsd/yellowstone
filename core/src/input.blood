@@ -20,6 +20,7 @@ pub const EVT_MOUSE_WHEEL: u8 = 5u8
 pub const EVT_GAMEPAD: u8 = 6u8
 pub const EVT_RUMBLE: u8 = 7u8
 pub const EVT_RELEASE_ALL: u8 = 8u8
+pub const EVT_KEY_STATE_SYNC: u8 = 9u8
 
 // Key flags
 pub const KEY_FLAG_DOWN: u8 = 0x01u8
@@ -95,7 +96,7 @@ pub fn InputPacket.decode(buf: [u8]) -> InputPacket fails { geyser_core.protocol
         fail geyser_core.protocol.Error.Protocol { msg: "invalid input magic" }
     }
     let kind = buf[2]
-    if kind < EVT_KEY || kind > EVT_RELEASE_ALL {
+    if kind < EVT_KEY || kind > EVT_KEY_STATE_SYNC {
         fail geyser_core.protocol.Error.Protocol { msg: "unknown input event kind" }
     }
     InputPacket {

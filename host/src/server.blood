@@ -650,6 +650,8 @@ priv fn media_streamer_loop(
     let seq: u32 = 1u32
     let frame_id: u32 = 1u32
     let next_frame_due_us: u64 = 0u64
+    let static_streak: u32 = 0u32
+    let static_refined: bool = true
 
     while running.load(std.sync.Ordering.Relaxed) {
         let (active, sess_id, cli_ip, cli_port, udp_key, fps, codec, acodec, full_range, fec_pct) = shared_state.with { st =>
@@ -752,14 +754,39 @@ priv fn media_streamer_loop(
                 flags = flags | geyser_core.protocol.FLAG_HDR
             }
 
+            // Build-to-Lossless static-frame refinement: when motion settles (e.g. scrolling stops
+            // in an IDE or browser), trigger one crisp refinement keyframe ~150ms later.
+            if is_key_out[0] != 0u32 {
+                static_streak = 0u32
+                static_refined = true
+            } else if enc_len > 22000 {
+                static_streak = 0u32
+                static_refined = false
+            } else if enc_len < 12000 {
+                static_streak += 1u32
+                let settle_frames = if fps >= 30u32 { fps / 6u32 } else { 10u32 }
+                if !static_refined && static_streak >= settle_frames {
+                    static_refined = true
+                    geyser_host.native.HostHal.video_force_keyframe()
+                }
+            }
+
+            // Clamp UDP shard size to 1080B on Tailscale (100.64.0.0/10) or WAN links to avoid WireGuard fragmentation
+            let shard_mtu = if is_wan_or_tailscale(cli_ip) {
+                geyser_core.media.WAN_SAFE_SHARD_DATA
+            } else {
+                geyser_core.media.MAX_SHARD_DATA
+            }
+
             let maybe_pf: Option<geyser_core.media.PacketizedFrame> = try {
-                let pf = geyser_core.media.packetize_video_frame(
+                let pf = geyser_core.media.packetize_video_frame_mtu(
                     gf,
                     frame_id,
                     enc_buf.view_of()[0..enc_len.to_u64()],
                     flags,
                     ts,
                     fec_pct,
+                    shard_mtu,
                 )?
                 .Some(move pf)
             } catch {
@@ -1006,5 +1033,26 @@ priv fn dispatch_input_packet(p: geyser_core.input.InputPacket) needs { geyser_h
         )
     } else if p.kind == geyser_core.input.EVT_RELEASE_ALL {
         geyser_host.native.HostHal.inject_release_all()
+    } else if p.kind == geyser_core.input.EVT_KEY_STATE_SYNC {
+        // Mosh SSP idempotent input sync: if client confirms 0 held keys & 0 held mouse buttons,
+        // ensure no dropped KeyUp/MouseUp packet left a stuck key on the host.
+        if p.a == 0u32 && p.b == 0u32 && p.c == 0u32 {
+            geyser_host.native.HostHal.inject_release_all()
+        }
     }
+}
+
+priv fn is_wan_or_tailscale(ip: std.sys.Ipv4Addr) -> bool {
+    let b = ip.bits()
+    let o0 = (b >> 24u32) & 0xFFu32
+    let o1 = (b >> 16u32) & 0xFFu32
+    // Tailscale / CGNAT 100.64.0.0/10 -> always clamp for WireGuard 1280B MTU
+    if o0 == 100u32 && o1 >= 64u32 && o1 <= 127u32 {
+        return true
+    }
+    // Loopback or RFC1918 LAN -> full 1350B LAN MTU
+    if o0 == 127u32 || o0 == 10u32 || (o0 == 192u32 && o1 == 168u32) || (o0 == 172u32 && o1 >= 16u32 && o1 <= 31u32) {
+        return false
+    }
+    true
 }

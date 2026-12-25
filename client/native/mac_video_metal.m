@@ -10,6 +10,7 @@
 #import <Foundation/Foundation.h>
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
+#import <QuartzCore/QuartzCore.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <CoreVideo/CoreVideo.h>
 #import <CoreMedia/CoreMedia.h>
@@ -60,7 +61,24 @@ static NSString *const kEmbeddedMetalSource = @""
 "    return clamp(float3(yv + 1.5748*uv.y, yv - 0.187324*uv.x - 0.468124*uv.y, yv + 1.8556*uv.x), 0.0, 1.0);\n"
 "}\n"
 "static inline float3 sample_vid(texture2d<float> tY, texture2d<float> tUV, sampler s, float2 uv, constant StreamUniforms &u) {\n"
-"    return yuv_to_rgb(tY.sample(s, uv).r, tUV.sample(s, uv).rg, u.fullRange, u.isHdrPq);\n"
+"    float y = tY.sample(s, uv).r;\n"
+"    float2 cbcr;\n"
+"    if (u.sharpen != 0) {\n"
+"        float2 px = 1.0 / max(u.texSize, float2(1.0));\n"
+"        float yN = tY.sample(s, uv + float2(0.0, -px.y)).r;\n"
+"        float yS = tY.sample(s, uv + float2(0.0,  px.y)).r;\n"
+"        float yW = tY.sample(s, uv + float2(-px.x, 0.0)).r;\n"
+"        float yE = tY.sample(s, uv + float2( px.x, 0.0)).r;\n"
+"        float wC = 1.25;\n"
+"        float wN = 1.0 / (abs(yN - y) * 18.0 + 0.35);\n"
+"        float wS = 1.0 / (abs(yS - y) * 18.0 + 0.35);\n"
+"        float wW = 1.0 / (abs(yW - y) * 18.0 + 0.35);\n"
+"        float wE = 1.0 / (abs(yE - y) * 18.0 + 0.35);\n"
+"        cbcr = (tUV.sample(s, uv).rg * wC + tUV.sample(s, uv + float2(0.0, -px.y)).rg * wN + tUV.sample(s, uv + float2(0.0, px.y)).rg * wS + tUV.sample(s, uv + float2(-px.x, 0.0)).rg * wW + tUV.sample(s, uv + float2(px.x, 0.0)).rg * wE) / (wC + wN + wS + wW + wE);\n"
+"    } else {\n"
+"        cbcr = tUV.sample(s, uv).rg;\n"
+"    }\n"
+"    return yuv_to_rgb(y, cbcr, u.fullRange, u.isHdrPq);\n"
 "}\n"
 "fragment float4 geyser_fragment(VertexOut in [[stage_in]], texture2d<float> tY [[texture(0)]], texture2d<float> tUV [[texture(1)]], constant StreamUniforms &u [[buffer(0)]]) {\n"
 "    if (in.uv.x < 0.0 || in.uv.x > 1.0 || in.uv.y < 0.0 || in.uv.y > 1.0) return float4(0.0, 0.0, 0.0, 1.0);\n"
@@ -105,6 +123,34 @@ static id<MTLRenderPipelineState> g_pipeline_hdr = nil;
 static CVMetalTextureCacheRef g_tex_cache = NULL;
 static CAMetalLayer *__weak g_metal_layer = nil;
 static NSLock *g_metal_lock = nil;
+static CVPixelBufferRef g_pending_pb = NULL;
+static _Atomic int32_t g_pending_dirty = 0;
+
+API_AVAILABLE(macos(14.0))
+@interface GeyserMetalDisplayLinkDelegate : NSObject <CAMetalDisplayLinkDelegate>
+@end
+
+static id g_display_link = nil;
+static id g_display_link_delegate = nil;
+
+static void render_pb_to_drawable_locked(CVPixelBufferRef pb, CAMetalLayer *layer, id<CAMetalDrawable> drawable);
+
+@implementation GeyserMetalDisplayLinkDelegate
+- (void)metalDisplayLink:(CAMetalDisplayLink *)link needsUpdate:(CAMetalDisplayLinkUpdate *)update API_AVAILABLE(macos(14.0)) {
+    (void)link;
+    if (!atomic_exchange(&g_pending_dirty, 0)) return;
+    if (!g_metal_lock) return;
+    [g_metal_lock lock];
+    CVPixelBufferRef pb = g_pending_pb;
+    if (pb) CVPixelBufferRetain(pb);
+    CAMetalLayer *layer = g_metal_layer;
+    if (pb && layer && update.drawable) {
+        render_pb_to_drawable_locked(pb, layer, update.drawable);
+    }
+    [g_metal_lock unlock];
+    if (pb) CVPixelBufferRelease(pb);
+}
+@end
 
 // VideoToolbox decoder globals
 static VTDecompressionSessionRef g_vt_dec = NULL;
@@ -174,22 +220,42 @@ void geyser_cli_metal_attach_layer(void *layer_ptr, int32_t hdr_enabled) {
             if (cs) { layer.colorspace = cs; CGColorSpaceRelease(cs); }
         }
         g_metal_layer = layer;
+        if (@available(macOS 14.0, *)) {
+            if (g_display_link) {
+                [(CAMetalDisplayLink *)g_display_link invalidate];
+                g_display_link = nil;
+            }
+            GeyserMetalDisplayLinkDelegate *del = [[GeyserMetalDisplayLinkDelegate alloc] init];
+            CAMetalDisplayLink *dl = [[CAMetalDisplayLink alloc] initWithMetalLayer:layer];
+            dl.delegate = del;
+            dl.preferredFrameLatency = 1.0f;
+            dl.preferredFrameRateRange = CAFrameRateRangeMake(60.0f, 120.0f, 120.0f);
+            [dl addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+            g_display_link_delegate = del;
+            g_display_link = dl;
+        }
     } else {
+        if (@available(macOS 14.0, *)) {
+            if (g_display_link) {
+                [(CAMetalDisplayLink *)g_display_link invalidate];
+                g_display_link = nil;
+                g_display_link_delegate = nil;
+            }
+        }
+        if (g_pending_pb) {
+            CVPixelBufferRelease(g_pending_pb);
+            g_pending_pb = NULL;
+        }
+        atomic_store(&g_pending_dirty, 0);
         g_metal_layer = nil;
     }
     [g_metal_lock unlock];
 }
 
-static void present_pixel_buffer_metal(CVPixelBufferRef pb) {
-    if (!pb || !g_metal_lock) return;
-    [g_metal_lock lock];
-    CAMetalLayer *layer = g_metal_layer;
+static void render_pb_to_drawable_locked(CVPixelBufferRef pb, CAMetalLayer *layer, id<CAMetalDrawable> drawable) {
     id<MTLCommandQueue> queue = g_mtl_queue;
     CVMetalTextureCacheRef cache = g_tex_cache;
-    if (!layer || !queue || !cache) {
-        [g_metal_lock unlock];
-        return;
-    }
+    if (!pb || !layer || !drawable || !queue || !cache) return;
 
     size_t vw = CVPixelBufferGetWidth(pb);
     size_t vh = CVPixelBufferGetHeight(pb);
@@ -215,57 +281,78 @@ static void present_pixel_buffer_metal(CVPixelBufferRef pb) {
 
     if (r1 == kCVReturnSuccess && r2 == kCVReturnSuccess && cvY && cvUV) {
         @autoreleasepool {
-            id<CAMetalDrawable> drawable = [layer nextDrawable];
-            if (drawable) {
-                id<MTLTexture> texY = CVMetalTextureGetTexture(cvY);
-                id<MTLTexture> texUV = CVMetalTextureGetTexture(cvUV);
+            id<MTLTexture> texY = CVMetalTextureGetTexture(cvY);
+            id<MTLTexture> texUV = CVMetalTextureGetTexture(cvUV);
 
-                CGSize dsz = layer.drawableSize;
-                float dw = (float)(dsz.width > 0 ? dsz.width : vw);
-                float dh = (float)(dsz.height > 0 ? dsz.height : vh);
-                float vidAspect = (float)vw / (float)(vh > 0 ? vh : 1);
-                float dstAspect = dw / (dh > 0 ? dh : 1.0f);
+            CGSize dsz = layer.drawableSize;
+            float dw = (float)(dsz.width > 0 ? dsz.width : vw);
+            float dh = (float)(dsz.height > 0 ? dsz.height : vh);
+            float vidAspect = (float)vw / (float)(vh > 0 ? vh : 1);
+            float dstAspect = dw / (dh > 0 ? dh : 1.0f);
 
-                StreamUniforms u;
-                if (vidAspect > dstAspect) {
-                    u.scale[0] = 1.0f;
-                    u.scale[1] = dstAspect / vidAspect;
-                } else {
-                    u.scale[0] = vidAspect / dstAspect;
-                    u.scale[1] = 1.0f;
-                }
-                u.texSize[0] = (float)vw;
-                u.texSize[1] = (float)vh;
-                u.fullRange = isFull ? 1 : 0;
-                u.isHdrPq = (atomic_load(&g_dec_hdr) && is10bit) ? 1 : 0;
-                u.sharpen = atomic_load(&g_dec_sharpen);
-                u.edrHeadroom = 2.0f;
-
-                MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
-                rpd.colorAttachments[0].texture = drawable.texture;
-                rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
-                rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
-                rpd.colorAttachments[0].clearColor = MTLClearColorMake(0.02, 0.02, 0.03, 1.0);
-
-                id<MTLCommandBuffer> cmd = [queue commandBuffer];
-                id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
-                id<MTLRenderPipelineState> pso = (layer.pixelFormat == MTLPixelFormatRGBA16Float) ? g_pipeline_hdr : g_pipeline_sdr;
-                if (pso) {
-                    [enc setRenderPipelineState:pso];
-                    [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
-                    [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
-                    [enc setFragmentTexture:texY atIndex:0];
-                    [enc setFragmentTexture:texUV atIndex:1];
-                    [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-                }
-                [enc endEncoding];
-                [cmd presentDrawable:drawable];
-                [cmd commit];
+            StreamUniforms u;
+            if (vidAspect > dstAspect) {
+                u.scale[0] = 1.0f;
+                u.scale[1] = dstAspect / vidAspect;
+            } else {
+                u.scale[0] = vidAspect / dstAspect;
+                u.scale[1] = 1.0f;
             }
+            u.texSize[0] = (float)vw;
+            u.texSize[1] = (float)vh;
+            u.fullRange = isFull ? 1 : 0;
+            u.isHdrPq = (atomic_load(&g_dec_hdr) && is10bit) ? 1 : 0;
+            u.sharpen = atomic_load(&g_dec_sharpen);
+            u.edrHeadroom = 2.0f;
+
+            MTLRenderPassDescriptor *rpd = [MTLRenderPassDescriptor renderPassDescriptor];
+            rpd.colorAttachments[0].texture = drawable.texture;
+            rpd.colorAttachments[0].loadAction = MTLLoadActionClear;
+            rpd.colorAttachments[0].storeAction = MTLStoreActionStore;
+            rpd.colorAttachments[0].clearColor = MTLClearColorMake(0.02, 0.02, 0.03, 1.0);
+
+            id<MTLCommandBuffer> cmd = [queue commandBuffer];
+            id<MTLRenderCommandEncoder> enc = [cmd renderCommandEncoderWithDescriptor:rpd];
+            id<MTLRenderPipelineState> pso = (layer.pixelFormat == MTLPixelFormatRGBA16Float) ? g_pipeline_hdr : g_pipeline_sdr;
+            if (pso) {
+                [enc setRenderPipelineState:pso];
+                [enc setVertexBytes:&u length:sizeof(u) atIndex:0];
+                [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
+                [enc setFragmentTexture:texY atIndex:0];
+                [enc setFragmentTexture:texUV atIndex:1];
+                [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            }
+            [enc endEncoding];
+            [cmd presentDrawable:drawable];
+            [cmd commit];
         }
     }
     if (cvY) CFRelease(cvY);
     if (cvUV) CFRelease(cvUV);
+}
+
+static void present_pixel_buffer_metal(CVPixelBufferRef pb) {
+    if (!pb || !g_metal_lock) return;
+    [g_metal_lock lock];
+    CAMetalLayer *layer = g_metal_layer;
+    if (!layer) {
+        [g_metal_lock unlock];
+        return;
+    }
+    atomic_store(&g_present_w, (uint32_t)CVPixelBufferGetWidth(pb));
+    atomic_store(&g_present_h, (uint32_t)CVPixelBufferGetHeight(pb));
+
+    if (g_display_link != nil) {
+        // Age-of-Information latest-frame handoff to CAMetalDisplayLink (zero decode-thread stall!)
+        if (g_pending_pb) CVPixelBufferRelease(g_pending_pb);
+        g_pending_pb = (CVPixelBufferRef)CVPixelBufferRetain(pb);
+        atomic_store(&g_pending_dirty, 1);
+    } else {
+        @autoreleasepool {
+            id<CAMetalDrawable> drawable = [layer nextDrawable];
+            if (drawable) render_pb_to_drawable_locked(pb, layer, drawable);
+        }
+    }
     [g_metal_lock unlock];
 }
 
@@ -595,4 +682,47 @@ int32_t geyser_cli_native_display_mode(uint32_t *out_w, uint32_t *out_h, uint32_
     if (out_h) *out_h = h;
     if (out_hz) *out_hz = hz;
     return 0;
+}
+
+int32_t geyser_cli_probe_network_health(uint8_t *out_json, size_t cap) {
+    if (!out_json || cap < 64) return 0;
+    BOOL awdl_up = NO;
+    BOOL has_tailscale = NO;
+    BOOL has_bridge = NO;
+    char primary_if[32] = "en0";
+
+    struct ifaddrs *ifap = NULL;
+    if (getifaddrs(&ifap) == 0 && ifap) {
+        for (struct ifaddrs *ifa = ifap; ifa != NULL; ifa = ifa->ifa_next) {
+            if (!ifa->ifa_name) continue;
+            unsigned int f = ifa->ifa_flags;
+            if (strcmp(ifa->ifa_name, "awdl0") == 0) {
+                if ((f & IFF_UP) && (f & IFF_RUNNING)) awdl_up = YES;
+            }
+            if (strncmp(ifa->ifa_name, "bridge", 6) == 0 && (f & IFF_UP) && (f & IFF_RUNNING)) {
+                has_bridge = YES;
+            }
+            if (ifa->ifa_addr && ifa->ifa_addr->sa_family == AF_INET && (f & IFF_UP) && !(f & IFF_LOOPBACK)) {
+                struct sockaddr_in *sa = (struct sockaddr_in *)ifa->ifa_addr;
+                uint32_t ip = ntohl(sa->sin_addr.s_addr);
+                uint8_t o0 = (uint8_t)(ip >> 24);
+                uint8_t o1 = (uint8_t)((ip >> 16) & 0xFF);
+                if (o0 == 100 && o1 >= 64 && o1 <= 127) {
+                    has_tailscale = YES;
+                } else if (strncmp(ifa->ifa_name, "en", 2) == 0) {
+                    strncpy(primary_if, ifa->ifa_name, sizeof(primary_if) - 1);
+                    primary_if[sizeof(primary_if) - 1] = '\0';
+                }
+            }
+        }
+        freeifaddrs(ifap);
+    }
+
+    int n = snprintf((char *)out_json, cap,
+        "{\"awdl_active\":%s,\"tailscale_active\":%s,\"thunderbolt_bridge\":%s,\"primary_if\":\"%s\"}",
+        awdl_up ? "true" : "false",
+        has_tailscale ? "true" : "false",
+        has_bridge ? "true" : "false",
+        primary_if);
+    return (n > 0 && (size_t)n < cap) ? n : 0;
 }

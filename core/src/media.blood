@@ -4,6 +4,7 @@ namespace geyser_core.media
 /// jitter-tolerant FrameReassembler with GF(2^8) Reed-Solomon FEC recovery,
 /// and Annex-B H.264 / HEVC keyframe/parameter-set detector.
 pub const MAX_SHARD_DATA: u64 = 1350u64 // Leaves headroom for 32B header + 16B AEAD tag + 28B IP/UDP inside 1500B MTU
+pub const WAN_SAFE_SHARD_DATA: u64 = 1080u64 // Zero-fragmentation shard size for Tailscale/WireGuard 1280B MTU
 pub const REASSEMBLER_SLOTS: u64 = 8u64 // Handles out-of-order Wi-Fi frames smoothly without blocking
 
 @derive(Copy, Eq)
@@ -56,6 +57,20 @@ pub fn packetize_video_frame(
     timestamp_us: u64,
     fec_percent: u8,
 ) -> PacketizedFrame fails { geyser_core.protocol.Error } {
+    packetize_video_frame_mtu(gf, frame_id, annex_b, flags, timestamp_us, fec_percent, MAX_SHARD_DATA)?
+}
+
+/// Tooth-inspired (NSDI '25) frame-size-aware FEC packetizer with configurable MTU shard ceiling
+/// (1350B on LAN, 1080B on Tailscale/WireGuard WAN links to avoid IP fragmentation).
+pub fn packetize_video_frame_mtu(
+    gf: geyser_core.fec.Gf256,
+    frame_id: u32,
+    annex_b: [u8],
+    flags: u8,
+    timestamp_us: u64,
+    fec_percent: u8,
+    max_shard_bytes: u64,
+) -> PacketizedFrame fails { geyser_core.protocol.Error } {
     if annex_b.is_empty() {
         fail geyser_core.protocol.Error.Protocol { msg: "cannot packetize empty video frame" }
     }
@@ -63,8 +78,8 @@ pub fn packetize_video_frame(
     let logical_len = 4u64 + annex_b.len()
     let max_data_shards: u64 = 195u64 // Leaves headroom for up to 60 parity shards within GF(2^8) 255 limit (~263KB unfragmented!)
 
-    // Choose shard size <= MAX_SHARD_DATA (if huge IDR exceeds 180*1120=201KB, split into larger shard_len or cap cleanly)
-    let shard_len = MAX_SHARD_DATA
+    // Choose shard size <= max_shard_bytes (if huge IDR exceeds limit, enlarge shard_len cleanly)
+    let shard_len = if max_shard_bytes >= 512u64 { max_shard_bytes } else { MAX_SHARD_DATA }
     let data_shards = (logical_len + shard_len - 1u64) / shard_len
     if data_shards == 1u64 {
         // Exact size for small P-frames to save bandwidth
@@ -79,14 +94,28 @@ pub fn packetize_video_frame(
         fail geyser_core.protocol.Error.Protocol { msg: "encoded frame exceeds maximum packetizable size" }
     }
 
-    // Boost FEC automatically on keyframes so an IDR never drops and stalls the GOP!
-    let eff_fec = if (flags & geyser_core.protocol.FLAG_KEYFRAME) != 0u8 {
-        let boosted = fec_percent.to_u64() + 10u64
-        if boosted > 40u64 { 40u8 } else { boosted.to_u8() }
+    // Frame-size-aware FEC (Tooth, NSDI '25):
+    //   - Keyframes get boosted parity (capped at 35%) so an IDR never drops and stalls the GOP
+    //   - Tiny P-frames (<= 3 shards) use minimal 1-shard parity to avoid wasting Wi-Fi airtime
+    //   - Medium/large P-frames scale smoothly with fec_percent
+    let is_key = (flags & geyser_core.protocol.FLAG_KEYFRAME) != 0u8
+    let eff_fec: u8 = if fec_percent == 0u8 {
+        0u8
+    } else if is_key {
+        let boosted = fec_percent.to_u64() + 8u64
+        if boosted > 35u64 { 35u8 } else { boosted.to_u8() }
+    } else if data_shards <= 3u64 {
+        if fec_percent > 20u8 { 20u8 } else { fec_percent }
     } else {
         fec_percent
     }
-    let parity_shards = geyser_core.fec.parity_count_for(data_shards, eff_fec)
+    let parity_shards = if eff_fec == 0u8 {
+        0u64
+    } else if !is_key && data_shards <= 3u64 {
+        1u64
+    } else {
+        geyser_core.fec.parity_count_for(data_shards, eff_fec)
+    }
     let total_shards = data_shards + parity_shards
 
     let flat: Vec<u8> = Vec.with_capacity<u8>(total_shards * shard_len)

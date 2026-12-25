@@ -348,7 +348,7 @@ int32_t geyser_host_video_start(uint32_t width, uint32_t height, uint32_t fps,
     VTSessionSetProperty(g_vt_session, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
     VTSessionSetProperty(g_vt_session, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
     VTSessionSetProperty(g_vt_session, kVTCompressionPropertyKey_ExpectedFrameRate, (__bridge CFNumberRef)@(g_fps));
-    VTSessionSetProperty(g_vt_session, kVTCompressionPropertyKey_MaxKeyFrameInterval, (__bridge CFNumberRef)@(g_fps * 2));
+    VTSessionSetProperty(g_vt_session, kVTCompressionPropertyKey_MaxKeyFrameInterval, (__bridge CFNumberRef)@(g_fps * 5));
     int64_t bps = (int64_t)g_bitrate_kbps * 1000LL;
     VTSessionSetProperty(g_vt_session, kVTCompressionPropertyKey_AverageBitRate, (__bridge CFNumberRef)@(bps));
     if (g_codec >= 2) {
