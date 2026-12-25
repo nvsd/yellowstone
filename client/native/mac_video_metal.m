@@ -21,6 +21,8 @@
 #import <sys/socket.h>
 #import <netinet/in.h>
 #import <netinet/tcp.h>
+#import <ifaddrs.h>
+#import <net/if.h>
 #import <stdatomic.h>
 #import <string.h>
 
@@ -534,5 +536,54 @@ int32_t geyser_cli_tune_tcp_socket(int32_t fd) {
 
 int32_t geyser_cli_set_udp_broadcast(int32_t fd, int32_t enable) {
     setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &enable, sizeof(enable));
+    return 0;
+}
+
+int32_t geyser_cli_list_broadcast_addrs(uint32_t *out_ips_be, uint32_t max_count) {
+    if (!out_ips_be || max_count == 0) return 0;
+    struct ifaddrs *ifap = NULL;
+    if (getifaddrs(&ifap) != 0 || !ifap) return 0;
+
+    uint32_t count = 0;
+    for (struct ifaddrs *ifa = ifap; ifa != NULL && count < max_count; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET) continue;
+        unsigned int flags = ifa->ifa_flags;
+        if (!(flags & IFF_UP) || (flags & IFF_LOOPBACK) || !(flags & IFF_BROADCAST)) continue;
+        if (!ifa->ifa_broadaddr || ifa->ifa_broadaddr->sa_family != AF_INET) continue;
+
+        struct sockaddr_in *baddr = (struct sockaddr_in *)ifa->ifa_broadaddr;
+        uint32_t ip_be = ntohl(baddr->sin_addr.s_addr);
+        if (ip_be == 0 || ip_be == 0xFFFFFFFFu) continue;
+
+        int dup = 0;
+        for (uint32_t i = 0; i < count; i++) {
+            if (out_ips_be[i] == ip_be) { dup = 1; break; }
+        }
+        if (!dup) {
+            out_ips_be[count++] = ip_be;
+        }
+    }
+    freeifaddrs(ifap);
+    return (int32_t)count;
+}
+
+int32_t geyser_cli_native_display_mode(uint32_t *out_w, uint32_t *out_h, uint32_t *out_hz) {
+    uint32_t w = 2560, h = 1600, hz = 120;
+    CGDirectDisplayID disp = CGMainDisplayID();
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(disp);
+    if (mode) {
+        size_t pw = CGDisplayModeGetPixelWidth(mode);
+        size_t ph = CGDisplayModeGetPixelHeight(mode);
+        double rr = CGDisplayModeGetRefreshRate(mode);
+        if (pw >= 640 && ph >= 480) {
+            w = (uint32_t)(pw & ~1u);
+            h = (uint32_t)(ph & ~1u);
+        }
+        if (rr >= 30.0) hz = (uint32_t)llround(rr);
+        CGDisplayModeRelease(mode);
+    }
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+    if (out_hz) *out_hz = hz;
     return 0;
 }

@@ -13,7 +13,10 @@ priv struct ActiveTarget {
     pub port: u16 = 47984u16
     pub pin: str = ""
     pub mac_native_keys: bool = false
-    pub stream_cfg: geyser_core.protocol.StreamConfig = geyser_core.protocol.StreamConfig {}
+    pub lock_bitrate: bool = true
+    pub stream_cfg: geyser_core.protocol.StreamConfig = geyser_core.protocol.StreamConfig {
+        bitrate_kbps: 150000u32
+    }
 }
 
 pub fn main() -> u8 {
@@ -83,8 +86,19 @@ Options:
 
         let running = std.sync.Atomic.new(true)
         let stream_stop = std.sync.Atomic.new(false)
+        let nw: [u32; 1] = [2560u32]
+        let nh: [u32; 1] = [1600u32]
+        let nhz: [u32; 1] = [120u32]
+        let _ = geyser_client.native.ClientHal.native_display_mode(mut nw, mut nh, mut nhz)
         let target_mtx = std.sync.Mutex.new(ActiveTarget {
             pin: auto_pin.clone()
+            lock_bitrate: true
+            stream_cfg: geyser_core.protocol.StreamConfig {
+                width: nw[0]
+                height: nh[0]
+                fps: nhz[0]
+                bitrate_kbps: 150000u32
+            }
         })
 
         scope {
@@ -112,16 +126,17 @@ priv fn gui_controller_worker(
     stream_stop: std.sync.Atomic<bool>,
 ) -> () needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, geyser_client.native.ClientHal } {
     // 1. Initial LAN scan for Geyser Windows/macOS hosts
-    let hosts = geyser_client.session.discover_lan_hosts(450u64)
-    let hosts_json = std.json.encode(hosts)
-    geyser_client.native.ClientHal.ui_set_hosts_json(hosts_json)
+    let hosts = geyser_client.session.discover_lan_hosts(600u64)
+    let last_hosts_json = std.json.encode(hosts)
+    geyser_client.native.ClientHal.ui_set_hosts_json(last_hosts_json)
     if hosts.len() > 0u64 {
         geyser_client.native.ClientHal.ui_set_connection_state(0, "Found ${hosts.len()} host(s) on LAN")
     } else {
-        geyser_client.native.ClientHal.ui_set_connection_state(0, "Ready · Click '+ Connect / Pair'")
+        geyser_client.native.ClientHal.ui_set_connection_state(0, "Scanning LAN for Geyser hosts…")
     }
 
-    // Auto-connect if requested via CLI OR if a local demo host is discovered
+    // Auto-connect if requested via CLI OR if a LAN host is discovered
+    let auto_connected = false
     let initial_addr = if !auto_connect.is_empty() {
         auto_connect.clone()
     } else if hosts.len() > 0u64 {
@@ -130,19 +145,21 @@ priv fn gui_controller_worker(
         ""
     }
     if !initial_addr.is_empty() {
+        auto_connected = true
         connect_and_load_library(initial_addr, auto_pin, state_dir, target_mtx)
         if auto_stream {
             launch_stream_for_app(0u32, state_dir, target_mtx, stream_stop)
         }
     }
 
-    // 2. Poll UI commands from Cocoa front-end
+    // 2. Poll UI commands from Cocoa front-end + continuous background LAN discovery
     let cmd_kind: [u32; 1] = [0u32]
     let cmd_u32: [u32; 1] = [0u32]
     let s1_buf: [u8; 256] = [0u8; 256]
     let s1_len: [u32; 1] = [0u32]
     let s2_buf: [u8; 256] = [0u8; 256]
     let s2_len: [u32; 1] = [0u32]
+    let last_bg_scan_us: u64 = geyser_core.protocol.now_us()
 
     while running.load(std.sync.Ordering.Relaxed) {
         let got = geyser_client.native.ClientHal.ui_pop_command(
@@ -157,6 +174,7 @@ priv fn gui_controller_worker(
 
             if k == 1u32 {
                 // Connect / Pair Host
+                auto_connected = true
                 connect_and_load_library(str1, str2, state_dir, target_mtx)
             } else if k == 2u32 {
                 // Play / Stream Desktop or Steam Game
@@ -167,10 +185,12 @@ priv fn gui_controller_worker(
             } else if k == 4u32 {
                 // Rescan LAN
                 geyser_client.native.ClientHal.ui_set_connection_state(0, "Scanning LAN…")
-                let found = geyser_client.session.discover_lan_hosts(500u64)
+                let found = geyser_client.session.discover_lan_hosts(600u64)
                 let j = std.json.encode(found)
+                last_hosts_json = j.clone()
                 geyser_client.native.ClientHal.ui_set_hosts_json(j)
                 geyser_client.native.ClientHal.ui_set_connection_state(0, "Found ${found.len()} host(s)")
+                last_bg_scan_us = geyser_core.protocol.now_us()
             } else if k == 5u32 {
                 // Wake-on-LAN
                 try {
@@ -188,11 +208,14 @@ priv fn gui_controller_worker(
                     std.json.Bad { .. } => .None
                 }
                 if decoded is .Some(sc) {
+                    let flags_u32 = cmd_u32[0]
                     target_mtx.with { mut t =>
                         t.stream_cfg = sc
-                        t.mac_native_keys = cmd_u32[0] != 0u32
+                        t.mac_native_keys = (flags_u32 & 1u32) != 0u32
+                        t.lock_bitrate = (flags_u32 & 2u32) != 0u32
                     }
-                    geyser_client.native.ClientHal.ui_set_connection_state(1, "Settings saved (${sc.width}×${sc.height} @ ${sc.fps}Hz)")
+                    let mbps = sc.bitrate_kbps / 1000u32
+                    geyser_client.native.ClientHal.ui_set_connection_state(1, "Settings saved (${sc.width}×${sc.height} @ ${sc.fps}Hz · ${mbps} Mbps)")
                 }
             } else if k == 7u32 {
                 // Quit
@@ -201,7 +224,23 @@ priv fn gui_controller_worker(
                 break
             }
         } else {
-            std.time.sleep(std.time.millis(25))
+            let now_us = geyser_core.protocol.now_us()
+            if now_us >= last_bg_scan_us + 2500000u64 {
+                last_bg_scan_us = now_us
+                let found = geyser_client.session.discover_lan_hosts(350u64)
+                let j = std.json.encode(found)
+                if j != last_hosts_json {
+                    last_hosts_json = j.clone()
+                    geyser_client.native.ClientHal.ui_set_hosts_json(j)
+                    if found.len() > 0u64 && !auto_connected {
+                        auto_connected = true
+                        let first_addr = "${found[0].ip}:${found[0].control_port}"
+                        connect_and_load_library(first_addr, auto_pin, state_dir, target_mtx)
+                    }
+                }
+            } else {
+                std.time.sleep(std.time.millis(25))
+            }
         }
     }
 }
@@ -256,10 +295,10 @@ priv fn launch_stream_for_app(
     target_mtx: std.sync.Mutex<ActiveTarget>,
     stream_stop: std.sync.Atomic<bool>,
 ) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, std.tasks.Tasks, geyser_client.native.ClientHal } {
-    let (ip_str, port, pin, mac_keys, scfg) = target_mtx.with { t =>
+    let (ip_str, port, pin, mac_keys, lock_br, scfg) = target_mtx.with { t =>
         let c = t.stream_cfg
         c.game_id = app_id
-        (t.ip_str.clone(), t.port, t.pin.clone(), t.mac_native_keys, c)
+        (t.ip_str.clone(), t.port, t.pin.clone(), t.mac_native_keys, t.lock_bitrate, c)
     }
     let ip = try { std.sys.Ipv4Addr.parse(ip_str)? } catch { std.Malformed { .. } => return }
     let pin_opt: Option<str> = if pin.is_empty() { .None } else { .Some(pin.clone()) }
@@ -273,6 +312,7 @@ priv fn launch_stream_for_app(
             pin_opt,
             scfg,
             mac_keys,
+            lock_br,
             true,
             0u64,
             state_dir,
@@ -323,7 +363,7 @@ priv fn run_cli_bench(
     }
     let pin_opt: Option<str> = if pin.is_empty() { .None } else { .Some(pin.clone()) }
     let res = try {
-        geyser_client.session.run_stream_session(ip, port, pin_opt, scfg, false, false, target_frames, state_dir, stop)?
+        geyser_client.session.run_stream_session(ip, port, pin_opt, scfg, false, true, false, target_frames, state_dir, stop)?
     } catch {
         geyser_core.protocol.Error.Io { msg } => {
             std.sys.Stdio.eprintln("bench io error: $msg")

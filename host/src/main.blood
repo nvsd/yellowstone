@@ -11,11 +11,14 @@ pub fn main() -> u8 {
             let a = args[i]
             if a == "--auto-pair" {
                 cfg.auto_pair = true
+            } else if a == "--require-pin" {
+                cfg.auto_pair = false
             } else if a == "--diagnose-steam" {
                 diagnose_only = true
             } else if a == "--pin" && i + 1u64 < args.len() {
                 i += 1u64
                 cfg.pin_override = args[i].clone()
+                cfg.auto_pair = false
             } else if a == "--port" && i + 1u64 < args.len() {
                 i += 1u64
                 let p = try { std.num.parse_u64(args[i])? } catch { std.Malformed { .. } | std.Overflow { .. } => 47984u64 }

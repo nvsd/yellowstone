@@ -13,7 +13,7 @@ pub struct HostRunConfig {
     pub input_port: u16 = 47986u16
     pub discovery_port: u16 = 47987u16
     pub pin_override: str = ""
-    pub auto_pair: bool = false
+    pub auto_pair: bool = true
     pub state_dir: str = ""
     pub capture_mode: u32 = 0u32
 }
@@ -149,6 +149,7 @@ pub fn run_host(cfg: HostRunConfig) -> u8
     let os_str = geyser_host.native.os_name()
     let mac = geyser_host.native.mac_address()
 
+    let pin_display = if cfg.auto_pair { "Disabled (open LAN auto-pair)" } else { pin.clone() }
     let banner = """
 ====================================================================
   GEYSER NATIVE STEAM STREAMING HOST (Blood v0.1)
@@ -159,11 +160,11 @@ pub fn run_host(cfg: HostRunConfig) -> u8
   MAC (WoL)   : $mac
   Steam Path  : $steam_root
   Ports       : TCP Control :${cfg.control_port} | UDP Media :${cfg.media_port} | UDP Input :${cfg.input_port} | Discovery :${cfg.discovery_port}
-  Pairing PIN : $pin
+  Pairing     : $pin_display
 ====================================================================
 """
     try { std.sys.Stdio.write_out(banner)? } catch { std.sys.IoError { .. } => () }
-    let status_title = "Geyser Host | PIN: $pin | Ready"
+    let status_title = if cfg.auto_pair { "Geyser Host | Ready" } else { "Geyser Host | PIN: $pin | Ready" }
     geyser_host.native.HostHal.tray_status(status_title)
 
     let ctrl_listener = try {
@@ -182,7 +183,7 @@ pub fn run_host(cfg: HostRunConfig) -> u8
         std.sys.IoError { .. } => fail geyser_core.protocol.Error.Io { msg: "failed binding UDP media port" }
     }
     defer std.sys.Net.close_quiet(move media_sock)
-    let _ = geyser_host.native.HostHal.tune_udp_socket(media_sock.borrow().raw_fd(), 4194304, 1)
+    let _ = geyser_host.native.HostHal.tune_udp_socket(media_sock.borrow().raw_fd(), 8388608, 1)
     try { std.sys.Net.set_nonblocking(media_sock, true)? } catch { std.sys.IoError { .. } => () }
 
     let input_sock = try {
@@ -230,8 +231,35 @@ priv fn discovery_loop(
     let os_str = geyser_host.native.os_name()
     let gpu = geyser_host.native.gpu_name()
     let mac = geyser_host.native.mac_address()
+    let bcast_dst = std.sys.SocketAddr.v4(
+        std.sys.Ipv4Addr.from_octets([255u8, 255u8, 255u8, 255u8]),
+        cfg.discovery_port,
+    )
+    let last_announce_us: u64 = 0u64
 
     while running.load(std.sync.Ordering.Relaxed) {
+        let now_us = geyser_core.protocol.now_us()
+        if now_us >= last_announce_us + 2000000u64 {
+            last_announce_us = now_us
+            let active = shared_state.with { st => st.active }
+            let beacon = geyser_core.discovery.DiscoveryBeacon {
+                protocol_version: geyser_core.protocol.PROTOCOL_VERSION
+                host_id: identity.device_id.clone()
+                host_name: host_name.clone()
+                os: os_str.clone()
+                gpu_name: gpu.clone()
+                mac_address: mac.clone()
+                control_port: cfg.control_port
+                media_port: cfg.media_port
+                input_port: cfg.input_port
+                supports_hevc: true
+                supports_hdr: true
+                active_session: active
+            }
+            let raw = geyser_core.discovery.encode_beacon(beacon)
+            try { let _ = std.sys.Net.send_to(disc_sock, bcast_dst, raw.view_of())? } catch { std.sys.IoError { .. } => () }
+        }
+
         rx.clear()
         let got: Option<std.sys.DatagramInfo> = try {
             let info = std.sys.Net.recv_from(disc_sock, mut rx, 512u64)?
@@ -498,7 +526,7 @@ priv fn handle_client_connection(
         } else if msg.kind == "request_keyframe" {
             geyser_host.native.HostHal.video_force_keyframe()
         } else if msg.kind == "set_bitrate" {
-            if msg.bitrate_kbps >= 4000u32 && msg.bitrate_kbps <= 200000u32 {
+            if msg.bitrate_kbps >= 1000u32 {
                 geyser_host.native.HostHal.video_set_bitrate(msg.bitrate_kbps)
                 shared_state.with { mut st => st.bitrate_kbps = msg.bitrate_kbps }
             }
@@ -594,9 +622,9 @@ priv fn media_streamer_loop(
     geyser_host.native.HostHal.elevate_thread(1)
 
     let gf = geyser_core.fec.Gf256.new()
-    // Pre-allocate 1 MiB encoded frame staging buffer + 2KB UDP packet buffer (zero hot-path allocs!)
-    let enc_buf: Vec<u8> = Vec.with_capacity<u8>(1048576u64)
-    for _ in 0u64..1048576u64 { enc_buf.push(0u8) }
+    // Pre-allocate 4 MiB encoded frame staging buffer + 2KB UDP packet buffer (zero hot-path allocs!)
+    let enc_buf: Vec<u8> = Vec.with_capacity<u8>(4194304u64)
+    for _ in 0u64..4194304u64 { enc_buf.push(0u8) }
     let wire_buf = std.bytes.Bytes.with_capacity(2048u64)
     let audio_pcm: [i16; 480] = [0i16; 480] // 5ms @ 48kHz stereo
     let audio_encoded = std.bytes.Bytes.with_capacity(1024u64)
@@ -858,7 +886,7 @@ priv fn input_and_feedback_loop(
                             _ => .None
                         }
                         if maybe_fb is .Some(fb) {
-                            if fb.requested_bitrate_kbps >= 4000u32 && fb.requested_bitrate_kbps <= 200000u32 {
+                            if fb.requested_bitrate_kbps >= 1000u32 {
                                 geyser_host.native.HostHal.video_set_bitrate(fb.requested_bitrate_kbps)
                                 shared_state.with { mut st => st.bitrate_kbps = fb.requested_bitrate_kbps }
                             }

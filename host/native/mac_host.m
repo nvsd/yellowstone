@@ -647,7 +647,7 @@ int32_t geyser_host_match_display_mode(uint32_t req_w, uint32_t req_h, uint32_t 
     (void)enable_match;
     if (actual_w) *actual_w = (req_w >= 320 ? req_w : 1920) & ~1u;
     if (actual_h) *actual_h = (req_h >= 240 ? req_h : 1200) & ~1u;
-    if (actual_hz) *actual_hz = (req_hz >= 30 && req_hz <= 240) ? req_hz : 120;
+    if (actual_hz) *actual_hz = (req_hz >= 30) ? req_hz : 120;
     return 0;
 }
 

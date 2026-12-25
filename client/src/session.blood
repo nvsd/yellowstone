@@ -34,6 +34,35 @@ pub struct StreamBenchResult {
 }
 
 /// Broadcasts a Geyser discovery probe on LAN + localhost and collects responding hosts.
+priv fn send_discovery_probes(
+    sock: std.os.Fd,
+    probe: [u8],
+    if_bcasts: [u32; 16],
+    if_count: i32,
+) needs { std.sys.Net } {
+    let bcast = std.sys.SocketAddr.v4(
+        std.sys.Ipv4Addr.from_octets([255u8, 255u8, 255u8, 255u8]),
+        geyser_core.protocol.DEFAULT_DISCOVERY_PORT,
+    )
+    let lo = std.sys.SocketAddr.localhost(geyser_core.protocol.DEFAULT_DISCOVERY_PORT)
+    try { let _ = std.sys.Net.send_to(sock, bcast, probe)? } catch { std.sys.IoError { .. } => () }
+    if if_count > 0 {
+        for idx in 0u64..if_count.to_u64() {
+            let ip_u32 = if_bcasts[idx]
+            let o0 = ((ip_u32 >> 24u32) & 0xFFu32).to_u8()
+            let o1 = ((ip_u32 >> 16u32) & 0xFFu32).to_u8()
+            let o2 = ((ip_u32 >> 8u32) & 0xFFu32).to_u8()
+            let o3 = (ip_u32 & 0xFFu32).to_u8()
+            let dst = std.sys.SocketAddr.v4(
+                std.sys.Ipv4Addr.from_octets([o0, o1, o2, o3]),
+                geyser_core.protocol.DEFAULT_DISCOVERY_PORT,
+            )
+            try { let _ = std.sys.Net.send_to(sock, dst, probe)? } catch { std.sys.IoError { .. } => () }
+        }
+    }
+    try { let _ = std.sys.Net.send_to(sock, lo, probe)? } catch { std.sys.IoError { .. } => () }
+}
+
 pub fn discover_lan_hosts(timeout_ms: u64) -> Vec<DiscoveredHost>
     needs { std.sys.Net, std.sys.Clock, geyser_client.native.ClientHal }
 {
@@ -52,17 +81,24 @@ pub fn discover_lan_hosts(timeout_ms: u64) -> Vec<DiscoveredHost>
     try { std.sys.Net.set_nonblocking(sock, true)? } catch { std.sys.IoError { .. } => () }
 
     let probe = geyser_core.discovery.encode_probe()
-    let bcast = std.sys.SocketAddr.v4(
-        std.sys.Ipv4Addr.from_octets([255u8, 255u8, 255u8, 255u8]),
-        geyser_core.protocol.DEFAULT_DISCOVERY_PORT,
-    )
-    let lo = std.sys.SocketAddr.localhost(geyser_core.protocol.DEFAULT_DISCOVERY_PORT)
-    try { let _ = std.sys.Net.send_to(sock, bcast, probe.view_of())? } catch { std.sys.IoError { .. } => () }
-    try { let _ = std.sys.Net.send_to(sock, lo, probe.view_of())? } catch { std.sys.IoError { .. } => () }
 
-    let deadline = geyser_core.protocol.now_us() + timeout_ms * 1000u64
+    // Enumerate every active IPv4 interface's directed subnet broadcast (e.g. 192.168.1.255)
+    // so discovery works reliably across Wi-Fi, Ethernet, and multi-homed Macs.
+    let if_bcasts: [u32; 16] = [0u32; 16]
+    let if_count = geyser_client.native.ClientHal.list_broadcast_addrs(mut if_bcasts, 16u32)
+
+    let start_us = geyser_core.protocol.now_us()
+    let retry_us = start_us + (timeout_ms * 500u64)
+    let retried = false
+    send_discovery_probes(sock, probe.view_of(), if_bcasts, if_count)
+
+    let deadline = start_us + timeout_ms * 1000u64
     let rx = std.bytes.Bytes.with_capacity(2048u64)
     while geyser_core.protocol.now_us() < deadline {
+        if !retried && geyser_core.protocol.now_us() >= retry_us {
+            retried = true
+            send_discovery_probes(sock, probe.view_of(), if_bcasts, if_count)
+        }
         rx.clear()
         let got: Option<std.sys.DatagramInfo> = try {
             let info = std.sys.Net.recv_from(sock, mut rx, 2048u64)?
@@ -157,6 +193,7 @@ pub fn run_stream_session(
     pin: Option<str>,
     scfg: geyser_core.protocol.StreamConfig,
     mac_native_keys: bool,
+    lock_bitrate: bool,
     gui_mode: bool,
     max_frames: u64,
     state_dir: str,
@@ -184,14 +221,14 @@ pub fn run_stream_session(
         try { trusted.save(peers_path)? } catch { _ => () }
     }
 
-    // Bind local UDP media socket & tune to 4MB buffers + Apple WMM Video priority
+    // Bind local UDP media socket & tune to 8MB buffers + Apple WMM Video priority
     let media_sock = try {
         std.sys.bind_udp(std.sys.SocketAddr.unspecified(0u16))?
     } catch {
         std.sys.IoError { .. } => fail geyser_core.protocol.Error.Io { msg: "failed binding client UDP media socket" }
     }
     defer std.sys.Net.close_quiet(move media_sock)
-    let _ = geyser_client.native.ClientHal.tune_udp_socket(media_sock.borrow().raw_fd(), 4194304, 1)
+    let _ = geyser_client.native.ClientHal.tune_udp_socket(media_sock.borrow().raw_fd(), 8388608, 1)
     try { std.sys.Net.set_nonblocking(media_sock, true)? } catch { std.sys.IoError { .. } => () }
     let local_media_port = try {
         std.sys.Net.local_port(media_sock)?
@@ -303,6 +340,7 @@ pub fn run_stream_session(
             sinfo.video_codec,
             scfg.bitrate_kbps,
             scfg.fec_percent,
+            lock_bitrate,
             gui_mode,
             max_frames,
             stop_flag,
@@ -356,6 +394,7 @@ priv fn media_receiver_worker(
     video_codec: u8,
     max_bitrate_kbps: u32,
     base_fec: u8,
+    lock_bitrate: bool,
     gui_mode: bool,
     max_frames: u64,
     stop_flag: std.sync.Atomic<bool>,
@@ -367,11 +406,12 @@ priv fn media_receiver_worker(
     geyser_client.native.ClientHal.elevate_thread(1)
 
     let reasm = geyser_core.media.FrameReassembler.new()
-    let abr = geyser_core.congestion.AbrController.new(8000u32, max_bitrate_kbps, max_bitrate_kbps, base_fec)
+    let min_br = if lock_bitrate { max_bitrate_kbps } else { 8000u32 }
+    let abr = geyser_core.congestion.AbrController.new(min_br, max_bitrate_kbps, max_bitrate_kbps, base_fec)
     let pacer = geyser_core.congestion.FramePacer.new(target_fps)
 
-    let rx = std.bytes.Bytes.with_capacity(4096u64)
-    let plain = std.bytes.Bytes.with_capacity(4096u64)
+    let rx = std.bytes.Bytes.with_capacity(65536u64)
+    let plain = std.bytes.Bytes.with_capacity(65536u64)
     let tx_fb = std.bytes.Bytes.with_capacity(256u64)
     let audio_pcm: Vec<i16> = Vec.with_capacity<i16>(2048u64)
 
@@ -406,7 +446,7 @@ priv fn media_receiver_worker(
 
         rx.clear()
         let got: Option<std.sys.DatagramInfo> = try {
-            let info = std.sys.Net.recv_from(media_sock, mut rx, 4096u64)?
+            let info = std.sys.Net.recv_from(media_sock, mut rx, 65535u64)?
             .Some(info)
         } catch {
             std.sys.IoError { .. } => .None

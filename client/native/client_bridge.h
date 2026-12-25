@@ -13,6 +13,10 @@ void    geyser_cli_elevate_thread(int32_t realtime);
 int32_t geyser_cli_tune_udp_socket(int32_t fd, int32_t buf_bytes, int32_t dscp_video);
 int32_t geyser_cli_tune_tcp_socket(int32_t fd);
 int32_t geyser_cli_set_udp_broadcast(int32_t fd, int32_t enable);
+// Enumerates active IPv4 interface directed broadcast addresses (big-endian IPv4 u32).
+int32_t geyser_cli_list_broadcast_addrs(uint32_t *out_ips_be, uint32_t max_count);
+// Queries the primary macOS display's native pixel dimensions and max refresh rate.
+int32_t geyser_cli_native_display_mode(uint32_t *out_w, uint32_t *out_h, uint32_t *out_hz);
 
 // VideoToolbox Hardware Decoder (H.264 / HEVC / HEVC 10-bit HDR) + Zero-Copy Metal Renderer
 // codec: 1 = H.264, 2 = HEVC, 3 = HEVC 10-bit HDR

@@ -519,7 +519,10 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
 @property (nonatomic, strong) NSPopUpButton *fpsPopup;
 @property (nonatomic, strong) NSPopUpButton *codecPopup;
 @property (nonatomic, strong) NSSlider *bitrateSlider;
-@property (nonatomic, strong) NSTextField *bitrateLabel;
+@property (nonatomic, strong) NSTextField *bitrateField;
+@property (nonatomic, strong) NSSlider *fecSlider;
+@property (nonatomic, strong) NSTextField *fecLabel;
+@property (nonatomic, strong) NSButton *lockBitrateCheck;
 @property (nonatomic, strong) NSButton *casCheck;
 @property (nonatomic, strong) NSButton *matchDisplayCheck;
 @property (nonatomic, strong) NSButton *muteHostCheck;
@@ -635,7 +638,7 @@ static GeyserAppController *g_app_ctrl = nil;
     _sidebarHostsContainer.autoresizingMask = NSViewHeightSizable;
     [sidebar addSubview:_sidebarHostsContainer];
 
-    NSButton *addHostBtn = [NSButton buttonWithTitle:@"+ Connect / Pair Host…" target:self action:@selector(actionAddHost:)];
+    NSButton *addHostBtn = [NSButton buttonWithTitle:@"+ Connect Host…" target:self action:@selector(actionAddHost:)];
     addHostBtn.bezelStyle = NSBezelStyleRounded;
     addHostBtn.frame = NSMakeRect(16, 74, 228, 30);
     addHostBtn.autoresizingMask = NSViewMaxYMargin;
@@ -769,7 +772,7 @@ static GeyserAppController *g_app_ctrl = nil;
     CGFloat y = 4.0;
 
     if (_hosts.count == 0) {
-        NSTextField *empty = [NSTextField labelWithString:@"No Geyser hosts found yet.\nRun geyser-host on Windows\nor click '+ Connect / Pair'."];
+        NSTextField *empty = [NSTextField labelWithString:@"Scanning your network…\nRun geyser-host on Windows\nor click '+ Connect Host…'."];
         empty.font = [NSFont systemFontOfSize:11.5];
         empty.textColor = [NSColor colorWithWhite:0.60 alpha:1.0];
         empty.frame = NSMakeRect(8, 8, 220, 60);
@@ -975,32 +978,27 @@ static GeyserAppController *g_app_ctrl = nil;
     (void)sender;
     NSAlert *alert = [[NSAlert alloc] init];
     alert.messageText = @"Connect to Windows PC";
-    alert.informativeText = @"Enter your Windows PC's LAN IP:Port (default port 47984) and optional 6-digit pairing PIN shown by geyser-host:";
+    alert.informativeText = @"Enter your Windows PC's LAN IP:Port (default port 47984):";
     [alert addButtonWithTitle:@"Connect"];
     [alert addButtonWithTitle:@"Cancel"];
 
-    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 64)];
+    NSView *acc = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 300, 32)];
     NSString *defaultIp = _diagInfo[@"detected_host_ip"];
     NSString *prefill = (defaultIp && defaultIp.length > 0)
         ? [NSString stringWithFormat:@"%@:47984", defaultIp]
-        : @"127.0.0.1:47984";
-    NSTextField *addrField = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 34, 300, 24)];
+        : @"192.168.1.81:47984";
+    NSTextField *addrField = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 4, 300, 24)];
     addrField.stringValue = prefill;
-    addrField.placeholderString = @"192.168.1.50:47984";
+    addrField.placeholderString = @"192.168.1.81:47984";
     [acc addSubview:addrField];
-
-    NSTextField *pinField = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 4, 300, 24)];
-    pinField.placeholderString = @"6-digit Pairing PIN (leave empty if already paired)";
-    [acc addSubview:pinField];
     alert.accessoryView = acc;
 
     [alert beginSheetModalForWindow:_mainWindow completionHandler:^(NSModalResponse resp) {
         if (resp == NSAlertFirstButtonReturn) {
             NSString *addr = [addrField.stringValue stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            NSString *pin = [pinField.stringValue stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
             if (addr.length > 0) {
                 self.selectedHostAddr = addr;
-                push_ui_cmd(1, 0, addr, pin);
+                push_ui_cmd(1, 0, addr, @"");
             }
         }
     }];
@@ -1009,7 +1007,7 @@ static GeyserAppController *g_app_ctrl = nil;
 - (void)openPreferences:(id)sender {
     (void)sender;
     if (!_settingsWindow) {
-        _settingsWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 460, 390)
+        _settingsWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 480, 460)
             styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
               backing:NSBackingStoreBuffered defer:NO];
         _settingsWindow.title = @"Geyser Stream Settings";
@@ -1017,88 +1015,146 @@ static GeyserAppController *g_app_ctrl = nil;
         [_settingsWindow center];
 
         NSView *v = _settingsWindow.contentView;
-        CGFloat y = 340;
+        CGFloat y = 410;
+
+        uint32_t nw = 2560, nh = 1600, nhz = 120;
+        geyser_cli_native_display_mode(&nw, &nh, &nhz);
 
         NSTextField *rL = [NSTextField labelWithString:@"Resolution:"];
         rL.frame = NSMakeRect(24, y, 130, 22); [v addSubview:rL];
-        _resPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(160, y - 2, 270, 26)];
-        [_resPopup addItemsWithTitles:@[@"1920 × 1200 (16:10 MacBook Native)", @"2560 × 1600 (16:10 Retina)", @"2560 × 1440 (16:9 QHD)", @"1920 × 1080 (16:9 FHD)"]];
+        _resPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(160, y - 2, 294, 26)];
+        [_resPopup addItemsWithTitles:@[
+            [NSString stringWithFormat:@"Native Display (%u × %u)", nw, nh],
+            @"3840 × 2160 (4K UHD)",
+            @"3456 × 2234 (16\" MacBook Pro Native)",
+            @"3024 × 1964 (14\" MacBook Pro Native)",
+            @"2560 × 1600 (16:10 Retina)",
+            @"2560 × 1440 (16:9 QHD)",
+            @"1920 × 1200 (16:10)",
+            @"1920 × 1080 (16:9 FHD)"
+        ]];
         [v addSubview:_resPopup];
-        y -= 42;
+        y -= 40;
 
         NSTextField *fL = [NSTextField labelWithString:@"Refresh Rate:"];
         fL.frame = NSMakeRect(24, y, 130, 22); [v addSubview:fL];
-        _fpsPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(160, y - 2, 270, 26)];
-        [_fpsPopup addItemsWithTitles:@[@"120 Hz (ProMotion)", @"60 Hz"]];
+        _fpsPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(160, y - 2, 294, 26)];
+        [_fpsPopup addItemsWithTitles:@[
+            [NSString stringWithFormat:@"Native Display (%u Hz)", nhz],
+            @"240 Hz",
+            @"144 Hz",
+            @"120 Hz (ProMotion)",
+            @"60 Hz"
+        ]];
         [v addSubview:_fpsPopup];
-        y -= 42;
+        y -= 40;
 
         NSTextField *cL = [NSTextField labelWithString:@"Video Codec:"];
         cL.frame = NSMakeRect(24, y, 130, 22); [v addSubview:cL];
-        _codecPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(160, y - 2, 270, 26)];
+        _codecPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(160, y - 2, 294, 26)];
         [_codecPopup addItemsWithTitles:@[@"HEVC (H.265 Hardware)", @"HEVC 10-bit HDR (EDR)", @"H.264 (Low-Latency AVC)"]];
         [v addSubview:_codecPopup];
-        y -= 46;
+        y -= 44;
 
-        _bitrateLabel = [NSTextField labelWithString:@"Max Bitrate: 60 Mbps"];
-        _bitrateLabel.frame = NSMakeRect(24, y, 150, 22); [v addSubview:_bitrateLabel];
-        _bitrateSlider = [NSSlider sliderWithValue:60 minValue:15 maxValue:150 target:self action:@selector(actionBitrateChanged:)];
-        _bitrateSlider.frame = NSMakeRect(180, y, 250, 22); [v addSubview:_bitrateSlider];
+        NSTextField *bL = [NSTextField labelWithString:@"Bitrate (Mbps):"];
+        bL.frame = NSMakeRect(24, y, 130, 22); [v addSubview:bL];
+        _bitrateSlider = [NSSlider sliderWithValue:150 minValue:10 maxValue:500 target:self action:@selector(actionBitrateChanged:)];
+        _bitrateSlider.frame = NSMakeRect(160, y, 210, 22); [v addSubview:_bitrateSlider];
+        _bitrateField = [[NSTextField alloc] initWithFrame:NSMakeRect(380, y - 2, 74, 24)];
+        _bitrateField.stringValue = @"150";
+        _bitrateField.alignment = NSTextAlignmentRight;
+        _bitrateField.placeholderString = @"Any";
+        [v addSubview:_bitrateField];
         y -= 38;
+
+        _fecLabel = [NSTextField labelWithString:@"FEC Overhead: 20%"];
+        _fecLabel.frame = NSMakeRect(24, y, 136, 22); [v addSubview:_fecLabel];
+        _fecSlider = [NSSlider sliderWithValue:20 minValue:0 maxValue:40 target:self action:@selector(actionFecChanged:)];
+        _fecSlider.frame = NSMakeRect(160, y, 294, 22); [v addSubview:_fecSlider];
+        y -= 36;
+
+        _lockBitrateCheck = [NSButton checkboxWithTitle:@"Lock Bitrate (Disable ABR Throttling)" target:nil action:nil];
+        _lockBitrateCheck.state = NSControlStateValueOn;
+        _lockBitrateCheck.frame = NSMakeRect(24, y, 420, 22); [v addSubview:_lockBitrateCheck];
+        y -= 28;
 
         _casCheck = [NSButton checkboxWithTitle:@"Metal Contrast Adaptive Sharpening (CAS)" target:nil action:nil];
         _casCheck.state = NSControlStateValueOn;
-        _casCheck.frame = NSMakeRect(24, y, 400, 22); [v addSubview:_casCheck];
-        y -= 30;
+        _casCheck.frame = NSMakeRect(24, y, 420, 22); [v addSubview:_casCheck];
+        y -= 28;
 
         _matchDisplayCheck = [NSButton checkboxWithTitle:@"Auto-match Windows display aspect ratio & restore on exit" target:nil action:nil];
         _matchDisplayCheck.state = NSControlStateValueOn;
-        _matchDisplayCheck.frame = NSMakeRect(24, y, 410, 22); [v addSubview:_matchDisplayCheck];
-        y -= 30;
+        _matchDisplayCheck.frame = NSMakeRect(24, y, 430, 22); [v addSubview:_matchDisplayCheck];
+        y -= 28;
 
         _muteHostCheck = [NSButton checkboxWithTitle:@"Mute Windows PC speakers while streaming" target:nil action:nil];
         _muteHostCheck.state = NSControlStateValueOn;
-        _muteHostCheck.frame = NSMakeRect(24, y, 400, 22); [v addSubview:_muteHostCheck];
-        y -= 30;
+        _muteHostCheck.frame = NSMakeRect(24, y, 420, 22); [v addSubview:_muteHostCheck];
+        y -= 28;
 
         _macNativeKeysCheck = [NSButton checkboxWithTitle:@"macOS Native Productivity Keys (⌘C/V/X/Z → Windows Ctrl)" target:nil action:nil];
         _macNativeKeysCheck.state = NSControlStateValueOff;
-        _macNativeKeysCheck.frame = NSMakeRect(24, y, 410, 22); [v addSubview:_macNativeKeysCheck];
+        _macNativeKeysCheck.frame = NSMakeRect(24, y, 430, 22); [v addSubview:_macNativeKeysCheck];
 
         NSButton *saveBtn = [NSButton buttonWithTitle:@"Apply Settings" target:self action:@selector(actionApplySettings:)];
         saveBtn.bezelStyle = NSBezelStyleRounded;
         saveBtn.keyEquivalent = @"\r";
-        saveBtn.frame = NSMakeRect(300, 18, 130, 30);
+        saveBtn.frame = NSMakeRect(324, 18, 130, 30);
         [v addSubview:saveBtn];
     }
     [_settingsWindow makeKeyAndOrderFront:nil];
 }
 
 - (void)actionBitrateChanged:(NSSlider *)sender {
-    _bitrateLabel.stringValue = [NSString stringWithFormat:@"Max Bitrate: %d Mbps", (int)sender.integerValue];
+    _bitrateField.stringValue = [NSString stringWithFormat:@"%d", (int)sender.integerValue];
+}
+
+- (void)actionFecChanged:(NSSlider *)sender {
+    _fecLabel.stringValue = [NSString stringWithFormat:@"FEC Overhead: %d%%", (int)sender.integerValue];
 }
 
 - (void)actionApplySettings:(id)sender {
     (void)sender;
-    uint32_t w = 1920, h = 1200;
-    if (_resPopup.indexOfSelectedItem == 1) { w = 2560; h = 1600; }
-    else if (_resPopup.indexOfSelectedItem == 2) { w = 2560; h = 1440; }
-    else if (_resPopup.indexOfSelectedItem == 3) { w = 1920; h = 1080; }
-    uint32_t fps = (_fpsPopup.indexOfSelectedItem == 0) ? 120 : 60;
+    uint32_t nw = 2560, nh = 1600, nhz = 120;
+    geyser_cli_native_display_mode(&nw, &nh, &nhz);
+    uint32_t w = nw, h = nh;
+    NSInteger rIdx = _resPopup.indexOfSelectedItem;
+    if (rIdx == 1) { w = 3840; h = 2160; }
+    else if (rIdx == 2) { w = 3456; h = 2234; }
+    else if (rIdx == 3) { w = 3024; h = 1964; }
+    else if (rIdx == 4) { w = 2560; h = 1600; }
+    else if (rIdx == 5) { w = 2560; h = 1440; }
+    else if (rIdx == 6) { w = 1920; h = 1200; }
+    else if (rIdx == 7) { w = 1920; h = 1080; }
+
+    uint32_t fps = nhz;
+    NSInteger fIdx = _fpsPopup.indexOfSelectedItem;
+    if (fIdx == 1) fps = 240;
+    else if (fIdx == 2) fps = 144;
+    else if (fIdx == 3) fps = 120;
+    else if (fIdx == 4) fps = 60;
+
     uint32_t codec = (_codecPopup.indexOfSelectedItem == 0) ? 2 : ((_codecPopup.indexOfSelectedItem == 1) ? 3 : 1);
     BOOL hdr = (codec == 3);
-    uint32_t br = (uint32_t)_bitrateSlider.integerValue * 1000;
+    NSInteger mbps = _bitrateField.integerValue;
+    if (mbps < 1) mbps = (NSInteger)_bitrateSlider.integerValue;
+    if (mbps < 1) mbps = 150;
+    uint32_t br = (uint32_t)mbps * 1000u;
+    uint32_t fec = (uint32_t)_fecSlider.integerValue;
     BOOL cas = (_casCheck.state == NSControlStateValueOn);
     BOOL matchD = (_matchDisplayCheck.state == NSControlStateValueOn);
     BOOL muteH = (_muteHostCheck.state == NSControlStateValueOn);
+    BOOL lockBr = (_lockBitrateCheck.state == NSControlStateValueOn);
     geyser_cli_video_set_sharpening(cas ? 1 : 0);
 
     NSString *json = [NSString stringWithFormat:
         @"{\"width\":%u,\"height\":%u,\"fps\":%u,\"video_codec\":%u,\"audio_codec\":1,"
-        "\"bitrate_kbps\":%u,\"hdr\":%@,\"fec_percent\":20,\"match_client_display\":%@,"
+        "\"bitrate_kbps\":%u,\"hdr\":%@,\"fec_percent\":%u,\"match_client_display\":%@,"
         "\"mute_host_audio\":%@,\"audio_frame_ms\":5,\"game_id\":0}",
-        w, h, fps, codec, br, hdr ? @"true" : @"false", matchD ? @"true" : @"false", muteH ? @"true" : @"false"];
-    push_ui_cmd(6, (_macNativeKeysCheck.state == NSControlStateValueOn) ? 1 : 0, json, nil);
+        w, h, fps, codec, br, hdr ? @"true" : @"false", fec, matchD ? @"true" : @"false", muteH ? @"true" : @"false"];
+    uint32_t flags = ((_macNativeKeysCheck.state == NSControlStateValueOn) ? 1u : 0u) | (lockBr ? 2u : 0u);
+    push_ui_cmd(6, flags, json, nil);
     [_settingsWindow close];
 }
 
