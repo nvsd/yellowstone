@@ -33,6 +33,8 @@ pub enum Msg {
     SyncRoles
     MoveUp(u64)
     MoveDown(u64)
+    FocusSearch
+    LibTab(u64)
     Quit
 }
 
@@ -141,6 +143,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.roles_synced = false
         }
         .SyncRoles => s.roles_synced = s.eng.discord_linked
+        .FocusSearch => cmds.focus(ui.key("root").child("app").child("main").child("bar").child("search").child("q"))
+        .LibTab(i) => s.lib_filter = i
         .MoveUp(i) => s.eng.move_queue(i, true)
         .MoveDown(i) => s.eng.move_queue(i, false)
         .ToggleOffline => s.eng.offline_mode = !s.eng.offline_mode

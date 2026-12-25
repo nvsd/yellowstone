@@ -13,7 +13,7 @@ test "navigation and the primary action change state" {
     let w = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    w.input_with(mut s, .Activate { id: ui.key("root").child("side").child("library") }, draw, on)
+    w.input_with(mut s, .Activate { id: ui.key("root").child("app").child("side").child("library") }, draw, on)
     assert s.page == .Library
     assert s.eng.games[3].state is .NotInstalled
     let cmds = on(mut s, Msg.Act(3), ui.Cmds.new<Msg>())
@@ -51,4 +51,40 @@ test "every page draws in light and dark" {
         }
     }
     assert w.rect_of(ui.key("root")) is .Some(_)
+}
+
+test "sheets open and close, queue reorders, tabs and offline draw" {
+    let s = State.new()
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let _ = on(mut s, Msg.Go(.Library), ui.Cmds.new<Msg>())
+    let _ = on(mut s, Msg.Menu(0), ui.Cmds.new<Msg>())
+    assert s.menu_open && s.menu_game == 0
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = on(mut s, Msg.CloseLayer, ui.Cmds.new<Msg>())
+    assert !s.menu_open
+    let _ = on(mut s, Msg.CrashOpen, ui.Cmds.new<Msg>())
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    // Nothing is sent without the engine, so the sheet never claims it was.
+    let _ = on(mut s, Msg.SendReport, ui.Cmds.new<Msg>())
+    assert s.crash_open && !s.report_sent
+    let _ = on(mut s, Msg.CloseLayer, ui.Cmds.new<Msg>())
+    assert !s.crash_open
+
+    let _ = on(mut s, Msg.Act(3), ui.Cmds.new<Msg>())
+    let q = s.eng.queue()
+    assert q.len() >= 2
+    let last = q[q.len() - 1]
+    let _ = on(mut s, Msg.MoveUp(last), ui.Cmds.new<Msg>())
+    let q2 = s.eng.queue()
+    assert q2[q2.len() - 2] == last
+
+    for tab in 0..4 {
+        let _ = on(mut s, Msg.LibTab(tab), ui.Cmds.new<Msg>())
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+    let _ = on(mut s, Msg.ToggleOffline, ui.Cmds.new<Msg>())
+    let _ = on(mut s, Msg.LibView(1), ui.Cmds.new<Msg>())
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert s.eng.offline_mode && s.lib_grid
 }
