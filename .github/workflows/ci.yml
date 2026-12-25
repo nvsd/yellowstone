@@ -72,6 +72,17 @@ jobs:
           $exe = Get-ChildItem "$env:RUNNER_TEMP\blood" -Recurse -Filter blood.exe | Select-Object -First 1
           if (-not $exe) { throw "blood.exe not found in archive" }
           Add-Content $env:GITHUB_PATH $exe.DirectoryName
+      - name: Probe OpenSSL on the runner (temporary)
+        shell: pwsh
+        run: |
+          Get-Command openssl -All | Format-List Source, Version
+          openssl version -a
+          Get-ChildItem "C:\Program Files\OpenSSL*" -ErrorAction SilentlyContinue | Select-Object FullName
+          Get-ChildItem "C:\Program Files\OpenSSL\lib" -Recurse -ErrorAction SilentlyContinue | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 200
+          Get-ChildItem "C:\Program Files\OpenSSL\bin\*.dll" -ErrorAction SilentlyContinue | Select-Object Name, Length
+          Test-Path "C:\Program Files\OpenSSL\include\openssl\evp.h"
+          echo "VCPKG=$env:VCPKG_INSTALLATION_ROOT"
+          Get-Command clang, clang-cl, lld-link -ErrorAction SilentlyContinue | Format-List Source, Version
       - name: Check and test the launcher engine
         shell: pwsh
         working-directory: apps/launcher-engine
