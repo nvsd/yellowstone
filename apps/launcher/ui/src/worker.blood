@@ -135,11 +135,168 @@ pub fn pump(mut s: State) -> bool needs { std.sys.Fs, std.sys.Clock, og_engine.n
     }
 }
 
-/// The live message handler: the plain `on`, then the download worker. Ticks keep coming
-/// only while there is work.
+const POLL: std.time.Duration = std.time.Duration { ns: 3_000_000_000i64 }
+/// About ten minutes of polling before the launcher stops waiting for a checkout.
+const MAX_POLLS: u64 = 200
+
+/// What a message asks of the server, read before the plain handler consumes it.
+priv enum Ask { Nothing, Submit, Redeem, Get(u64), LogOut, Poll, CancelPending(u64) }
+
+priv fn ask_of(s: State, msg: Msg) -> Ask {
+    match msg {
+        .AuthSubmit => .Submit
+        .Redeem => .Redeem
+        .LogOut => .LogOut
+        .PollIntent => .Poll
+        .CancelPending(i) => .CancelPending(i)
+        .Act(i) => if i < s.eng.games.len() && !s.eng.games[i].owned { .Get(i) } else { .Nothing }
+        _ => .Nothing
+    }
+}
+
+/// Server side of account messages. Runs only when a server is configured; without one the
+/// plain handler's explanations stand. Calls block the window briefly.
+priv fn serve(mut s: State, ask: Ask, mut out: ui.Cmds<Msg>) needs { og_engine.native.Http } {
+    let base = s.eng.server.clone()
+    let token = s.src.token.clone()
+    match ask {
+        .Nothing => {}
+        .Submit => {
+            // The plain handler has validated the form; its last message means "ready to send".
+            if s.auth_error != AUTH_NEEDS_SERVER { return }
+            let got = try { sign_in(base, s.auth_tab == 1, s.auth_name, s.auth_email, s.auth_pass)? } catch {
+                e => {
+                    s.auth_error = e.text()
+                    return
+                }
+            }
+            s.auth_pass = ""
+            s.auth_error = ""
+            s.job = .None
+            try { s.eng.load(base, got)? } catch {
+                e => {
+                    s.auth_error = e.text()
+                    return
+                }
+            }
+            s.src.token = move got
+            s.load_error = ""
+            s.page = .Home
+        }
+        .LogOut => {
+            if token.len() > 0 { log_out(base, token) }
+            s.src.token = ""
+            s.eng.user = ""
+            s.job = .None
+            s.eng.q = og_engine.queue.new_queue()
+            for i in 0..s.eng.games.len() {
+                s.eng.games[i].owned = false
+                s.eng.games[i].pending = false
+            }
+            s.intent_id = ""
+        }
+        .Redeem => {
+            if key_chars(s.redeem_key) < 15 { return }
+            if token.len() == 0 {
+                s.redeem_state = 1
+                s.redeem_note = "Sign in to redeem a key."
+                return
+            }
+            let slug = try { redeem_key(mut s.eng, token, s.redeem_key)? } catch {
+                e => {
+                    s.redeem_state = 1
+                    s.redeem_note = e.text()
+                    return
+                }
+            }
+            match game_index(s.eng, slug) {
+                .Some(i) => {
+                    // Shown as redeemed only if the server's library now lists the game.
+                    if s.eng.games[i].owned {
+                        s.redeem_state = 2
+                        s.redeem_game = i
+                        s.redeem_note = ""
+                    } else {
+                        s.redeem_state = 1
+                        s.redeem_note = "The key was accepted but the game is not in your library yet. Try again in a moment."
+                    }
+                }
+                .None => {
+                    s.redeem_state = 0
+                    s.redeem_note = "The key was added to your library. Restart the launcher to see the game."
+                }
+            }
+        }
+        .Get(i) => {
+            // Undo the stand-in's local grant: only the server decides what is owned.
+            s.eng.games[i].owned = false
+            s.eng.games[i].pending = false
+            s.eng.games[i].checkout_failed = false
+            if token.len() == 0 {
+                s.page = .SignIn
+                return
+            }
+            let slug = s.eng.games[i].slug.clone()
+            if s.eng.games[i].price_cents == 0 {
+                try { claim_free(mut s.eng, token, slug)? } catch { e => s.work_note = e.text() }
+                return
+            }
+            let it = try { open_intent(base, token, slug)? } catch {
+                e => {
+                    s.eng.games[i].checkout_failed = true
+                    s.work_note = e.text()
+                    return
+                }
+            }
+            s.eng.games[i].pending = true
+            s.pending_url = it.checkout_url.clone()
+            let first = s.intent_id.len() == 0
+            s.intent_id = it.id.clone()
+            s.intent_game = i
+            s.intent_polls = 0
+            if first { out.after(POLL, Msg.PollIntent) }
+        }
+        .CancelPending(i) => { if i == s.intent_game { s.intent_id = "" } }
+        .Poll => {
+            if s.intent_id.len() == 0 { return }
+            let i = s.intent_game
+            s.intent_polls += 1
+            let status = try { read_intent(base, token, s.intent_id)?.status } catch { _ => "pending" }
+            if status == "active" {
+                s.intent_id = ""
+                if i < s.eng.games.len() { s.eng.games[i].pending = false }
+                try { refresh_owned(mut s.eng, token)? } catch { e => s.work_note = e.text() }
+            } else if status == "failed" || s.intent_polls >= MAX_POLLS {
+                s.intent_id = ""
+                if i < s.eng.games.len() {
+                    s.eng.games[i].pending = false
+                    s.eng.games[i].checkout_failed = true
+                }
+            } else {
+                out.after(POLL, Msg.PollIntent)
+            }
+        }
+    }
+}
+
+/// Hands a URL the views asked for (checkout page, Discord invite) to the system browser.
+/// Blood's ui.desktop does not build on Windows in 0.0.22, so until the engine offers an
+/// https-only opener the address is shown for the user to open themselves.
+priv fn open_pending(mut s: State) {
+    if s.pending_url.len() == 0 { return }
+    let url = std.mem.take(mut s.pending_url)
+    if !checkout_url_ok(url) { return }
+    s.work_note = "Open this address in your browser to continue: ${url}"
+}
+
+/// The live message handler: the plain `on`, then the server and the download worker. Ticks
+/// keep coming only while there is work.
 pub fn on_live(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Clock, og_engine.native.Http, og_engine.native.Ossl } {
     let tick = msg is .Tick
+    let ask = if s.eng.server.len() > 0 { ask_of(s, msg) } else { Ask.Nothing }
     let out = on(mut s, move msg, move cmds)
+    serve(mut s, ask, mut out)
+    open_pending(mut s)
     if tick {
         s.ticking = pump(mut s)
         if s.ticking { out.after(TICK, Msg.Tick) }

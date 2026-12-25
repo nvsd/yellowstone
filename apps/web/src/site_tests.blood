@@ -118,3 +118,24 @@ test "the game page shows each purchase state" {
         assert page("/g/hollow-circuit?intent=${id}", cookie).contains("Checkout not completed")
     }
 }
+
+test "redeem, library, settings and checkout return show their states" {
+    provide { Backend.Mock, DevApi.Mock, Site(test_cfg()) } {
+        assert page("/redeem", "").contains("You will be asked to sign in")
+        let cookie: str = sign_in("player@example.com", "playerpass")
+        assert page("/library?show=revoked", cookie).contains("og-row--revoked")
+        let bad: str = post_form("/redeem", cookie, "key=nope")
+        assert bad.starts_with("/redeem?key=NOPE&err=")
+        assert page(bad, cookie).contains("role='alert'")
+        assert post_form("/redeem", cookie, "key=+mock-kiln-0001+") == "/redeem?added=kilnfire"
+        assert page("/redeem?added=kilnfire", cookie).contains("Added to your library")
+        assert page("/settings", cookie).contains("Connect Discord")
+        let to: str = post_form("/g/sundial-protocol/buy", cookie, "")
+        let id: str = to.replace("/mock/checkout?intent=", "")
+        assert page("/checkout/return?intent=${id}", cookie).contains("Waiting for confirmation")
+        post_form("/mock/checkout", cookie, "intent=${id}&paid=1")
+        assert page("/checkout/return?intent=${id}", cookie).contains("opengames://install/sundial-protocol")
+        assert page("/checkout/return", cookie).contains("No checkout to show")
+        assert page("/login", cookie).contains("You&#39;re signed in") || page("/login", cookie).contains("You're signed in")
+    }
+}

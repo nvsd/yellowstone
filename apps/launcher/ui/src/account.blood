@@ -1,0 +1,152 @@
+/// Account actions against the Open Games server: sign in, register, log out, claim a free
+/// game, redeem a key and pay through the developer's checkout. Bodies follow
+/// `apps/web/src/wire.blood`. Transport is the engine's HTTPS GET and POST (certificate
+/// checks on, https only). The launcher never grants a game itself: a game becomes owned
+/// only when the server's entitlement list says so.
+namespace launcher
+
+@derive(std.Json)
+pub struct LoginReq {
+    pub email: str
+    pub password: str
+}
+
+@derive(std.Json)
+pub struct RegisterReq {
+    pub email: str
+    pub password: str
+    pub display_name: str
+}
+
+@derive(std.Json)
+pub struct SessionRes {
+    pub token: str
+}
+
+@derive(std.Json)
+pub struct SlugReq {
+    pub slug: str
+}
+
+@derive(std.Json)
+pub struct RedeemReq {
+    pub key: str
+}
+
+@derive(std.Json)
+pub struct ErrorRes {
+    pub message: str
+}
+
+@derive(std.Json)
+pub struct IntentRes {
+    pub id: str
+    pub slug: str
+    pub status: str
+    pub checkout_url: str
+}
+
+const DOWN: str = "The Open Games server could not be reached. Try again in a moment."
+const ODD: str = "The Open Games server sent an answer the launcher did not understand."
+
+pub enum ServerError {
+    /// A sentence to show the user: the server's own message when it sent one.
+    Said { message: str }
+}
+
+pub fn ServerError.text(e: ServerError) -> str {
+    match e { .Said { message } => message.clone() }
+}
+
+/// What to show for a refused request: the server's message, or a plain fallback.
+pub fn refusal_text(status: u64, body: str) -> str {
+    let said = try { std.json.decode<ErrorRes>(body)?.message } catch { _ => "" }
+    if said.len() > 0 && said.len() < 300 { return said }
+    if status == 401 || status == 403 { return "Sign in to continue." }
+    "The Open Games server refused the request (${status})."
+}
+
+/// Only an https checkout page is ever opened in the browser.
+pub fn checkout_url_ok(url: str) -> bool { url.starts_with("https://") && url.len() < 2048 && !url.contains(" ") }
+
+priv fn text_of(r: og_engine.http.Response) -> str {
+    try { std.text.from_utf8_slice(r.body.view_of())? } catch { _ => "" }
+}
+
+priv fn post_json(base: str, path: str, token: str, body: str) -> str needs { og_engine.native.Http } fails { ServerError } {
+    let mb: u64 = 1048576
+    let r = try { og_engine.http.post("${base}${path}", token, body, mb)? } catch { _ => fail ServerError.Said { message: DOWN } }
+    let text = text_of(r)
+    if r.status < 200 || r.status >= 300 { fail ServerError.Said { message: refusal_text(r.status, text) } }
+    text
+}
+
+priv fn get_json(base: str, path: str, token: str) -> str needs { og_engine.native.Http } fails { ServerError } {
+    let mb: u64 = 1048576
+    let r = try { og_engine.http.get("${base}${path}", token, mb, 0)? } catch { _ => fail ServerError.Said { message: DOWN } }
+    let text = text_of(r)
+    if r.status != 200 { fail ServerError.Said { message: refusal_text(r.status, text) } }
+    text
+}
+
+/// Signs in or registers and returns the session token.
+pub fn sign_in(base: str, register: bool, name: str, email: str, password: str) -> str needs { og_engine.native.Http } fails { ServerError } {
+    let text = if register {
+        post_json(base, "/api/auth/register", "", std.json.encode(RegisterReq { email: email.clone(), password: password.clone(), display_name: name.clone() }))?
+    } else {
+        post_json(base, "/api/auth/login", "", std.json.encode(LoginReq { email: email.clone(), password: password.clone() }))?
+    }
+    let token = try { std.json.decode<SessionRes>(text)?.token } catch { _ => fail ServerError.Said { message: ODD } }
+    if token.len() == 0 || token.len() > 512 || token.contains(" ") { fail ServerError.Said { message: ODD } }
+    token
+}
+
+/// Re-reads the account's entitlements and marks owned games. Queue and installs are kept.
+pub fn refresh_owned(mut e: Engine, token: str) needs { og_engine.native.Http } fails { ServerError } {
+    let text = get_json(e.server, "/api/me/entitlements", token)?
+    let owned = try { decode_entitlements(text)? } catch { _ => fail ServerError.Said { message: ODD } }
+    mark_owned(mut e.games, owned)
+}
+
+pub fn claim_free(mut e: Engine, token: str, slug: str) needs { og_engine.native.Http } fails { ServerError } {
+    let _ = post_json(e.server, "/api/entitlements/claim-free", token, std.json.encode(SlugReq { slug: slug.clone() }))?
+    refresh_owned(mut e, token)?
+}
+
+/// Redeems a key. Returns the slug the server granted.
+pub fn redeem_key(mut e: Engine, token: str, key: str) -> str needs { og_engine.native.Http } fails { ServerError } {
+    let text = post_json(e.server, "/api/entitlements/redeem", token, std.json.encode(RedeemReq { key: key.clone() }))?
+    let ent = try { std.json.decode<ApiEntitlement>(text)? } catch { _ => fail ServerError.Said { message: ODD } }
+    refresh_owned(mut e, token)?
+    ent.slug
+}
+
+/// An intent id goes into a URL path, so only plain id characters are accepted.
+pub fn id_ok(id: str) -> bool {
+    if id.len() == 0 || id.len() > 128 { return false }
+    for b in std.bytes.of_str(id) {
+        let ok = (b >= 0x61u8 && b <= 0x7Au8) || (b >= 0x41u8 && b <= 0x5Au8) || (b >= 0x30u8 && b <= 0x39u8) || b == 0x2Du8 || b == 0x5Fu8
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn decode_intent(text: str) -> IntentRes fails { ServerError } {
+    try { std.json.decode<IntentRes>(text)? } catch { _ => fail ServerError.Said { message: ODD } }
+}
+
+pub fn open_intent(base: str, token: str, slug: str) -> IntentRes needs { og_engine.native.Http } fails { ServerError } {
+    let it = decode_intent(post_json(base, "/api/checkout/intent", token, std.json.encode(SlugReq { slug: slug.clone() }))?)?
+    if !checkout_url_ok(it.checkout_url) { fail ServerError.Said { message: "The developer's checkout address is not a secure web address, so it was not opened." } }
+    if !id_ok(it.id) { fail ServerError.Said { message: ODD } }
+    it
+}
+
+pub fn read_intent(base: str, token: str, id: str) -> IntentRes needs { og_engine.native.Http } fails { ServerError } {
+    decode_intent(get_json(base, "/api/checkout/intent/${id}", token)?)?
+}
+
+pub fn log_out(base: str, token: str) needs { og_engine.native.Http } {
+    let mb: u64 = 1048576
+    let _ = try { og_engine.http.post("${base}/api/auth/logout", token, "{}", mb)?.status } catch { _ => 0 }
+}

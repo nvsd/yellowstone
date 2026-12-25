@@ -60,6 +60,8 @@ pub fn dev_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/dev/g/{slug}/support-test", 200)?
     b.add(.Post, "/dev/g/{slug}/builds/channel", 201)?
     b.add(.Post, "/dev/g/{slug}/builds/changelog", 202)?
+    b.add(.Post, "/dev/g/{slug}/key/check", 203)?
+    b.add(.Post, "/dev/g/{slug}/payments/secret", 204)?
 }
 
 pub fn dev_dispatch(ctx: Ctx, req: http.Request, slug: str, id: u32) -> http.Response needs { Backend, DevApi } {
@@ -67,6 +69,8 @@ pub fn dev_dispatch(ctx: Ctx, req: http.Request, slug: str, id: u32) -> http.Res
         200 => dev_support_test_action(ctx, slug),
         201 => dev_channel_action(ctx, req, slug),
         202 => dev_changelog_action(ctx, req, slug),
+        203 => dev_key_check_action(ctx, req, slug),
+        204 => dev_secret_action(ctx, req, slug),
         _ => error_page(ctx, 404, "That page does not exist."),
     }
 }
@@ -288,165 +292,6 @@ priv fn split_list(text: str, sep: str, max: u64) -> Vec<str> {
         if item.len() > 0 && out.len() < max { out.push(item) }
     }
     out
-}
-
-/// `/dev/g/{slug}/key`: register or rotate the ML-DSA-65 public key.
-pub fn dev_key_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
-    let here: str = "/dev/g/${enc(slug)}/key"
-    if ctx.user is .None { return need_login(here) }
-    let g: Game = dev_game(ctx, slug) catch {
-        ApiError { status, message } => return error_page(ctx, status, message)
-    }
-    let has: bool = g.publisher_key.len() > 0
-    let s: str = "<section class='tray'><div class='tray__head'>${eyebrow("info", "Current key")}"
-    if has {
-        s.push("${badge("active", "Registered")}</div><div class='card og-stack'><pre class='og-pre'>${esc(g.publisher_key)}</pre><span class='help'>Public key only. Manifests pushed with <span class='mono'>og push</span> must be signed by the matching private key, which never leaves your machine.</span></div>")
-    } else {
-        s.push("${badge("pending", "Missing")}</div><div class='card og-empty'><p class='t-title'>No publisher key</p><p class='muted'>Register one before pushing builds.</p></div>")
-    }
-    let heading: str = if has { "Rotate key" } else { "Register key" }
-    s.push("</section><section class='tray'><div class='tray__head'>${eyebrow("violet", heading)}</div><form class='card form' action='${here}' method='post'>")
-    s.push("<div class='form__row'><label class='label' for='public_key'>ML-DSA-65 public key</label><textarea class='textarea input--mono' id='public_key' name='public_key' required spellcheck='false'></textarea><span class='help'>Paste the public key only. Never paste a private key here.</span></div>")
-    if has {
-        s.push("<label class='check'><input type='checkbox' name='confirm' value='1' required>I understand that builds signed with the old key will stop verifying</label>")
-    }
-    s.push("<div><button class='btn btn--primary' type='submit'>${heading}</button></div></form></section>")
-    dev_shell(ctx, req, g, "/key", "Publisher key", "The key Open Games uses to verify the manifests you push.", s)
-}
-
-/// `POST /dev/g/{slug}/key`: `POST /api/dev/games/{slug}/keys`.
-pub fn dev_key_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
-    let here: str = "/dev/g/${enc(slug)}/key"
-    if ctx.user is .None { return need_login(here) }
-    let form: Vec<(str, str)> = form_of(req)
-    let key: str = field(form, "public_key")
-    if key.contains("PRIVATE") {
-        return redirect_note(here, "err", "That looks like a private key. It was not sent or stored. Paste the public key.")
-    }
-    Backend.dev_set_key(ctx.token, slug, key) catch {
-        ApiError { message, .. } => return redirect_note(here, "err", message)
-    }
-    redirect_note(here, "ok", "Publisher key saved.")
-}
-
-/// `/dev/g/{slug}/payments`: pricing model, external checkout and webhook secret.
-pub fn dev_payments_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
-    let here: str = "/dev/g/${enc(slug)}/payments"
-    if ctx.user is .None { return need_login(here) }
-    let g: Game = dev_game(ctx, slug) catch {
-        ApiError { status, message } => return error_page(ctx, status, message)
-    }
-    let free: bool = g.price_cents == 0 && !g.pwyw
-    let paid: bool = g.price_cents > 0 && !g.pwyw
-    let s: str = "<section class='tray'><div class='tray__head'>${eyebrow("info", "Pricing")}<span class='price'>${money(g.price_cents)}</span></div><form class='card form' action='${here}' method='post'><input type='hidden' name='part' value='pricing'>"
-    s.push("<fieldset class='og-fieldset'><legend class='label'>Model</legend><label class='check'><input type='radio' name='model' value='free'${checked(free)}>Free: players claim it</label><label class='check'><input type='radio' name='model' value='pwyw'${checked(g.pwyw)}>Pay what you want: free to claim, with a suggested price</label><label class='check'><input type='radio' name='model' value='paid'${checked(paid)}>Paid: players buy on your checkout page</label></fieldset>")
-    s.push("<div class='form__row'><label class='label' for='price'>Price in US dollars</label><input class='input input--mono' id='price' name='price' inputmode='decimal' value='${money_field(g.price_cents)}'><span class='help'>Used for Paid, and as the suggestion for Pay what you want.</span></div><div><button class='btn btn--primary' type='submit'>Save pricing</button></div></form></section>")
-    let secret: str = if g.webhook_secret_set { badge("active", "Secret set") } else { badge("pending", "No secret") }
-    s.push("<section class='tray'><div class='tray__head'>${eyebrow("violet", "External checkout")}${secret}</div><form class='card form' action='${here}' method='post'><input type='hidden' name='part' value='checkout'>")
-    s.push("<div class='form__row'><label class='label' for='url_template'>Checkout URL template</label><input class='input input--mono' id='url_template' name='url_template' type='url' value='${esc(g.checkout_url_template)}' placeholder='https://pay.example.com/buy?intent={intent}'><span class='help'>Players are sent here to pay. <span class='mono'>{intent}</span> is replaced with the checkout intent.</span></div>")
-    s.push("<div class='form__row'><label class='label' for='secret'>Webhook signing secret</label><input class='input input--mono' id='secret' name='secret' type='password' autocomplete='off'><span class='help'>Leave empty to keep the current secret. It is never shown again after saving.</span></div><div><button class='btn btn--primary' type='submit'>Save checkout</button></div></form></section>")
-    dev_shell(ctx, req, g, "/payments", "Payments", "Open Games never takes card details. Paid games use your own checkout and a signed webhook.", s)
-}
-
-pub fn dev_payments_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
-    let here: str = "/dev/g/${enc(slug)}/payments"
-    if ctx.user is .None { return need_login(here) }
-    let form: Vec<(str, str)> = form_of(req)
-    if field(form, "part") == "checkout" {
-        Backend.dev_set_webhook(ctx.token, slug, field(form, "url_template"), field(form, "secret")) catch {
-            ApiError { message, .. } => return redirect_note(here, "err", message)
-        }
-        return redirect_note(here, "ok", "Checkout settings saved.")
-    }
-    let g: Game = dev_game(ctx, slug) catch {
-        ApiError { status, message } => return error_page(ctx, status, message)
-    }
-    let model: str = field(form, "model")
-    let .Some(cents) = parse_money(field(form, "price")) else {
-        return redirect_note(here, "err", "Enter the price as a number, such as 12.99.")
-    }
-    if model == "paid" && cents == 0 { return redirect_note(here, "err", "A paid game needs a price above zero.") }
-    g.pwyw = model == "pwyw"
-    g.price_cents = if model == "free" { 0 } else { cents }
-    Backend.dev_save_game(ctx.token, g, false) catch {
-        ApiError { message, .. } => return redirect_note(here, "err", message)
-    }
-    redirect_note(here, "ok", "Pricing saved.")
-}
-
-/// `/dev/g/{slug}/keys`: batches of single-use redeem keys.
-pub fn dev_keys_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
-    let here: str = "/dev/g/${enc(slug)}/keys"
-    if ctx.user is .None { return need_login(here) }
-    let g: Game = dev_game(ctx, slug) catch {
-        ApiError { status, message } => return error_page(ctx, status, message)
-    }
-    let batches: Vec<KeyBatch> = Backend.dev_key_batches(ctx.token, slug) catch {
-        ApiError { status, message } => return error_page(ctx, status, message)
-    }
-    let s: str = "<section class='tray'><div class='tray__head'>${eyebrow("info", "Batches")}<span class='mono muted'>${batches.len()}</span></div>"
-    if batches.len() == 0 {
-        s.push("<div class='card og-empty'><p class='t-title'>No key batches</p><p class='muted'>Generate a batch to hand out or sell keys elsewhere.</p></div>")
-    }
-    for b in batches {
-        let state: str = if b.revoked { badge("revoked", "Revoked") } else if b.redeemed >= b.count { badge("queued", "All used") } else { badge("active", "Active") }
-        s.push("<div class='row'><div class='row__main'><div class='mono'>Batch ${b.id}</div><div class='mono muted t-caption'>${b.redeemed} of ${b.count} redeemed · ${esc(b.created)}</div></div>${state}<a class='btn' href='${here}/export?batch=${b.id}'>Export CSV</a>")
-        if !b.revoked {
-            s.push("<form class='og-inline' action='${here}/revoke' method='post'><input type='hidden' name='batch' value='${b.id}'><label class='check t-small'><input type='checkbox' name='confirm' value='1' required>Unused keys stop working</label><button class='btn' type='submit'>Revoke</button></form>")
-        }
-        s.push("</div>")
-    }
-    s.push("</section><section class='tray og-narrow'><div class='tray__head'>${eyebrow("violet", "Generate a batch")}</div><form class='card form' action='${here}' method='post'><div class='form__row'><label class='label' for='count'>Number of keys</label><input class='input input--mono' id='count' name='count' type='number' min='1' max='500' value='25' required></div><div><button class='btn btn--primary' type='submit'>Generate</button></div></form></section>")
-    dev_shell(ctx, req, g, "/keys", "Redeem keys", "Single-use keys. Each one adds the game to one player's library.", s)
-}
-
-pub fn dev_keys_create_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
-    let here: str = "/dev/g/${enc(slug)}/keys"
-    if ctx.user is .None { return need_login(here) }
-    let form: Vec<(str, str)> = form_of(req)
-    let count: u64 = std.num.parse_u64(field(form, "count").trim()) ?? 0
-    let batch: KeyBatch = Backend.dev_create_keys(ctx.token, slug, count) catch {
-        ApiError { message, .. } => return redirect_note(here, "err", message)
-    }
-    redirect_note(here, "ok", "Generated ${batch.count} keys. Export the batch to see them.")
-}
-
-pub fn dev_keys_revoke_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
-    let here: str = "/dev/g/${enc(slug)}/keys"
-    if ctx.user is .None { return need_login(here) }
-    let form: Vec<(str, str)> = form_of(req)
-    if field(form, "confirm") != "1" { return redirect_note(here, "err", "Tick the box to confirm the revoke.") }
-    let batch: u64 = std.num.parse_u64(field(form, "batch")) ?? 0
-    Backend.dev_revoke_batch(ctx.token, slug, batch) catch {
-        ApiError { message, .. } => return redirect_note(here, "err", message)
-    }
-    redirect_note(here, "ok", "Batch revoked.")
-}
-
-/// `GET /dev/g/{slug}/keys/export?batch=N`: the batch's keys as a CSV download.
-pub fn dev_keys_export(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
-    if ctx.user is .None { return need_login("/dev/g/${enc(slug)}/keys") }
-    let batch: u64 = std.num.parse_u64(query(req, "batch")) ?? 0
-    let keys: Vec<str> = Backend.dev_export_keys(ctx.token, slug, batch) catch {
-        ApiError { status, message } => return error_page(ctx, status, message)
-    }
-    let csv: str = "key\r\n"
-    for k in keys {
-        // Keys are generated by the server; anything outside the key alphabet is dropped so a
-        // spreadsheet cannot read a cell as a formula.
-        let clean: str = ""
-        for i in 0..k.len() {
-            let b: u8 = k.byte(i)
-            let ok: bool = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-'
-            if ok { clean.push(k[i..i + 1]) }
-        }
-        csv.push(clean)
-        csv.push("\r\n")
-    }
-    http.Response.text(200, move csv)
-        .with_content_type("text/csv; charset=utf-8")
-        .with_header("Content-Disposition", "attachment; filename=redeem-keys-${batch}.csv")
-        .with_header("Cache-Control", "no-store")
 }
 
 /// `/dev/g/{slug}/webhooks`: the payment webhook delivery log.
