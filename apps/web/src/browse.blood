@@ -78,7 +78,8 @@ priv fn grid_card(g: Game) -> str {
     let href: str = "/g/${enc(g.slug)}"
     let off: u64 = discount_pct(g)
     let s: str = "<article class='tray og-gcard'><a class='og-art' href='${href}' aria-label='${esc(g.title)}' style='${art_style(g)}'>"
-    if off > 0 { s.push("<span class='badge mono og-art__badge'><span class='dot dot--ok'></span>-${off}%</span>") }
+    // The price row repeats the discount, so the badge stays off real cover art.
+    if off > 0 && !(g.media.len() > 0 && css_url_ok(g.media[0])) { s.push("<span class='badge mono og-art__badge'><span class='dot dot--ok'></span>-${off}%</span>") }
     s.push("</a><div class='card og-gcard__body'><div><a class='og-title' href='${href}'>${esc(g.title)}</a><div class='t-small muted truncate'>${esc(g.developer)} · ${first_tag(g)}</div>")
     s.push("<div class='og-pills og-gcard__pills'><span class='tag'>${os_line(g)}</span><span class='tag'>${drm_label(g.drm_mode)}</span></div></div>")
     s.push("<div class='og-gcard__foot'>${price_html(g, "md")}<a class='btn btn--primary' href='${href}'>${cta_label(g)}</a></div></div></article>")

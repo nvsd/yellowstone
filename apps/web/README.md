@@ -8,6 +8,12 @@ each page as HTML and every action is a plain form post, so it works with JavaSc
 yet, so `Backend.Mock` (`src/mock.blood`) keeps sample data in memory. Nothing is bought,
 signed or verified, and the site says so in a strip under the top bar.
 
+The sample catalogue lists real games so the screens can be judged with real art. Each
+listing's `media` holds https addresses of its cover and screenshots on the publisher's
+public store CDN; the browser loads them from there and nothing is copied into this
+repository. This is for looking at the design only and must be replaced before any public
+release. The first image of a listing is its cover.
+
 ## Run it
 
 ```sh
