@@ -14,11 +14,23 @@ priv fn page_at(n: u64) -> Page {
     }
 }
 
-/// Screenshot variants: `--state empty|offline|loading`.
+/// Screenshot variants: `--state empty|offline|loading|paid|free|pending|failed`.
 pub fn apply_variant(mut s: State, variant: str) {
     if variant == "empty" { for i in 0..s.eng.games.len() { s.eng.games[i].owned = false } }
     if variant == "offline" { s.eng.offline_mode = true }
     if variant == "loading" { s.loading = true }
+    // Game page purchase states, on the first paid game the sample user does not own.
+    if variant == "paid" || variant == "pending" || variant == "failed" || variant == "free" {
+        for i in 0..s.eng.games.len() {
+            let g = s.eng.games[i]
+            if !g.owned && (g.price_cents == 0) == (variant == "free") {
+                s.game = i
+                s.eng.games[i].pending = variant == "pending"
+                s.eng.games[i].checkout_failed = variant == "failed"
+                break
+            }
+        }
+    }
 }
 
 priv fn shot(path: str, page: u64, dark: bool, variant: str) -> u8 needs { ui.WindowHost } {

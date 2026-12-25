@@ -43,6 +43,14 @@ pub enum Msg {
     StoreSort(u64)
     Feat(bool)
     ClearFilters
+    Shot(u64)
+    ShotStep(bool)
+    ReviewText { value: str }
+    ReviewRec(bool)
+    PostReview
+    EditReview
+    RetryCheckout(u64)
+    OpenDiscord(u64)
 }
 
 pub struct State {
@@ -75,6 +83,16 @@ pub struct State {
     store_sort: u64 = 0
     /// Position of the featured pager.
     feat: u64 = 0
+    /// Screenshot shown on the game page.
+    shot: u64 = 0
+    review_text: str = ""
+    review_rec: bool = true
+    /// Slug of the game whose review the user has posted in this session ("" for none).
+    review_for: str = ""
+    review_editing: bool = false
+    /// A URL the app owes the system browser (checkout, Discord invite). The engine bridge
+    /// opens it with `ui.desktop.open_url` and clears it; the views never open anything.
+    pending_url: str = ""
 }
 
 pub fn State.new() -> State { State { eng: Engine.demo() } }
@@ -87,6 +105,8 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
     match msg {
         .Go(p) => s.page = p
         .Open(i) => {
+            s.shot = 0
+            s.review_editing = false
             s.prev = s.page
             s.game = i
             s.page = .Game
@@ -110,7 +130,12 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .Search { value } => s.query = move value
         .StoreOs(i) => s.store_os = i
         .ToggleDrm => s.store_drm = !s.store_drm
-        .CancelPending(i) => { if i < s.eng.games.len() { s.eng.games[i].pending = false } }
+        .CancelPending(i) => {
+            if i < s.eng.games.len() {
+                s.eng.games[i].pending = false
+                s.eng.games[i].checkout_failed = false
+            }
+        }
         .Verify(i) => { let _ = s.eng.apply(i, og_engine.api.Action.Verify) }
         .Uninstall(i) => { let _ = s.eng.apply(i, og_engine.api.Action.Uninstall) }
         .Cancel(i) => { let _ = s.eng.apply(i, og_engine.api.Action.Cancel) }
@@ -169,6 +194,25 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             let n = featured(s.eng).len()
             if n > 0 { s.feat = if next { (s.feat + 1) % n } else { (s.feat + n - 1) % n } }
         }
+        .Shot(i) => s.shot = i % SHOTS
+        .ShotStep(next) => s.shot = if next { (s.shot + 1) % SHOTS } else { (s.shot + SHOTS - 1) % SHOTS }
+        .ReviewText { value } => s.review_text = move value
+        .ReviewRec(yes) => s.review_rec = yes
+        .PostReview => {
+            // Only entitled users may review; the server checks again.
+            if s.game < s.eng.games.len() && s.eng.games[s.game].owned && s.review_text.len() > 0 {
+                s.review_for = s.eng.games[s.game].slug.clone()
+                s.review_editing = false
+            }
+        }
+        .EditReview => s.review_editing = true
+        .RetryCheckout(i) => {
+            if i < s.eng.games.len() && !s.eng.games[i].owned {
+                s.eng.games[i].checkout_failed = false
+                s.eng.games[i].pending = true
+            }
+        }
+        .OpenDiscord(i) => { if i < s.eng.games.len() { s.pending_url = s.eng.games[i].discord_invite.clone() } }
         .ClearFilters => {
             s.query = ""
             s.store_tab = 0
