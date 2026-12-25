@@ -197,7 +197,6 @@ priv fn skeleton_grid(mut v: ui.View<Msg>, t: Tok) {
                     v.col("card", ui.Box { h: .Fill, gap: 8.0, style: v.style(card_style(t)) }) { mut v =>
                         skeleton(mut v, "a", 140.0, 16.0, t)
                         skeleton(mut v, "b", 220.0, 12.0, t)
-                        skeleton(mut v, "c", 180.0, 12.0, t)
                     }
                     v.rect("foot", ui.Box { h: .Fixed(36.0), style: v.style(ui.Style { bg: .Some(t.sunken), radius: 10.0 }) })
                 }
@@ -279,7 +278,7 @@ priv fn draw_search(s: State, t: Tok, mut v: ui.View<Msg>) {
                 }
             }
             v.col("os", ui.Box { gap: 8.0, style: v.style(group_style(t)) }) { mut v =>
-                txt(mut v, "l", "Runs on", 12.0, ui.FACE_MEDIUM, t.text2)
+                txt(mut v, "l", "Platform and licence", 12.0, ui.FACE_MEDIUM, t.text2)
                
                 v.row("a", ui.Box { gap: 6.0 }) { mut v =>
                     chip(mut v, "os0", "Any", s.store_os == 0, t, Msg.StoreOs(0))
@@ -291,7 +290,7 @@ priv fn draw_search(s: State, t: Tok, mut v: ui.View<Msg>) {
                     chip(mut v, "drm", "DRM-free only", s.store_drm, t, Msg.ToggleDrm)
                 }
             }
-            v.row("foot", ui.Box {}) { mut v => button(mut v, "clear", "Clear search and filters", secondary_style(t), .Fill, 36.0, Msg.ClearFilters) }
+            if res.len() > 0 { v.row("foot", ui.Box {}) { mut v => button(mut v, "clear", "Clear search and filters", secondary_style(t), .Fill, 36.0, Msg.ClearFilters) } }
         }
         v.col("results", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
             tray_head(mut v, "RESULTS", t.info, "${res.len()}", t)
