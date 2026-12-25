@@ -111,7 +111,7 @@ priv fn purchase_tray(mut v: ui.View<Msg>, s: State, i: u64, g: Game, t: Tok) {
                 button(mut v, "dismiss", "Dismiss", secondary_style(t), .Fill, 44.0, Msg.CancelPending(i))
             } else {
                 button(mut v, "act", if g.price_cents == 0 { "Claim" } else { "Buy" }, primary_style(t), .Fill, 44.0, Msg.Act(i))
-                button(mut v, "redeem", "Redeem a key", secondary_style(t), .Fill, 44.0, Msg.Go(.Store))
+                button(mut v, "redeem", "Redeem a key", secondary_style(t), .Fill, 44.0, Msg.Go(.Redeem))
             }
         }
     }

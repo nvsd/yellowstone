@@ -239,3 +239,48 @@ test "game page: purchase states, screenshots and reviews" {
     let _ = on(mut s, Msg.OpenDiscord(0), ui.Cmds.new<Msg>())
     assert s.pending_url.len() > 0
 }
+
+test "redeem formats keys and never grants; sign-in validates and masks" {
+    assert format_key("abcde fghij-klmno-pqrst") == "ABCDE-FGHIJ-KLMNO"
+    assert format_key("ab_c") == "ABC"
+    assert key_chars("ABCDE-FG") == 7
+    assert mask("hunter2") == "*******"
+    assert unmask("hunter", "******2") == "hunter2"
+    assert unmask("hunter2", "*****") == "hunte"
+    assert unmask("", "p") == "p"
+
+    let s = State.new()
+    let owned = s.eng.owned()
+    let _ = on(mut s, Msg.RedeemKey { value: "abcde-fg" }, ui.Cmds.new<Msg>())
+    assert s.redeem_key == "ABCDE-FG"
+    let _ = on(mut s, Msg.Redeem, ui.Cmds.new<Msg>())
+    assert s.redeem_state == 1
+    let _ = on(mut s, Msg.RedeemKey { value: "abcdefghijklmno" }, ui.Cmds.new<Msg>())
+    let _ = on(mut s, Msg.Redeem, ui.Cmds.new<Msg>())
+    assert s.redeem_state == 0 && s.redeem_note.len() > 0 && s.eng.owned() == owned
+
+    let _ = on(mut s, Msg.AuthTab(1), ui.Cmds.new<Msg>())
+    let _ = on(mut s, Msg.AuthSubmit, ui.Cmds.new<Msg>())
+    assert s.auth_error == "Choose a display name."
+    let _ = on(mut s, Msg.AuthName { value: "Zed" }, ui.Cmds.new<Msg>())
+    let _ = on(mut s, Msg.AuthEmail { value: "zed@example.com" }, ui.Cmds.new<Msg>())
+    let _ = on(mut s, Msg.AuthPass { value: "short" }, ui.Cmds.new<Msg>())
+    assert s.auth_pass == "short"
+    let _ = on(mut s, Msg.AuthSubmit, ui.Cmds.new<Msg>())
+    assert s.auth_error == "Use at least 12 characters for your password."
+
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    for variant in ["", "offline", "signedout", "register", "autherror", "badkey", "redeemed"] {
+        for dark in [false, true] {
+            for p in [Page.Redeem, Page.SignIn] {
+                let s2 = State.new()
+                s2.dark = dark
+                s2.page = p
+                apply_variant(mut s2, variant)
+                w.invalidate()
+                let _ = w.step_with(s2, mut sh, ui.OutlineText {}, draw)
+            }
+        }
+    }
+}

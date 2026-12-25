@@ -176,6 +176,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
                         .Downloads => draw_downloads(s, t, mut v)
                         .Settings => draw_settings(s, t, mut v)
                         .Game => draw_game(s, t, mut v)
+                        .Redeem => draw_redeem(s, t, mut v)
+                        .SignIn => draw_signin(s, t, mut v)
                     }
                 }
             }
