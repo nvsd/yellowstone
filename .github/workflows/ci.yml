@@ -12,7 +12,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Blood toolchain
         run: |
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh -o install.sh
+          sh install.sh --version 0.0.22
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Check, test, and benchmark Blood workspace
         run: |
@@ -57,6 +58,29 @@ jobs:
           blood pkg fetch
           blood check --all-errors
           blood test -k og_engine
+
+  engine-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood toolchain (pinned, checksum verified by the installer)
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh -o install.sh
+          sh install.sh --version 0.0.22
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Vendor OpenSSL 3.5+ (static libcrypto from Homebrew)
+        run: |
+          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+          ./apps/launcher-engine/scripts/vendor-openssl-macos.sh
+      - name: Check and test the launcher engine
+        working-directory: apps/launcher-engine
+        env:
+          OG_NET_TESTS: "1"
+          OG_EXPECT_PQ: "1"
+        run: |
+          blood pkg fetch
+          blood check --all-errors
+          blood test -k og_engine --show-output
 
   engine-windows:
     runs-on: windows-latest
@@ -176,4 +200,51 @@ jobs:
         with:
           name: OpenGamesLauncher-windows-x64
           path: apps/dist/OpenGamesLauncher
+          if-no-files-found: error
+
+  launcher-macos-package:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood toolchain (pinned, checksum verified by the installer)
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh -o install.sh
+          sh install.sh --version 0.0.22
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Vendor OpenSSL 3.5+ (static libcrypto from Homebrew)
+        run: |
+          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+          ./apps/launcher-engine/scripts/vendor-openssl-macos.sh | tee "$RUNNER_TEMP/openssl-used.txt"
+      - name: Build the launcher (release)
+        working-directory: apps
+        run: |
+          blood pkg fetch
+          mkdir -p dist/OpenGamesLauncher
+          blood build launcher.main --release -o dist/OpenGamesLauncher/OpenGamesLauncher
+      - name: Assemble the package
+        working-directory: apps
+        run: |
+          out=dist/OpenGamesLauncher
+          if otool -L "$out/OpenGamesLauncher" | grep -i "libcrypto\|libssl.*openssl"; then
+            echo "OpenSSL is linked dynamically; the package would need it installed" >&2
+            exit 1
+          fi
+          cp "$RUNNER_TEMP/openssl-used.txt" "$out/OPENSSL-VERSION.txt"
+          lic="$(brew --prefix openssl@3)/LICENSE.txt"
+          if [ -f "$lic" ]; then cp "$lic" "$out/OPENSSL-LICENSE.txt"; fi
+          {
+            echo "Open Games Launcher for macOS on Apple silicon (development build)"
+            echo "Commit: $GITHUB_SHA"
+            echo
+            echo "Run ./OpenGamesLauncher from Terminal. OpenSSL is linked into the"
+            echo "program, so no OpenSSL install is needed. This build is unsigned and"
+            echo "not notarized; macOS may refuse it until you allow it."
+          } > "$out/README.txt"
+          ls -l "$out"
+          shasum -a 256 "$out/OpenGamesLauncher"
+          tar -C dist -czf dist/OpenGamesLauncher-macos-arm64.tar.gz OpenGamesLauncher
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenGamesLauncher-macos-arm64
+          path: apps/dist/OpenGamesLauncher-macos-arm64.tar.gz
           if-no-files-found: error
