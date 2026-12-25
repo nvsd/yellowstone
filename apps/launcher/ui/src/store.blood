@@ -171,12 +171,11 @@ priv fn side_cards(mut v: ui.View<Msg>, s: State, t: Tok) {
         }
         v.col("redeem", ui.Box { h: .Fill, gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
             tray_head(mut v, "HAVE A KEY?", t.info, "", t)
-            v.col("card", ui.Box { h: .Fill, gap: 8.0, style: v.style(card_style(t)) }) { mut v =>
-                let fs = v.style(ui.Style { bg: .Some(t.sunken), radius: 8.0, color: .Some(if s.redeem_key.len() == 0 { t.text3 } else { t.text }) })
-                v.field("key", "XXXXX-XXXXX-XXXXX", s.redeem_key, ui.FieldSpec { h: .Fixed(36.0), font: .Some(ui.Font.sized(14.0, ui.FACE_TABULAR_MONO)), style: fs }) { move value => Msg.RedeemKey { value: move value } }
-                para(mut v, "note", if s.redeem_note.len() > 0 { s.redeem_note } else { "Keys from a developer, bundle or giveaway add the game to your library." }, 13.0, if s.redeem_note.len() > 0 { t.warn } else { t.text2 })
+            v.col("card", ui.Box { h: .Fill, gap: 6.0, style: v.style(card_style(t)) }) { mut v =>
+                txt(mut v, "k", "XXXXX-XXXXX-XXXXX", 14.0, ui.FACE_TABULAR_MONO, t.text3)
+                para(mut v, "note", "Keys from a developer, bundle or giveaway add the game to your library.", 13.0, t.text2)
             }
-            v.row("foot", ui.Box {}) { mut v => button(mut v, "go", "Redeem a key", primary_style(t), .Fill, 36.0, Msg.Redeem) }
+            v.row("foot", ui.Box {}) { mut v => button(mut v, "go", "Redeem a key", primary_style(t), .Fill, 36.0, Msg.Go(.Redeem)) }
         }
     }
 }

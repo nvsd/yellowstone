@@ -166,7 +166,7 @@ pub fn draw_home(s: State, t: Tok, mut v: ui.View<Msg>) {
                     button_disabled(mut v, "redeem", "Redeem a key", secondary_style(t), .Fill, 44.0)
                 } else {
                     button(mut v, "browse", "Browse the store", primary_style(t), .Fill, 44.0, Msg.Go(.Store))
-                    button(mut v, "redeem", "Redeem a key", secondary_style(t), .Fill, 44.0, Msg.Go(.Store))
+                    button(mut v, "redeem", "Redeem a key", secondary_style(t), .Fill, 44.0, Msg.Go(.Redeem))
                 }
             }
         }

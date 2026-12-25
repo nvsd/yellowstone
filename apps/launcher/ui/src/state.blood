@@ -2,7 +2,7 @@
 namespace launcher
 
 @derive(Copy, Eq)
-pub enum Page { Home, Store, Library, Downloads, Settings, Game }
+pub enum Page { Home, Store, Library, Downloads, Settings, Game, Redeem, SignIn }
 
 pub enum Msg {
     Go(Page)
@@ -51,6 +51,12 @@ pub enum Msg {
     EditReview
     RetryCheckout(u64)
     OpenDiscord(u64)
+    AuthTab(u64)
+    AuthName { value: str }
+    AuthEmail { value: str }
+    AuthPass { value: str }
+    AuthSubmit
+    RedeemReset
 }
 
 pub struct State {
@@ -93,6 +99,17 @@ pub struct State {
     /// A URL the app owes the system browser (checkout, Discord invite). The engine bridge
     /// opens it with `ui.desktop.open_url` and clears it; the views never open anything.
     pending_url: str = ""
+    /// Redeem page: 0 idle, 1 the key was refused, 2 the key added `redeem_game` to the library.
+    /// Only the engine sets 2, after the server accepts the key.
+    redeem_state: u64 = 0
+    redeem_game: u64 = 0
+    /// Sign-in page: 0 Sign in, 1 Create account.
+    auth_tab: u64 = 0
+    auth_name: str = ""
+    auth_email: str = ""
+    /// Kept out of the field: the field only ever holds one `*` per byte.
+    auth_pass: str = ""
+    auth_error: str = ""
 }
 
 pub fn State.new() -> State { State { eng: Engine.demo() } }
@@ -149,13 +166,33 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.eng.q.cap_bps = s.eng.bandwidth_cap_kbps * 1000
         }
         .RedeemKey { value } => {
-            s.redeem_key = move value
+            s.redeem_key = format_key(value)
             s.redeem_note = ""
+            s.redeem_state = 0
         }
         .Redeem => {
-            // The stand-in never accepts a key: only the server can verify one.
-            s.redeem_note = if s.redeem_key.len() == 0 { "Enter a key first." } else { "Keys are checked by the server. Connect the engine to redeem." }
+            // The UI never accepts a key: only the server can verify one.
+            if key_chars(s.redeem_key) < 15 {
+                s.redeem_state = 1
+                s.redeem_note = if s.redeem_key.len() == 0 { "Enter a key first." } else { "That key is too short. Keys have 15 letters and numbers." }
+            } else {
+                s.redeem_state = 0
+                s.redeem_note = "Keys are checked by the server. Connect the engine to redeem."
+            }
         }
+        .RedeemReset => {
+            s.redeem_key = ""
+            s.redeem_note = ""
+            s.redeem_state = 0
+        }
+        .AuthTab(i) => {
+            s.auth_tab = i
+            s.auth_error = ""
+        }
+        .AuthName { value } => s.auth_name = move value
+        .AuthEmail { value } => s.auth_email = move value
+        .AuthPass { value } => s.auth_pass = unmask(s.auth_pass, value)
+        .AuthSubmit => s.auth_error = auth_problem(s)
         .Menu(i) => {
             s.menu_game = i
             s.menu_open = true
