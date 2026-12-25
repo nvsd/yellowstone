@@ -69,3 +69,11 @@ body{margin:0;min-height:100vh}
 .og-search{order:9;max-width:none;flex-basis:100%}
 .page{padding:20px 14px 40px}
 }
+/* Developer portal: no side menu. Sections are a segmented row under the page title. */
+.dp-head{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.dp-head p{margin-top:4px;max-width:640px}
+.dp-crumb{display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:var(--text-secondary);font-size:13px;margin-bottom:6px}
+.dp-crumb__tile{width:16px;height:16px;border-radius:5px}
+.dp-seg{display:flex;max-width:100%;overflow-x:auto;align-self:flex-start}
+.dp-seg__item{display:inline-flex;align-items:center;text-decoration:none;flex:none}
+.dp-seg__item[aria-current="page"]{background:var(--bg-surface);color:var(--text-primary);font-weight:500;box-shadow:var(--shadow-sm)}

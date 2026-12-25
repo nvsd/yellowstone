@@ -65,21 +65,23 @@ priv fn dev_game(ctx: Ctx, slug: str) -> Game needs { Backend } fails { ApiError
 
 priv fn sub_link(slug: str, tail: str, label: str, current: str) -> str {
     let on: str = if tail == current { " aria-current='page'" } else { "" }
-    "<a class='nav__item' href='/dev/g/${enc(slug)}${tail}'${on}>${label}</a>"
+    "<a class='seg__item dp-seg__item' href='/dev/g/${enc(slug)}${tail}'${on}>${label}</a>"
 }
 
-/// A portal page for one game: side navigation, heading, then `body`.
+/// A portal page for one game: crumb, heading, the section row, then `body`.
+/// There is no side menu: the sections are a segmented row under the title.
 priv fn dev_shell(ctx: Ctx, req: http.Request, g: Game, tail: str, title: str, intro: str, body: str) -> http.Response {
-    let s: str = "<div class='og-dev'><nav class='og-side' aria-label='Game'><a class='btn btn--ghost' href='/dev'>All games</a><div class='row'><span class='tile'></span><div class='row__main'><div class='truncate'>${esc(g.title)}</div><div class='mono muted t-caption truncate'>${esc(g.slug)}</div></div></div><div class='nav'>"
+    let key_state: str = if g.publisher_key.len() > 0 { badge("active", "Key registered") } else { badge("pending", "No publisher key") }
+    let s: str = "<div class='og-col'><header class='dp-head'><div><div class='dp-crumb'><a href='/dev'>Games</a><span aria-hidden='true'>/</span><span class='tile dp-crumb__tile' style='${art_style(g)}'></span><span>${esc(g.title)}</span><span class='mono muted'>${esc(g.slug)}</span></div><h1 class='t-display'>${title}</h1><p class='muted'>${intro}</p></div>${key_state}</header>"
+    s.push("<nav class='seg dp-seg' aria-label='Game sections'>")
     s.push(sub_link(g.slug, "", "Listing", tail))
-    s.push(sub_link(g.slug, "/builds", "Builds and channels", tail))
+    s.push(sub_link(g.slug, "/builds", "Builds", tail))
     s.push(sub_link(g.slug, "/key", "Publisher key", tail))
     s.push(sub_link(g.slug, "/payments", "Payments", tail))
     s.push(sub_link(g.slug, "/keys", "Redeem keys", tail))
     s.push(sub_link(g.slug, "/webhooks", "Webhooks", tail))
     s.push(sub_link(g.slug, "/discord", "Discord", tail))
-    let key_state: str = if g.publisher_key.len() > 0 { badge("active", "Key registered") } else { badge("pending", "No publisher key") }
-    s.push("</div>${key_state}</nav><div class='og-col og-grow'><header><h1 class='t-display'>${title}</h1><p class='muted'>${intro}</p></header>${notice(req)}${body}</div></div>")
+    s.push("</nav>${notice(req)}${body}</div>")
     html(200, shell(ctx, "${title}: ${g.title}", "/dev", "", s))
 }
 
