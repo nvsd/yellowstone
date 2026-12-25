@@ -1,0 +1,116 @@
+/// Window frame: sidebar, titlebar and the page switch (COMPONENTS.md "App shell").
+namespace launcher
+
+priv fn nav_item(mut v: ui.View<Msg>, key: str, label: str, ic: Icon, page: Page, count: u64, s: State, t: Tok) {
+    let current = s.page == page
+    let st = if current {
+        v.style(ui.Style { bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), radius: 10.0, pad: ui.Insets.xy(10.0, 0.0), shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.05 })
+    } else {
+        v.style(ui.Style { hover_bg: .Some(t.hover), radius: 10.0, pad: ui.Insets.xy(10.0, 0.0) })
+    }
+    v.row(key, ui.Box { h: .Fixed(36.0), gap: 10.0, align: .Center, style: st }) { mut v =>
+        v.on_click(Msg.Go(page))
+        icon(mut v, "i", ic, 16.0, if current { t.text } else { t.text2 })
+        txt(mut v, "l", label, 14.0, if current { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if current { t.text } else { t.text2 })
+        v.space()
+        if count > 0 { txt(mut v, "n", "${count}", 12.0, ui.FACE_TABULAR_MONO, t.text3) }
+    }
+}
+
+priv fn sidebar(s: State, t: Tok, mut v: ui.View<Msg>) {
+    let e = s.eng
+    let st = v.style(ui.Style { bg: .Some(t.canvas), pad: ui.Insets.all(12.0) })
+    v.col("side", ui.Box { w: .Fixed(248.0), h: .Fill, gap: 4.0, style: st }) { mut v =>
+        v.row("acct", ui.Box { h: .Fixed(44.0), gap: 10.0, align: .Center, style: v.style(ui.Style { hover_bg: .Some(t.hover), radius: 10.0, pad: ui.Insets.xy(8.0, 0.0) }) }) { mut v =>
+            v.on_click(Msg.Go(.Settings))
+            tile(mut v, "tile", 5, 24.0)
+            v.col("who", ui.Box { w: .Hug }) { mut v =>
+                txt(mut v, "name", e.user, 14.0, ui.FACE_MEDIUM, t.text)
+            }
+            v.space()
+            icon(mut v, "chev", .UpDown, 16.0, t.text3)
+        }
+        v.spacer("gap", .Fill, .Fixed(8.0))
+        nav_item(mut v, "home", "Home", .Home, .Home, 0, s, t)
+        nav_item(mut v, "store", "Store", .Store, .Store, 0, s, t)
+        nav_item(mut v, "library", "Library", .Library, .Library, e.owned(), s, t)
+        nav_item(mut v, "downloads", "Downloads", .Download, .Downloads, e.count(.Downloading) + e.count(.Queued), s, t)
+        v.row("pinned-l", ui.Box { h: .Fixed(32.0), align: .End, pad: ui.Insets { left: 10.0, top: 0.0, right: 0.0, bottom: 6.0 } }) { mut v =>
+            txt(mut v, "t", "PINNED", 11.0, ui.FACE_MEDIUM, t.text3)
+        }
+        let shown: u64 = 0
+        for i in 0..e.games.len() {
+            if e.games[i].owned && shown < 4 {
+                shown += 1
+                v.row_ix(i, ui.Box { h: .Fixed(32.0), gap: 10.0, align: .Center, style: v.style(ui.Style { hover_bg: .Some(t.hover), radius: 10.0, pad: ui.Insets.xy(10.0, 0.0) }) }) { mut v =>
+                    v.on_click(Msg.Open(i))
+                    tile(mut v, "tile", i, 20.0)
+                    txt(mut v, "t", e.games[i].title, 13.0, ui.FACE_REGULAR, t.text2)
+                }
+            }
+        }
+        v.space()
+        v.row("conn", ui.Box { h: .Fixed(36.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            dot(mut v, "dot", 8.0, if e.offline_mode { t.idle } else { t.ok })
+            txt(mut v, "t", if e.offline_mode { "Offline mode" } else { "Connected" }, 13.0, ui.FACE_REGULAR, t.text2)
+        }
+        nav_item(mut v, "settings", "Settings", .Settings, .Settings, 0, s, t)
+    }
+}
+
+priv fn titlebar(s: State, t: Tok, mut v: ui.View<Msg>) {
+    let e = s.eng
+    v.row("bar", ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center, pad: ui.Insets { left: 24.0, top: 6.0, right: 16.0, bottom: 0.0 } }) { mut v =>
+        icon_button(mut v, "back", .Back, true, t, Msg.Back)
+        let field = v.style(ui.Style { bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), radius: 10.0, pad: ui.Insets.xy(10.0, 0.0) })
+        v.row("search", ui.Box { w: .Fixed(420.0), h: .Fixed(36.0), gap: 8.0, align: .Center, style: field }) { mut v =>
+            icon(mut v, "i", .Search, 16.0, t.text3)
+            let inner = v.style(ui.Style { color: .Some(if s.query.len() == 0 { t.text3 } else { t.text }), bg: .Some(t.surface) })
+            v.field("q", "Search games", s.query, ui.FieldSpec { h: .Fixed(30.0), font: .Some(ui.Font.sized(14.0, ui.FACE_REGULAR)), style: inner }) { move value => Msg.Search { value: move value } }
+            let kbd = v.style(ui.Style { bg: .Some(t.sunken), radius: 5.0, pad: ui.Insets.xy(6.0, 0.0) })
+            v.row("kbd", ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center, style: kbd }) { mut v =>
+                txt(mut v, "t", "Ctrl K", 11.0, ui.FACE_MONO, t.text3)
+            }
+        }
+        v.space()
+        if e.offline_mode { badge(mut v, "off", "Offline", t.idle, t) }
+        if e.active() is .Some(i) {
+            let pill = v.style(ui.Style { bg: .Some(t.surface), hover_bg: .Some(t.hover), border_w: 1.0, border: .Some(t.border), corners: .Capsule, pad: ui.Insets.xy(12.0, 0.0) })
+            v.row("dl", ui.Box { w: .Hug, h: .Fixed(32.0), gap: 8.0, align: .Center, style: pill }) { mut v =>
+                v.on_click(Msg.Go(.Downloads))
+                icon(mut v, "i", .Download, 16.0, t.text2)
+                txt(mut v, "pct", "${e.games[i].progress / 10}%", 12.0, ui.FACE_TABULAR_MONO, t.text)
+                txt(mut v, "spd", speed_text(e.speed_kbps), 12.0, ui.FACE_TABULAR_MONO, t.text3)
+            }
+        }
+        icon_button(mut v, "theme", .Sun, false, t, Msg.ToggleDark)
+        icon_button(mut v, "bell", .Bell, false, t, Msg.Go(.Downloads))
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = tok(s.dark)
+    v.key(ui.KeyIn.Char { ch: 49u32 }, ui.Mods { cmd: true }, Msg.Go(.Home))
+    v.key(ui.KeyIn.Char { ch: 50u32 }, ui.Mods { cmd: true }, Msg.Go(.Store))
+    v.key(ui.KeyIn.Char { ch: 51u32 }, ui.Mods { cmd: true }, Msg.Go(.Library))
+    v.key(ui.KeyIn.Char { ch: 52u32 }, ui.Mods { cmd: true }, Msg.Go(.Downloads))
+    v.key(ui.KeyIn.Left, ui.Mods { opt: true }, Msg.Back)
+    v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(t.canvas) }) }) { mut v =>
+        sidebar(s, t, mut v)
+        v.col("main", ui.Box { h: .Fill }) { mut v =>
+            titlebar(s, t, mut v)
+            v.scroll("page", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
+                v.col("content", ui.Box { max_w: 1120.0, gap: 24.0 }) { mut v =>
+                    match s.page {
+                        .Home => draw_home(s, t, mut v)
+                        .Store => draw_store(s, t, mut v)
+                        .Library => draw_library(s, t, mut v)
+                        .Downloads => draw_downloads(s, t, mut v)
+                        .Settings => draw_settings(s, t, mut v)
+                        .Game => draw_game(s, t, mut v)
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,114 @@
+/// Design tokens from game-client/foundation/tokens.json, light and dark.
+namespace launcher
+
+@derive(Copy)
+pub struct Tok {
+    canvas: ui.Color
+    tray: ui.Color
+    surface: ui.Color
+    sunken: ui.Color
+    hover: ui.Color
+    inverse: ui.Color
+    border_subtle: ui.Color
+    border: ui.Color
+    border_strong: ui.Color
+    text: ui.Color
+    text2: ui.Color
+    text3: ui.Color
+    text_inverse: ui.Color
+    ok: ui.Color
+    warn: ui.Color
+    danger: ui.Color
+    info: ui.Color
+    idle: ui.Color
+    violet: ui.Color
+    hero_a: ui.Color
+    hero_c: ui.Color
+}
+
+pub fn rgb(x: u32) -> ui.Color { ui.Color.from_rgb(x, 1.0) }
+
+pub fn tok(dark: bool) -> Tok {
+    if dark {
+        Tok {
+            canvas: rgb(0x0E0E0Fu32), tray: rgb(0x141415u32), surface: rgb(0x1B1B1Du32), sunken: rgb(0x232326u32)
+            hover: rgb(0x222225u32), inverse: rgb(0xF2F2F2u32), border_subtle: rgb(0x222225u32), border: rgb(0x2A2A2Du32)
+            border_strong: rgb(0x3A3A3Eu32), text: rgb(0xF2F2F2u32), text2: rgb(0xA6A6ABu32), text3: rgb(0x8F8F95u32)
+            text_inverse: rgb(0x141414u32), ok: rgb(0x4CB37Au32), warn: rgb(0xE08A4Bu32), danger: rgb(0xEC6A5Eu32)
+            info: rgb(0x6F97F2u32), idle: rgb(0x6E6E74u32), violet: rgb(0xA08BF0u32), hero_a: rgb(0xEE4B9Bu32), hero_c: rgb(0xC56BDFu32)
+        }
+    } else {
+        Tok {
+            canvas: rgb(0xFAFAFAu32), tray: rgb(0xF6F6F6u32), surface: rgb(0xFFFFFFu32), sunken: rgb(0xF1F1F1u32)
+            hover: rgb(0xF5F5F5u32), inverse: rgb(0x171717u32), border_subtle: rgb(0xEFEFEFu32), border: rgb(0xE8E8E8u32)
+            border_strong: rgb(0xDADADAu32), text: rgb(0x141414u32), text2: rgb(0x666666u32), text3: rgb(0x757575u32)
+            text_inverse: rgb(0xFFFFFFu32), ok: rgb(0x2F7D4Fu32), warn: rgb(0xB4531Au32), danger: rgb(0xB42318u32)
+            info: rgb(0x3B6FE0u32), idle: rgb(0x9A9A9Au32), violet: rgb(0x7C5CE0u32), hero_a: rgb(0xEE4B9Bu32), hero_c: rgb(0xC56BDFu32)
+        }
+    }
+}
+
+/// Two-stop stand-ins for the g1..g8 tile gradients (Blood gradients have two stops).
+pub fn tile_gradient(n: u64) -> ui.Gradient {
+    let (a, b) = match n % 8 {
+        0 => (0xA77BF3u32, 0xFFC24Bu32)
+        1 => (0xF23DC4u32, 0x7FA8F5u32)
+        2 => (0xF7B2D9u32, 0xD9A0EEu32)
+        3 => (0xF5A66Bu32, 0x8FB4F5u32)
+        4 => (0xF8D66Bu32, 0x8FE0C8u32)
+        5 => (0x5B7CF7u32, 0xF08BC8u32)
+        6 => (0x2FB8A0u32, 0x5B9CF7u32)
+        _ => (0xF2644Bu32, 0xF7A64Bu32)
+    }
+    ui.Gradient { from: rgb(a), to: rgb(b), vertical: true }
+}
+
+/// Outer off-white tray: radius 16, 1px border, 6px padding.
+pub fn tray_style(t: Tok) -> ui.Style {
+    ui.Style { bg: .Some(t.tray), border_w: 1.0, border: .Some(t.border), radius: 16.0, pad: ui.Insets.all(7.0) }
+}
+
+/// Inset white card: radius 12, 1px border, soft shadow.
+pub fn card_style(t: Tok) -> ui.Style {
+    ui.Style {
+        bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), radius: 12.0, pad: ui.Insets.all(16.0)
+        shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.05
+    }
+}
+
+pub fn text_style(pt: f32, face: u8, color: ui.Color) -> ui.Style {
+    ui.Style { font: ui.Font.sized(pt, face), color: .Some(color) }
+}
+
+/// Near-black primary button.
+pub fn primary_style(t: Tok) -> ui.Style {
+    ui.Style {
+        bg: .Some(t.inverse), hover_bg: .Some(ui.Color.mix_srgb(t.inverse, t.surface, 0.12)), color: .Some(t.text_inverse)
+        radius: 10.0, pad: ui.Insets.xy(14.0, 0.0), font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center)
+    }
+}
+
+/// White secondary button with a border.
+pub fn secondary_style(t: Tok) -> ui.Style {
+    ui.Style {
+        bg: .Some(t.surface), hover_bg: .Some(t.hover), color: .Some(t.text), border_w: 1.0, border: .Some(t.border)
+        radius: 10.0, pad: ui.Insets.xy(14.0, 0.0), font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center)
+    }
+}
+
+/// The one hero action: pink to violet gradient.
+pub fn hero_style(t: Tok) -> ui.Style {
+    ui.Style {
+        gradient: .Some(ui.Gradient { from: t.hero_a, to: t.hero_c }), color: .Some(rgb(0xFFFFFFu32))
+        corners: .Capsule, pad: ui.Insets.xy(20.0, 0.0), font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center)
+        shadow_blur: 24.0, shadow_dy: 10.0, shadow_alpha: 0.18
+    }
+}
+
+/// Ghost button: no border until hovered.
+pub fn ghost_style(t: Tok) -> ui.Style {
+    ui.Style {
+        hover_bg: .Some(t.hover), color: .Some(t.text2)
+        radius: 10.0, pad: ui.Insets.xy(14.0, 0.0), font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center)
+    }
+}

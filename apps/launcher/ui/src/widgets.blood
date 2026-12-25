@@ -1,0 +1,203 @@
+/// Shared components from game-client/foundation/COMPONENTS.md.
+namespace launcher
+
+pub fn txt(mut v: ui.View<Msg>, key: str, s: str, pt: f32, face: u8, color: ui.Color) {
+    v.text(key, s, v.style(text_style(pt, face, color)))
+}
+
+/// Text that fills the row and wraps.
+pub fn para(mut v: ui.View<Msg>, key: str, s: str, pt: f32, color: ui.Color) {
+    v.text_box(key, s, .Fill, .Hug, v.style(text_style(pt, ui.FACE_REGULAR, color)))
+}
+
+pub fn dot(mut v: ui.View<Msg>, key: str, size: f32, color: ui.Color) {
+    v.rect(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style: v.style(ui.Style { bg: .Some(color), corners: .Capsule }) })
+}
+
+/// Small uppercase label with a coloured 8px dot.
+pub fn eyebrow(mut v: ui.View<Msg>, key: str, label: str, color: ui.Color, t: Tok) {
+    v.row(key, ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        dot(mut v, "dot", 8.0, color)
+        txt(mut v, "t", label, 11.0, ui.FACE_MEDIUM, t.text2)
+    }
+}
+
+/// Tray head row: eyebrow on the left, an optional mono note on the right.
+pub fn tray_head(mut v: ui.View<Msg>, label: str, color: ui.Color, note: str, t: Tok) {
+    v.row("head", ui.Box { h: .Fixed(34.0), align: .Center, pad: ui.Insets { left: 12.0, top: 4.0, right: 10.0, bottom: 4.0 } }) { mut v =>
+        eyebrow(mut v, "eb", label, color, t)
+        v.space()
+        if note.len() > 0 { txt(mut v, "note", note, 12.0, ui.FACE_TABULAR_MONO, t.text3) }
+    }
+}
+
+/// Pill badge, height 22, with a 6px status dot.
+pub fn badge(mut v: ui.View<Msg>, key: str, label: str, color: ui.Color, t: Tok) {
+    let st = v.style(ui.Style { bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), corners: .Capsule, pad: ui.Insets { left: 7.0, top: 0.0, right: 9.0, bottom: 0.0 } })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(22.0), gap: 6.0, align: .Center, style: st }) { mut v =>
+        dot(mut v, "dot", 6.0, color)
+        txt(mut v, "t", label, 12.0, ui.FACE_REGULAR, t.text2)
+    }
+}
+
+/// Outline-only pill tag.
+pub fn tag(mut v: ui.View<Msg>, key: str, label: str, t: Tok) {
+    let st = v.style(ui.Style { border_w: 1.0, border: .Some(t.border), corners: .Capsule, pad: ui.Insets.xy(8.0, 0.0) })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(22.0), align: .Center, style: st }) { mut v =>
+        txt(mut v, "t", label, 12.0, ui.FACE_REGULAR, t.text2)
+    }
+}
+
+pub fn state_color(s: InstallState, t: Tok) -> ui.Color {
+    match s {
+        .Ready => t.ok
+        .Downloading => t.info
+        .Verifying => t.violet
+        .Queued => t.idle
+        .UpdateAvailable => t.warn
+        .Corrupted => t.danger
+        .NotInstalled => t.idle
+    }
+}
+
+/// Install-state badge: always a dot and a word. Not installed is a hollow ring, queued a square.
+pub fn state_badge(mut v: ui.View<Msg>, key: str, s: InstallState, t: Tok) {
+    let st = v.style(ui.Style { bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), corners: .Capsule, pad: ui.Insets { left: 7.0, top: 0.0, right: 9.0, bottom: 0.0 } })
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(22.0), gap: 6.0, align: .Center, style: st }) { mut v =>
+        let c = state_color(s, t)
+        let mark = match s {
+            .NotInstalled => ui.Style { border_w: 1.5, border: .Some(c), corners: .Capsule }
+            .Queued => ui.Style { bg: .Some(c), radius: 1.5 }
+            _ => ui.Style { bg: .Some(c), corners: .Capsule }
+        }
+        v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: v.style(mark) })
+        txt(mut v, "t", s.short(), 12.0, ui.FACE_REGULAR, t.text2)
+    }
+}
+
+/// Button, height 36 (28 small, 44 extra large). Built as a centred row so the label stays
+/// centred at any width.
+pub fn button(mut v: ui.View<Msg>, key: str, label: str, st: ui.Style, w: ui.Sizing, h: f32, move msg: Msg) {
+    let label_st = ui.Style { font: ui.Font.sized(st.font.effective_pt(), ui.FACE_MEDIUM), color: st.color }
+    v.row(key, ui.Box { w, h: .Fixed(h), align: .Center, justify: .Center, style: v.style(st) }) { mut v =>
+        v.on_click(move msg)
+        v.text("label", label, v.style(label_st))
+    }
+}
+
+/// 32px square icon button.
+pub fn icon_button(mut v: ui.View<Msg>, key: str, ic: Icon, ghost: bool, t: Tok, move msg: Msg) {
+    let st = if ghost {
+        v.style(ui.Style { hover_bg: .Some(t.hover), radius: 8.0 })
+    } else {
+        v.style(ui.Style { bg: .Some(t.surface), hover_bg: .Some(t.hover), border_w: 1.0, border: .Some(t.border), radius: 8.0 })
+    }
+    v.row(key, ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        icon(mut v, "i", ic, 16.0, t.text2)
+    }
+}
+
+/// 24px gradient tile (44 large).
+pub fn tile(mut v: ui.View<Msg>, key: str, ix: u64, size: f32) {
+    let r = if size > 30.0 { 12.0 } else { 7.0 }
+    v.rect(key, ui.Box { w: .Fixed(size), h: .Fixed(size), style: v.style(ui.Style { gradient: .Some(tile_gradient(ix)), radius: r }) })
+}
+
+/// Gradient cover with the title bottom-left, used until real art is loaded.
+pub fn cover(mut v: ui.View<Msg>, key: str, ix: u64, title: str, w: ui.Sizing, h: f32) {
+    let st = v.style(ui.Style { gradient: .Some(tile_gradient(ix)), radius: 9.0, pad: ui.Insets.all(10.0) })
+    v.col(key, ui.Box { w, h: .Fixed(h), justify: .End, style: st }) { mut v =>
+        txt(mut v, "t", title, 13.0, ui.FACE_MEDIUM, ui.Color.from_rgb(0xFFFFFFu32, 0.95))
+    }
+}
+
+/// Segmented control: sunken track, raised white active item. `which` 0 = store, 1 = library.
+pub fn segmented(mut v: ui.View<Msg>, key: str, labels: [str], active: u64, which: u64, t: Tok) {
+    let track = v.style(ui.Style { bg: .Some(t.sunken), radius: 10.0, pad: ui.Insets.all(3.0) })
+    let on_st = v.style(ui.Style {
+        bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border_strong), radius: 7.0, pad: ui.Insets.xy(12.0, 0.0)
+        shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.08, color: .Some(t.text), font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+    })
+    let off_st = v.style(ui.Style {
+        bg: .Some(t.sunken), hover_bg: .Some(t.hover), radius: 7.0, pad: ui.Insets.xy(12.0, 0.0)
+        color: .Some(t.text2), font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+    })
+    v.row(key, ui.Box { w: .Hug, gap: 2.0, style: track }) { mut v =>
+        for i in 0..labels.len() {
+            let st = if i == active { on_st } else { off_st }
+            let msg = if which == 0 { Msg.StoreFilter(i) } else { Msg.LibFilter(i) }
+            v.button_box(labels[i], labels[i], .Hug, .Fixed(28.0), st, move msg)
+        }
+    }
+}
+
+/// Progress bar, height 6, `p` in thousandths, `w` points wide. The active download uses the
+/// hero gradient.
+pub fn progress(mut v: ui.View<Msg>, key: str, p: u64, w: f32, hero: bool, t: Tok) {
+    let track = v.style(ui.Style { bg: .Some(t.sunken), corners: .Capsule, clip_children: true })
+    let fill = if hero { ui.Style { gradient: .Some(ui.Gradient { from: t.hero_a, to: t.hero_c }), corners: .Capsule } } else { ui.Style { bg: .Some(t.inverse), corners: .Capsule } }
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(6.0), style: track }) { mut v =>
+        v.rect("fill", ui.Box { w: .Fixed(w * p.to_f32() / 1000.0), h: .Fixed(6.0), style: v.style(fill) })
+        v.spring_size()
+    }
+}
+
+/// Width of the centred page column: the window minus the sidebar and page padding, at most 1120.
+pub fn content_w(mut v: ui.View<Msg>) -> f32 {
+    std.num.min<f32>(v.width() - 248.0 - 48.0, 1120.0)
+}
+
+/// Speed sparkline, height 48: a line in the info colour.
+pub fn sparkline(mut v: ui.View<Msg>, key: str, w: f32, seed: u64, t: Tok) {
+    let ink = t.info
+    v.canvas(key, ui.Size { w, h: 48.0 }) { mut c, _ =>
+        let st = ui.canvas.StrokeStyle { width: 1.5, ink, caps: ui.CAP_ROUND }
+        let n: u64 = 48
+        let step = w / (n - 1).to_f32()
+        let prev = 30.0
+        for i in 1..n {
+            let wob = ((i * 7919 + seed * 31 + (i * i) * 13) % 23).to_f32()
+            let y = 8.0 + wob * 1.3
+            c.line(ui.canvas.Pt.new((i - 1).to_f32() * step, prev), ui.canvas.Pt.new(i.to_f32() * step, y), st)
+            prev = y
+        }
+    }
+}
+
+/// List row: min height 44, radius 12, inside a tray.
+pub fn row_style(t: Tok) -> ui.Style {
+    ui.Style { bg: .Some(t.surface), hover_bg: .Some(t.hover), border_w: 1.0, border: .Some(t.border), radius: 12.0, pad: ui.Insets.xy(12.0, 8.0) }
+}
+
+/// Sunken bar standing in for text while loading.
+pub fn skeleton(mut v: ui.View<Msg>, key: str, w: f32, h: f32, t: Tok) {
+    v.rect(key, ui.Box { w: .Fixed(w), h: .Fixed(h), style: v.style(ui.Style { bg: .Some(t.sunken), radius: 6.0 }) })
+}
+
+/// Filter chip: white outline, near-black when selected.
+pub fn chip(mut v: ui.View<Msg>, key: str, label: str, selected: bool, t: Tok, move msg: Msg) {
+    let st = if selected {
+        ui.Style { bg: .Some(t.inverse), color: .Some(t.text_inverse), corners: .Capsule, pad: ui.Insets.xy(12.0, 0.0), font: ui.Font.sized(13.0, ui.FACE_MEDIUM) }
+    } else {
+        ui.Style { bg: .Some(t.surface), hover_bg: .Some(t.hover), color: .Some(t.text2), border_w: 1.0, border: .Some(t.border), corners: .Capsule, pad: ui.Insets.xy(12.0, 0.0), font: ui.Font.sized(13.0, ui.FACE_REGULAR) }
+    }
+    v.button_box(key, label, .Hug, .Fixed(28.0), v.style(st), move msg)
+}
+
+/// Price run: optional grey old price, the current price in mono, and a discount badge.
+pub fn price(mut v: ui.View<Msg>, key: str, g: Game, pt: f32, t: Tok) {
+    v.row(key, ui.Box { w: .Hug, gap: 8.0, align: .Center }) { mut v =>
+        if g.owned {
+            txt(mut v, "now", "Owned", pt, ui.FACE_TABULAR_MONO, t.text2)
+        } else {
+            if g.off_pct > 0 { txt(mut v, "was", price_text(g.price_cents), pt - 1.0, ui.FACE_TABULAR_MONO, t.text3) }
+            txt(mut v, "now", price_text(g.now_cents()), pt, ui.FACE_TABULAR_MONO, t.text)
+            if g.off_pct > 0 { badge(mut v, "off", "-${g.off_pct}%", t.ok, t) }
+        }
+    }
+}
+
+pub fn os_text(g: Game) -> str {
+    if g.macos && g.linux { "Windows · macOS · Linux" } else if g.macos { "Windows · macOS" } else if g.linux { "Windows · Linux" } else { "Windows" }
+}

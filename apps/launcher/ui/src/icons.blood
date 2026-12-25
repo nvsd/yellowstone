@@ -1,0 +1,122 @@
+/// Line icons drawn as canvas strokes on the foundation's 24 grid, 1.5 stroke, round caps.
+namespace launcher
+
+@derive(Copy, Eq)
+pub enum Icon { Home, Store, Library, Download, Stream, Settings, Search, Back, Play, Check, Pause, Sun, More, Bell, UpDown, Forward, Close }
+
+priv fn seg(mut c: ui.canvas.Ctx, k: f32, x0: f32, y0: f32, x1: f32, y1: f32, st: ui.canvas.StrokeStyle) {
+    c.line(ui.canvas.Pt.new(x0 * k, y0 * k), ui.canvas.Pt.new(x1 * k, y1 * k), st)
+}
+
+priv fn boxed(mut c: ui.canvas.Ctx, k: f32, x: f32, y: f32, w: f32, h: f32, st: ui.canvas.StrokeStyle) {
+    seg(mut c, k, x, y, x + w, y, st)
+    seg(mut c, k, x + w, y, x + w, y + h, st)
+    seg(mut c, k, x + w, y + h, x, y + h, st)
+    seg(mut c, k, x, y + h, x, y, st)
+}
+
+pub fn paint_icon(ic: Icon, mut c: ui.canvas.Ctx, size: f32, ink: ui.Color) {
+    let k = size / 24.0
+    let st = ui.canvas.StrokeStyle { width: 1.5, ink, caps: ui.CAP_ROUND }
+    match ic {
+        .Home => {
+            seg(mut c, k, 3.0, 10.5, 12.0, 3.0, st)
+            seg(mut c, k, 12.0, 3.0, 21.0, 10.5, st)
+            seg(mut c, k, 21.0, 10.5, 21.0, 21.0, st)
+            seg(mut c, k, 21.0, 21.0, 3.0, 21.0, st)
+            seg(mut c, k, 3.0, 21.0, 3.0, 10.5, st)
+            boxed(mut c, k, 9.0, 15.0, 6.0, 6.0, st)
+        }
+        .Store => {
+            seg(mut c, k, 5.0, 8.0, 19.0, 8.0, st)
+            seg(mut c, k, 19.0, 8.0, 18.0, 20.0, st)
+            seg(mut c, k, 18.0, 20.0, 6.0, 20.0, st)
+            seg(mut c, k, 6.0, 20.0, 5.0, 8.0, st)
+            c.arc(ui.canvas.Pt.new(12.0 * k, 6.5 * k), 3.0 * k, 3.1416, 6.2832, st)
+        }
+        .Library => {
+            boxed(mut c, k, 4.0, 4.0, 7.0, 7.0, st)
+            boxed(mut c, k, 13.0, 4.0, 7.0, 7.0, st)
+            boxed(mut c, k, 4.0, 13.0, 7.0, 7.0, st)
+            boxed(mut c, k, 13.0, 13.0, 7.0, 7.0, st)
+        }
+        .Download => {
+            seg(mut c, k, 12.0, 4.0, 12.0, 15.0, st)
+            seg(mut c, k, 7.0, 11.0, 12.0, 16.0, st)
+            seg(mut c, k, 12.0, 16.0, 17.0, 11.0, st)
+            seg(mut c, k, 5.0, 20.0, 19.0, 20.0, st)
+        }
+        .Stream => {
+            boxed(mut c, k, 3.0, 5.0, 18.0, 12.0, st)
+            seg(mut c, k, 8.0, 21.0, 16.0, 21.0, st)
+            seg(mut c, k, 12.0, 17.0, 12.0, 21.0, st)
+        }
+        .Settings => {
+            seg(mut c, k, 4.0, 7.0, 14.0, 7.0, st)
+            seg(mut c, k, 18.0, 7.0, 20.0, 7.0, st)
+            seg(mut c, k, 4.0, 17.0, 6.0, 17.0, st)
+            seg(mut c, k, 10.0, 17.0, 20.0, 17.0, st)
+            seg(mut c, k, 16.0, 5.0, 16.0, 9.0, st)
+            seg(mut c, k, 8.0, 15.0, 8.0, 19.0, st)
+        }
+        .Search => {
+            c.arc(ui.canvas.Pt.new(11.0 * k, 11.0 * k), 7.0 * k, 0.0, 6.2832, st)
+            seg(mut c, k, 16.0, 16.0, 20.0, 20.0, st)
+        }
+        .Back => {
+            seg(mut c, k, 15.0, 5.0, 8.0, 12.0, st)
+            seg(mut c, k, 8.0, 12.0, 15.0, 19.0, st)
+        }
+        .Play => {
+            seg(mut c, k, 8.0, 5.0, 19.0, 12.0, st)
+            seg(mut c, k, 19.0, 12.0, 8.0, 19.0, st)
+            seg(mut c, k, 8.0, 19.0, 8.0, 5.0, st)
+        }
+        .Check => {
+            seg(mut c, k, 5.0, 12.5, 10.0, 17.5, st)
+            seg(mut c, k, 10.0, 17.5, 19.0, 7.0, st)
+        }
+        .Pause => {
+            seg(mut c, k, 9.0, 6.0, 9.0, 18.0, st)
+            seg(mut c, k, 15.0, 6.0, 15.0, 18.0, st)
+        }
+        .More => {
+            let d = ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND }
+            seg(mut c, k, 6.0, 12.0, 6.01, 12.0, d)
+            seg(mut c, k, 12.0, 12.0, 12.01, 12.0, d)
+            seg(mut c, k, 18.0, 12.0, 18.01, 12.0, d)
+        }
+        .Bell => {
+            seg(mut c, k, 6.0, 16.0, 6.0, 11.0, st)
+            c.arc(ui.canvas.Pt.new(12.0 * k, 11.0 * k), 6.0 * k, 3.1416, 6.2832, st)
+            seg(mut c, k, 18.0, 11.0, 18.0, 16.0, st)
+            seg(mut c, k, 4.5, 18.0, 19.5, 18.0, st)
+            seg(mut c, k, 10.0, 21.0, 14.0, 21.0, st)
+        }
+        .UpDown => {
+            seg(mut c, k, 8.0, 10.0, 12.0, 6.0, st)
+            seg(mut c, k, 12.0, 6.0, 16.0, 10.0, st)
+            seg(mut c, k, 8.0, 14.0, 12.0, 18.0, st)
+            seg(mut c, k, 12.0, 18.0, 16.0, 14.0, st)
+        }
+        .Forward => {
+            seg(mut c, k, 9.0, 5.0, 16.0, 12.0, st)
+            seg(mut c, k, 16.0, 12.0, 9.0, 19.0, st)
+        }
+        .Close => {
+            seg(mut c, k, 6.0, 6.0, 18.0, 18.0, st)
+            seg(mut c, k, 18.0, 6.0, 6.0, 18.0, st)
+        }
+        .Sun => {
+            c.arc(ui.canvas.Pt.new(12.0 * k, 12.0 * k), 4.0 * k, 0.0, 6.2832, st)
+            seg(mut c, k, 12.0, 2.0, 12.0, 4.0, st)
+            seg(mut c, k, 12.0, 20.0, 12.0, 22.0, st)
+            seg(mut c, k, 2.0, 12.0, 4.0, 12.0, st)
+            seg(mut c, k, 20.0, 12.0, 22.0, 12.0, st)
+        }
+    }
+}
+
+pub fn icon(mut v: ui.View<Msg>, key: str, ic: Icon, size: f32, ink: ui.Color) {
+    v.canvas(key, ui.Size { w: size, h: size }) { mut c, _ => paint_icon(ic, mut c, size, ink) }
+}

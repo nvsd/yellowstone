@@ -1,0 +1,54 @@
+namespace launcher
+
+test "prices and sizes format" {
+    assert price_text(0) == "Free"
+    assert price_text(1999) == "$$19.99"
+    assert price_text(905) == "$$9.05"
+    assert size_text(8400) == "8.4 GB"
+    assert size_text(950) == "950 MB"
+}
+
+test "navigation and the primary action change state" {
+    let s = State.new()
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Activate { id: ui.key("root").child("side").child("library") }, draw, on)
+    assert s.page == .Library
+    assert s.eng.games[3].state is .NotInstalled
+    let cmds = on(mut s, Msg.Act(3), ui.Cmds.new<Msg>())
+    assert cmds.is_empty()
+    assert s.eng.games[3].state is .Queued
+}
+
+test "store filters, pause, cancel, verify and redeem stand-in" {
+    let s = State.new()
+    let _ = on(mut s, Msg.Act(1), ui.Cmds.new<Msg>())
+    assert s.eng.games[1].paused && s.eng.games[1].state is .Downloading
+    let _ = on(mut s, Msg.Cancel(1), ui.Cmds.new<Msg>())
+    assert s.eng.games[1].state is .NotInstalled
+    let _ = on(mut s, Msg.Verify(0), ui.Cmds.new<Msg>())
+    assert s.eng.games[0].state is .Verifying
+    // A paid game is never granted by the UI alone: it only goes pending.
+    let _ = on(mut s, Msg.Act(6), ui.Cmds.new<Msg>())
+    assert s.eng.games[6].pending && !s.eng.games[6].owned
+    let _ = on(mut s, Msg.RedeemKey { value: "ABCDE-FGHIJ-KLMNO" }, ui.Cmds.new<Msg>())
+    let _ = on(mut s, Msg.Redeem, ui.Cmds.new<Msg>())
+    assert s.redeem_note.len() > 0 && s.eng.owned() == 6
+    assert s.eng.games[6].now_cents() == 1079
+}
+
+test "every page draws in light and dark" {
+    let s = State.new()
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    for dark in [false, true] {
+        s.dark = dark
+        for p in [Page.Home, Page.Store, Page.Library, Page.Downloads, Page.Settings, Page.Game] {
+            s.page = p
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        }
+    }
+    assert w.rect_of(ui.key("root")) is .Some(_)
+}
