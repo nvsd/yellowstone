@@ -41,14 +41,16 @@ priv fn shot(path: str, page: u64, dark: bool, variant: str) -> u8 needs { ui.Wi
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.SystemEnv } {
+    provide { ui.WindowHost, std.sys.SystemEnv, og_engine.native.Http } {
         let args = std.os.args()
         let out = ""
         let page: u64 = 0
         let dark = false
         let variant = ""
+        let server = ""
         for i in 0..args.len() {
             if args[i] == "--dark" { dark = true }
+            if args[i] == "--server" && i + 1 < args.len() { server = args[i + 1].clone() }
             if args[i] == "--shot" && i + 1 < args.len() { out = args[i + 1].clone() }
             if args[i] == "--state" && i + 1 < args.len() { variant = args[i + 1].clone() }
             if args[i] == "--page" && i + 1 < args.len() { page = std.num.parse_u64(args[i + 1]) ?? 0 }
@@ -60,6 +62,19 @@ pub fn main() -> u8 {
         let _ = sh.set_min_size(1024.0, 640.0)
         let scene = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
         let state = State.new()
+        if server.len() > 0 {
+            // The token comes from the environment until sign-in exists. It is never logged.
+            let token = std.sys.Env.var("OG_TOKEN") ?? ""
+            try { state.eng.load(server, token)? } catch {
+                e => {
+                    state.eng.games = []
+                    state.eng.q = og_engine.queue.new_queue()
+                    state.eng.online = false
+                    state.eng.server = server.clone()
+                    state.load_error = e.text()
+                }
+            }
+        }
         sh.run_with(mut scene, mut state, 16u64, draw, on)
         0u8
     }

@@ -163,6 +163,12 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
             v.rect("rule", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(t.border) }) })
             v.scroll("page", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
                 v.col("content", ui.Box { max_w: CONTENT_MAX, gap: 24.0 }) { mut v =>
+                    if s.load_error.len() > 0 {
+                        v.row("load-error", ui.Box { gap: 10.0, align: .Center, style: v.style(row_style(t)) }) { mut v =>
+                            dot(mut v, "dot", 8.0, t.danger)
+                            txt(mut v, "t", s.load_error, 13.0, ui.FACE_REGULAR, t.text)
+                        }
+                    }
                     match s.page {
                         .Home => draw_home(s, t, mut v)
                         .Store => draw_store(s, t, mut v)

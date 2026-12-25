@@ -60,6 +60,8 @@ pub struct State {
     redeem_note: str = ""
     menu_open: bool = false
     account_open: bool = false
+    /// Why the catalog could not be loaded from the server, empty when it was.
+    load_error: str = ""
     menu_game: u64 = 0
     crash_open: bool = false
     report_sent: bool = false

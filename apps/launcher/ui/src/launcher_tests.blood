@@ -169,3 +169,33 @@ test "store browse, search, sort, filters and empty results" {
         let _ = w.step_with(s2, mut sh, ui.OutlineText {}, draw)
     }
 }
+
+test "server catalog and entitlements decode and map" {
+    let games_json = r#"[{"slug":"tidewrights","title":"Tidewrights","developer":"Low Tide","description":"Build boats.","tags":["Sim","Cozy"],"os":["windows","linux"],"drm_mode":"DrmFree","price_cents":1499,"pwyw":false,"download_bytes":900000000,"installed_bytes":2100000000,"latest_version":"1.2.0","discord_invite":"","media":[],"art_from":"","art_to":"","owner_id":2,"publisher_key":"","support_webhook":"","checkout_url_template":"","webhook_secret_set":false,"discord_server_id":"","discord_owner_role_id":"","discord_release_webhook":""}]"#
+    let games = decode_games(games_json)?
+    assert games.len() == 1 && games[0].slug == "tidewrights" && games[0].tags == "Sim · Cozy"
+    assert games[0].drm_free && games[0].linux && !games[0].macos && games[0].size_mb == 2100
+    assert !games[0].owned && games[0].state is .NotInstalled
+    let ents = decode_entitlements(r#"[{"slug":"tidewrights","title":"Tidewrights","developer":"Low Tide","status":"active","drm_mode":"DrmFree","latest_version":"1.2.0","ticket":""}]"#)?
+    mark_owned(mut games, ents)
+    assert games[0].owned
+    // A revoked or pending entitlement never makes a game owned.
+    let off = decode_entitlements(r#"[{"slug":"tidewrights","title":"Tidewrights","developer":"Low Tide","status":"revoked","drm_mode":"DrmFree","latest_version":"1.2.0","ticket":""}]"#)?
+    mark_owned(mut games, off)
+    assert !games[0].owned
+    assert (try { decode_games("not json")?.len() } catch { _ => 99 }) == 99
+}
+
+test "an empty server catalog draws every page" {
+    let s = State.new()
+    s.eng.games = []
+    s.eng.q = og_engine.queue.new_queue()
+    s.eng.crash_code = 0
+    s.load_error = "The Open Games server could not be reached."
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    for p in [Page.Home, Page.Store, Page.Library, Page.Downloads, Page.Settings] {
+        s.page = p
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+}
