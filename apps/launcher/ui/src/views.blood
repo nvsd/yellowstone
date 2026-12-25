@@ -206,6 +206,12 @@ pub fn draw_downloads(s: State, t: Tok, mut v: ui.View<Msg>) {
     let side: f32 = 300.0
     let main_w = cw - side - 12.0
     txt(mut v, "title", "Downloads", 20.0, ui.FACE_MEDIUM, t.text)
+    if s.work_note.len() > 0 {
+        v.row("note", ui.Box { gap: 10.0, align: .Center, style: v.style(row_style(t)) }) { mut v =>
+            dot(mut v, "dot", 8.0, t.danger)
+            para(mut v, "t", s.work_note, 13.0, t.text)
+        }
+    }
     v.row("cols", ui.Box { gap: 12.0 }) { mut v =>
         v.col("main", ui.Box { gap: 12.0 }) { mut v =>
             v.col("now", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>

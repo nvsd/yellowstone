@@ -62,6 +62,8 @@ pub struct Game {
     reused_mb: u64 = 0
     /// The manifest signature did not verify. Nothing was written; the user can try again.
     sig_failed: bool = false
+    /// The publisher's ML-DSA-65 public key for this game. Empty means builds cannot be verified, so none install.
+    publisher_pk: Vec<u8> = []
     /// Date of the latest build's patch notes, as shown.
     updated: str = "Dec 22"
     /// Share of positive reviews in percent, 0 when there are no reviews yet.

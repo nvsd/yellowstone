@@ -1,0 +1,151 @@
+/// Download worker: runs the engine's stepwise install for the game at the head of the
+/// queue, one chunk per tick. The queue decides what runs; pause and cancel are read from it
+/// by the engine before every chunk. Every verdict shown (ready, signature failed, bad
+/// chunk) is the engine's own. The launcher never marks a build trusted itself.
+namespace launcher
+
+const TICK: std.time.Duration = std.time.Duration { ns: 16_000_000i64 }
+
+/// Where builds come from and where they go. Empty `depot` and empty server means the
+/// launcher has no source and queued games simply wait.
+pub struct Sources {
+    /// A local depot folder (`--depot DIR`), used before the server.
+    depot: str = ""
+    /// Folder that holds one install folder per game.
+    library: str = ""
+    /// Session token for the server source. Never shown or logged.
+    token: str = ""
+}
+
+priv fn source_of(s: State) -> Option<og_engine.install.Source> {
+    if s.src.depot.len() > 0 { return .Some(og_engine.install.Source.LocalDir { dir: s.src.depot.clone() }) }
+    if s.eng.server.len() > 0 { return .Some(og_engine.install.Source.Https { base: s.eng.server.clone(), token: s.src.token.clone() }) }
+    .None
+}
+
+priv fn game_index(e: Engine, slug: str) -> Option<u64> {
+    for i in 0..e.games.len() { if e.games[i].slug == slug { return .Some(i) } }
+    .None
+}
+
+/// Copies queue progress onto the games so the views show it.
+priv fn show_progress(mut e: Engine) {
+    let mb: u64 = 1000000
+    for it in e.q.items {
+        if game_index(e, it.slug) is .Some(i) {
+            e.games[i].chunks_done = it.chunks_done
+            e.games[i].chunks_total = it.chunks_total
+            e.games[i].reused_mb = it.bytes_reused / mb
+            e.games[i].progress = if it.chunks_total == 0 { 0 } else { it.chunks_done * 1000 / it.chunks_total }
+            if it.state == og_engine.queue.InstallState.Downloading { e.speed_kbps = it.speed_bps / 1000 }
+        }
+    }
+    e.mirror()
+}
+
+/// Takes a failed game out of the queue and records why. A signature failure is flagged so
+/// Downloads lists it under Needs attention; nothing was written in that case.
+priv fn fail_game(mut s: State, slug: str, err: og_engine.install.InstallError) {
+    let _ = og_engine.queue.cancel(mut s.eng.q, slug)
+    if game_index(s.eng, slug) is .Some(i) {
+        s.eng.games[i].progress = 0
+        match err {
+            .Untrusted { why } => {
+                s.eng.games[i].sig_failed = true
+                s.eng.games[i].state = .NotInstalled
+                s.work_note = "${s.eng.games[i].title}: the build could not be verified (${why})."
+            }
+            .Fetch { why } => {
+                s.eng.games[i].state = .NotInstalled
+                s.work_note = "${s.eng.games[i].title}: the build could not be fetched (${why})."
+            }
+            .BadChunk { id } => {
+                s.eng.games[i].state = .Corrupted
+                s.work_note = "${s.eng.games[i].title}: a downloaded part failed its check (${id})."
+            }
+            .Disk { path } => {
+                s.eng.games[i].state = .NotInstalled
+                s.work_note = "${s.eng.games[i].title}: could not write to ${path}."
+            }
+        }
+    }
+}
+
+/// Does one unit of work. Returns true while there is more to do.
+pub fn pump(mut s: State) -> bool needs { std.sys.Fs, std.sys.Clock, og_engine.native.Http, og_engine.native.Ossl } {
+    let .Some(src) = source_of(s) else { return false }
+    if s.eng.offline_mode { return false }
+    match std.mem.take(mut s.job) {
+        .Some(job) => {
+            let slug = job.manifest.slug.clone()
+            let step = try { og_engine.install.step(mut job, mut s.eng.q, true)? } catch {
+                e => {
+                    fail_game(mut s, slug, e)
+                    show_progress(mut s.eng)
+                    return og_engine.queue.next_active(s.eng.q).is_some()
+                }
+            }
+            match step {
+                .More => {
+                    s.job = .Some(move job)
+                    show_progress(mut s.eng)
+                    true
+                }
+                .Done => {
+                    // The engine set the item Ready after its own verify. Keep that verdict
+                    // on the game and take the finished item off the queue.
+                    show_progress(mut s.eng)
+                    let _ = og_engine.queue.cancel(mut s.eng.q, slug)
+                    if game_index(s.eng, slug) is .Some(i) {
+                        s.eng.games[i].sig_failed = false
+                        s.eng.games[i].progress = 0
+                    }
+                    og_engine.queue.next_active(s.eng.q).is_some()
+                }
+                .Stopped => {
+                    show_progress(mut s.eng)
+                    og_engine.queue.next_active(s.eng.q).is_some()
+                }
+            }
+        }
+        .None => {
+            let .Some(k) = og_engine.queue.next_active(s.eng.q) else { return false }
+            let slug = s.eng.q.items[k].slug.clone()
+            let .Some(i) = game_index(s.eng, slug) else {
+                let _ = og_engine.queue.cancel(mut s.eng.q, slug)
+                return true
+            }
+            let g = s.eng.games[i]
+            if g.publisher_pk.len() == 0 {
+                fail_game(mut s, slug, og_engine.install.InstallError.Untrusted { why: "no publisher key is known for this game" })
+                return true
+            }
+            let root = "${s.src.library}/${slug}"
+            let data = "${s.src.library}/.og"
+            let job = try { og_engine.install.begin(src, slug, g.channel, g.version, g.publisher_pk, root, data, mut s.eng.q)? } catch {
+                e => {
+                    fail_game(mut s, slug, e)
+                    return og_engine.queue.next_active(s.eng.q).is_some()
+                }
+            }
+            s.job = .Some(move job)
+            show_progress(mut s.eng)
+            true
+        }
+    }
+}
+
+/// The live message handler: the plain `on`, then the download worker. Ticks keep coming
+/// only while there is work.
+pub fn on_live(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Clock, og_engine.native.Http, og_engine.native.Ossl } {
+    let tick = msg is .Tick
+    let out = on(mut s, move msg, move cmds)
+    if tick {
+        s.ticking = pump(mut s)
+        if s.ticking { out.after(TICK, Msg.Tick) }
+    } else if !s.ticking && source_of(s).is_some() && !s.eng.offline_mode && og_engine.queue.next_active(s.eng.q).is_some() {
+        s.ticking = true
+        out.after(TICK, Msg.Tick)
+    }
+    out
+}
