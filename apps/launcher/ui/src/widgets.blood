@@ -145,8 +145,11 @@ pub fn progress(mut v: ui.View<Msg>, key: str, p: u64, w: f32, hero: bool, t: To
 }
 
 /// Width of the centred page column: the window minus the sidebar and page padding, at most 1120.
+/// Widest the page content grows. There is no sidebar, so pages use the window's width.
+pub const CONTENT_MAX: f32 = 1440.0
+
 pub fn content_w(mut v: ui.View<Msg>) -> f32 {
-    std.num.min<f32>(v.width() - 248.0 - 48.0, 1120.0)
+    std.num.min<f32>(v.width() - 48.0, CONTENT_MAX)
 }
 
 /// Speed sparkline, height 48: a line in the info colour.
