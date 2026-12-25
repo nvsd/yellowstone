@@ -63,18 +63,6 @@ pub fn State.new() -> State { State { eng: Engine.demo() } }
 
 /// The primary action for a game in its current state. The engine thread replaces this
 /// with real install, download, verify and launch calls.
-priv fn act(mut g: Game) {
-    g.state = match g.state {
-        .NotInstalled => .Queued
-        .Queued => .NotInstalled
-        .Downloading => .Downloading
-        .Verifying => .Verifying
-        .UpdateAvailable => .Downloading
-        .Ready => .Ready
-        .Corrupted => .Verifying
-    }
-}
-
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if !(msg is .Menu(_)) { s.menu_open = false }
     match msg {
@@ -94,10 +82,9 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                     // Free games are claimed at once. Paid games open the developer's checkout
                     // (engine thread) and wait for the intent to complete.
                     if s.eng.games[i].price_cents == 0 { s.eng.games[i].owned = true } else { s.eng.games[i].pending = true }
-                } else if s.eng.games[i].state is .Downloading {
-                    s.eng.games[i].paused = !s.eng.games[i].paused
                 } else if !(s.eng.offline_mode && needs_network(s.eng.games[i].state)) {
-                    act(mut s.eng.games[i])
+                    // The effect is the engine work owed (download, verify, launch). Nothing runs it yet.
+                    let _ = s.eng.apply(i, s.eng.games[i].primary())
                 }
             }
         }
@@ -105,14 +92,17 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         .StoreOs(i) => s.store_os = i
         .ToggleDrm => s.store_drm = !s.store_drm
         .CancelPending(i) => { if i < s.eng.games.len() { s.eng.games[i].pending = false } }
-        .Verify(i) => { if i < s.eng.games.len() && !(s.eng.games[i].state is .NotInstalled) { s.eng.games[i].state = .Verifying } }
-        .Uninstall(i) => { if i < s.eng.games.len() { s.eng.games[i].state = .NotInstalled; s.eng.games[i].progress = 0 } }
-        .Cancel(i) => { if i < s.eng.games.len() { s.eng.games[i].state = .NotInstalled; s.eng.games[i].progress = 0; s.eng.games[i].paused = false } }
-        .SetCap(i) => s.eng.bandwidth_cap_kbps = match i {
-            1 => 5000
-            2 => 20000
-            3 => 50000
-            _ => 0
+        .Verify(i) => { let _ = s.eng.apply(i, og_engine.api.Action.Verify) }
+        .Uninstall(i) => { let _ = s.eng.apply(i, og_engine.api.Action.Uninstall) }
+        .Cancel(i) => { let _ = s.eng.apply(i, og_engine.api.Action.Cancel) }
+        .SetCap(i) => {
+            s.eng.bandwidth_cap_kbps = match i {
+                1 => 5000
+                2 => 20000
+                3 => 50000
+                _ => 0
+            }
+            s.eng.q.cap_bps = s.eng.bandwidth_cap_kbps * 1000
         }
         .RedeemKey { value } => {
             s.redeem_key = move value

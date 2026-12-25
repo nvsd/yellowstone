@@ -24,7 +24,8 @@ test "navigation and the primary action change state" {
 test "store filters, pause, cancel, verify and redeem stand-in" {
     let s = State.new()
     let _ = on(mut s, Msg.Act(1), ui.Cmds.new<Msg>())
-    assert s.eng.games[1].paused && s.eng.games[1].state is .Downloading
+    // The engine parks a paused download back in the queue.
+    assert s.eng.games[1].paused && s.eng.games[1].state is .Queued
     let _ = on(mut s, Msg.Cancel(1), ui.Cmds.new<Msg>())
     assert s.eng.games[1].state is .NotInstalled
     let _ = on(mut s, Msg.Verify(0), ui.Cmds.new<Msg>())

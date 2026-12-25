@@ -1,0 +1,115 @@
+/// The launcher's side of the engine interface. Queue contents, the action each state offers
+/// and what an action does all come from `og_engine`; the views only mirror the result.
+/// Nothing here downloads, verifies a signature or decrypts: those are the engine's install
+/// calls, run off the UI thread, and their verdicts are shown as the engine reports them.
+namespace launcher
+
+pub fn to_q(s: InstallState) -> og_engine.queue.InstallState {
+    match s {
+        .NotInstalled => og_engine.queue.InstallState.NotInstalled
+        .Queued => og_engine.queue.InstallState.Queued
+        .Downloading => og_engine.queue.InstallState.Downloading
+        .Verifying => og_engine.queue.InstallState.Verifying
+        .UpdateAvailable => og_engine.queue.InstallState.UpdateAvailable
+        .Ready => og_engine.queue.InstallState.Ready
+        .Corrupted => og_engine.queue.InstallState.Corrupted
+    }
+}
+
+pub fn from_q(s: og_engine.queue.InstallState) -> InstallState {
+    match s {
+        og_engine.queue.InstallState.NotInstalled => .NotInstalled
+        og_engine.queue.InstallState.Queued => .Queued
+        og_engine.queue.InstallState.Downloading => .Downloading
+        og_engine.queue.InstallState.Verifying => .Verifying
+        og_engine.queue.InstallState.UpdateAvailable => .UpdateAvailable
+        og_engine.queue.InstallState.Ready => .Ready
+        og_engine.queue.InstallState.Corrupted => .Corrupted
+    }
+}
+
+pub fn action_name(a: og_engine.api.Action) -> str {
+    match a {
+        og_engine.api.Action.Install => "Install"
+        og_engine.api.Action.Update => "Update"
+        og_engine.api.Action.Play => "Play"
+        og_engine.api.Action.Verify => "Repair"
+        og_engine.api.Action.Pause => "Pause"
+        og_engine.api.Action.Resume => "Resume"
+        og_engine.api.Action.Cancel => "Cancel"
+        og_engine.api.Action.Uninstall => "Uninstall"
+    }
+}
+
+/// The engine's main action for a game in its current state.
+pub fn Game.primary(g: Game) -> og_engine.api.Action { og_engine.api.primary_action(to_q(g.state), g.paused) }
+
+/// Seeds the engine queue from the sample library, in catalog order.
+pub fn Engine.seed_queue(mut e: Engine) {
+    for i in 0..e.games.len() {
+        let g = e.games[i]
+        if g.owned && (g.state is .Queued || g.state is .Downloading) {
+            let mb: u64 = 1000000
+            if og_engine.queue.enqueue(mut e.q, g.slug, g.chunks_total, g.size_mb * mb) {
+                let .Some(k) = og_engine.queue.index_of(e.q, g.slug) else { continue }
+                e.q.items[k].state = to_q(g.state)
+                e.q.items[k].chunks_done = g.chunks_done
+                e.q.items[k].bytes_reused = g.reused_mb * mb
+                e.q.items[k].bytes_downloaded = g.size_mb * g.progress / 1000 * mb
+            }
+        }
+    }
+}
+
+/// Copies every queue item's state back onto its game.
+pub fn Engine.mirror(mut e: Engine) {
+    for i in 0..e.games.len() {
+        if og_engine.queue.index_of(e.q, e.games[i].slug) is .Some(k) {
+            e.games[i].state = from_q(e.q.items[k].state)
+            e.games[i].paused = e.q.items[k].paused
+        } else {
+            e.games[i].paused = false
+        }
+    }
+}
+
+/// Applies an engine action to game `i` and mirrors the outcome. The returned effect is the
+/// work the app owes the engine (start a download, verify, launch, delete files).
+pub fn Engine.apply(mut e: Engine, i: u64, act: og_engine.api.Action) -> og_engine.api.Effect {
+    if i >= e.games.len() { return og_engine.api.Effect.Refused }
+    let effect = og_engine.api.apply(mut e.q, e.games[i].slug, to_q(e.games[i].state), act)
+    match effect {
+        og_engine.api.Effect.DeletePartial => {
+            e.games[i].state = .NotInstalled
+            e.games[i].progress = 0
+        }
+        og_engine.api.Effect.DeleteInstall => {
+            e.games[i].state = .NotInstalled
+            e.games[i].progress = 0
+        }
+        // Shown as verifying until the engine's verify call reports a verdict.
+        og_engine.api.Effect.StartVerify => e.games[i].state = .Verifying
+        _ => {}
+    }
+    e.mirror()
+    effect
+}
+
+/// Queued games in the engine's queue order (indices into `games`).
+pub fn Engine.queue(e: Engine) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for it in e.q.items {
+        if it.state == og_engine.queue.InstallState.Queued {
+            for i in 0..e.games.len() { if e.games[i].slug == it.slug { out.push(i) } }
+        }
+    }
+    out
+}
+
+/// Move a queued game one place up or down in the engine queue.
+pub fn Engine.move_queue(mut e: Engine, i: u64, up: bool) {
+    if i >= e.games.len() { return }
+    let .Some(k) = og_engine.queue.index_of(e.q, e.games[i].slug) else { return }
+    if up && k == 0 { return }
+    let _ = og_engine.queue.move_to(mut e.q, e.games[i].slug, if up { k - 1 } else { k + 1 })
+}

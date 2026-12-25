@@ -1,0 +1,6 @@
+/// Open Games desktop launcher: the app shell and views (`launcher/ui`) and the engine they
+/// call (`launcher-engine`). Kept apart from the repository root's workspace so the streaming
+/// host and Mac client keep building untouched. Run blood from this folder.
+Workspace {
+    members: ["launcher/ui", "launcher-engine"]
+}

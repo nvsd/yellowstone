@@ -62,7 +62,6 @@ pub struct Game {
     reused_mb: u64 = 0
     /// The manifest signature did not verify. Nothing was written; the user can try again.
     sig_failed: bool = false
-    queue_pos: u64 = 0
 }
 
 /// Price after any discount.
@@ -123,6 +122,8 @@ pub struct Engine {
     device_key: str = ""
     free_mb: u64 = 0
     total_mb: u64 = 0
+    /// The engine's download queue: the source of truth for queued and downloading games.
+    q: og_engine.queue.Queue = og_engine.queue.new_queue()
 }
 
 priv fn game(slug: str, title: str, developer: str, blurb: str, tags: str, price_cents: u64, drm_free: bool, size_mb: u64, owned: bool, state: InstallState, progress: u64, hours_tenths: u64) -> Game {
@@ -141,7 +142,9 @@ pub fn Engine.demo() -> Engine {
     games.push(game("neon-courier", "Neon Courier", "Late Shift", "Deliver parcels across a city that never loads the same way twice.", "Action · Roguelite", 1799, false, 6700, false, .NotInstalled, 0, 0))
     games.push(game("hollow-choir", "Hollow Choir", "Vesper Games", "A rhythm dungeon crawler sung in four voices.", "Rhythm · Dungeon", 0, true, 2100, false, .NotInstalled, 0, 0))
     games.push(game("starloom", "Starloom", "Weft Interactive", "Weave constellations into machines in this open-ended builder.", "Builder · Sandbox", 3499, false, 18400, true, .Corrupted, 0, 264))
-    Engine { games: move games, user: "zack", online: true, speed_kbps: 48200, bandwidth_cap_kbps: 0, offline_mode: false, discord_linked: false, library_path: "%LOCALAPPDATA%\\OpenGames\\library", crash_code: 139, crash_game: 8, crash_tail: "[render] swapchain resized 2560x1440\n[save] autosave slot 3 written\n[loom] thread pool: worker 6 stalled\nfatal: access violation reading 0x0000000000000018", device_key: "X25519MLKEM768 · not registered", free_mb: 412000, total_mb: 1000000 }
+    let e = Engine { games: move games, user: "zack", online: true, speed_kbps: 48200, bandwidth_cap_kbps: 0, offline_mode: false, discord_linked: false, library_path: "%LOCALAPPDATA%\\OpenGames\\library", crash_code: 139, crash_game: 8, crash_tail: "[render] swapchain resized 2560x1440\n[save] autosave slot 3 written\n[loom] thread pool: worker 6 stalled\nfatal: access violation reading 0x0000000000000018", device_key: "X25519MLKEM768 · not registered", free_mb: 412000, total_mb: 1000000 }
+    e.seed_queue()
+    e
 }
 
 /// "$19.99", or "Free".
@@ -159,42 +162,3 @@ pub fn size_text(mb: u64) -> str {
 
 /// "48.2 MB/s".
 pub fn speed_text(kbps: u64) -> str { "${kbps / 1000}.${(kbps % 1000) / 100} MB/s" }
-
-/// Queued games in queue order (indices into `games`).
-pub fn Engine.queue(e: Engine) -> Vec<u64> {
-    let out: Vec<u64> = []
-    for i in 0..e.games.len() { if e.games[i].owned && e.games[i].state is .Queued { out.push(i) } }
-    // Insertion sort by queue position: queues are short.
-    for a in 1..out.len() {
-        let k = a
-        while k > 0 && e.games[out[k - 1]].queue_pos > e.games[out[k]].queue_pos {
-            let tmp = out[k]
-            out[k] = out[k - 1]
-            out[k - 1] = tmp
-            k -= 1
-        }
-    }
-    out
-}
-
-/// Move a queued game one place up or down. The engine's `queue.move_to` replaces this.
-pub fn Engine.move_queue(mut e: Engine, i: u64, up: bool) {
-    let q = e.queue()
-    for n in 0..q.len() {
-        if q[n] == i {
-            let m = if up { if n == 0 { return } else { n - 1 } } else { if n + 1 >= q.len() { return } else { n + 1 } }
-            let a = e.games[q[n]].queue_pos
-            let b = e.games[q[m]].queue_pos
-            // Equal positions (never reordered yet) get distinct ones first.
-            if a == b {
-                for k in 0..q.len() { e.games[q[k]].queue_pos = k + 1 }
-                e.games[q[n]].queue_pos = m + 1
-                e.games[q[m]].queue_pos = n + 1
-            } else {
-                e.games[q[n]].queue_pos = b
-                e.games[q[m]].queue_pos = a
-            }
-            return
-        }
-    }
-}

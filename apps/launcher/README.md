@@ -1,10 +1,10 @@
 # Open Games launcher
 
 Native desktop client written in Blood with the `ui` library (Win32 + Direct3D 12 on Windows, Metal on macOS).
-It is a separate workspace, so the streaming host and Mac client in the repository root are unaffected.
+It shares the `apps` workspace with the engine package (`apps/launcher-engine`), apart from the root workspace, so the streaming host and Mac client in the repository root are unaffected.
 
 ```sh
-cd apps/launcher
+cd apps
 blood pkg fetch   # once per fresh clone
 blood test
 blood run launcher.main
@@ -16,3 +16,5 @@ blood run launcher.main
 - `ui/src/state.blood`, `shell.blood`, `views.blood`: messages, window frame and pages.
 
 Status: scaffold. `blood check`, `blood test` and `blood build launcher.main` pass on Blood 0.0.22. `launcher --shot out.png --page N [--dark]` renders a page to a PNG.
+
+Queue contents, the action each install state offers and what an action does come from `og_engine` (see `ui/src/bridge.blood`). The catalog is still sample data and no download is started yet. On Linux the engine links libcrypto and libcurl (install `libcurl4-openssl-dev`).
