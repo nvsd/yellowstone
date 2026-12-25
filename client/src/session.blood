@@ -611,6 +611,13 @@ priv fn media_receiver_worker(
                 ready_af = reasm.pop_ready(geyser_core.protocol.now_us())
             }
             let _ = reasm.expire_stale(tick_now, 45000u64)
+            if gui_mode {
+                audio_pcm.clear()
+                audio_rx.drain_in_order(tick_now, mut audio_pcm)
+                if !audio_pcm.is_empty() {
+                    geyser_client.native.ClientHal.audio_push_i16(audio_pcm.view_of())
+                }
+            }
         }
         if reasm.needs_idr && (tick_now - last_idr_req_us) > 300000u64 {
             last_idr_req_us = tick_now

@@ -686,9 +686,9 @@ priv fn stop_active_stream(shared_state: std.sync.Mutex<SharedStreamState>) need
         prev
     }
     if was_active {
-        let _ = geyser_host.native.HostHal.set_target_app(0u32, "", 0)
         geyser_host.native.HostHal.video_stop()
         geyser_host.native.HostHal.audio_stop()
+        let _ = geyser_host.native.HostHal.set_target_app(0u32, "", 0)
         geyser_host.native.HostHal.restore_display_mode()
     }
 }
@@ -849,7 +849,7 @@ priv fn audio_streamer_loop(
         }
 
         if !sent_any {
-            std.time.sleep(std.time.millis(2))
+            std.time.sleep(std.time.millis(1))
         }
     }
 }

@@ -1244,32 +1244,55 @@ int32_t geyser_host_resize_target_window(uint32_t width, uint32_t height) {
 
     if (!enabled || !hwnd || !IsWindow(hwnd)) return 0;
 
-    if (IsIconic(hwnd) || IsZoomed(hwnd)) {
+    if (IsIconic(hwnd)) {
         ShowWindow(hwnd, SW_RESTORE);
     }
     DWORD style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE);
     DWORD ex_style = (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    RECT rc = { 0, 0, (LONG)width, (LONG)height };
+    // Do NOT shrink borderless fullscreen games down to taskbar work-area height!
+    // Only apply dynamic window resize to standard resizable windows (WS_THICKFRAME).
+    if ((style & WS_THICKFRAME) == 0) {
+        InterlockedExchange(&g_force_idr, 1);
+        return 0;
+    }
+    if (IsZoomed(hwnd)) {
+        ShowWindow(hwnd, SW_RESTORE);
+    }
+
+    // Clamp cleanly to the monitor work area while preserving the requested Mac aspect ratio
+    HMONITOR hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    LONG target_cw = (LONG)width;
+    LONG target_ch = (LONG)height;
+    if (GetMonitorInfoW(hmon, &mi)) {
+        RECT frame_rc = { 0, 0, 400, 300 };
+        AdjustWindowRectEx(&frame_rc, style, FALSE, ex_style);
+        LONG chrome_w = (frame_rc.right - frame_rc.left) - 400;
+        LONG chrome_h = (frame_rc.bottom - frame_rc.top) - 300;
+        LONG max_cw = (mi.rcWork.right - mi.rcWork.left) - chrome_w;
+        LONG max_ch = (mi.rcWork.bottom - mi.rcWork.top) - chrome_h;
+        if (max_cw >= 320 && max_ch >= 240 && (target_cw > max_cw || target_ch > max_ch)) {
+            double sx = (double)max_cw / (double)target_cw;
+            double sy = (double)max_ch / (double)target_ch;
+            double s = sx < sy ? sx : sy;
+            target_cw = ((LONG)((double)target_cw * s)) & ~1L;
+            target_ch = ((LONG)((double)target_ch * s)) & ~1L;
+        }
+    }
+    if (target_cw < 320) target_cw = 320;
+    if (target_ch < 240) target_ch = 240;
+
+    RECT rc = { 0, 0, target_cw, target_ch };
     AdjustWindowRectEx(&rc, style, FALSE, ex_style);
     LONG out_w = rc.right - rc.left;
     LONG out_h = rc.bottom - rc.top;
 
-    // Clamp cleanly to the monitor work area so the game never extends off-screen
-    HMONITOR hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-    MONITORINFO mi;
-    mi.cbSize = sizeof(mi);
-    if (GetMonitorInfoW(hmon, &mi)) {
-        LONG max_w = mi.rcWork.right - mi.rcWork.left;
-        LONG max_h = mi.rcWork.bottom - mi.rcWork.top;
-        if (out_w > max_w) out_w = max_w;
-        if (out_h > max_h) out_h = max_h;
-    }
-
     SetWindowPos(hwnd, NULL, 0, 0, (int)out_w, (int)out_h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     refresh_single_app_target(1);
     InterlockedExchange(&g_force_idr, 1);
-    fprintf(stderr, "[win_host] Resized single-app window HWND=%p to %ux%u client (%ldx%ld outer)\n",
-            (void *)hwnd, width, height, out_w, out_h);
+    fprintf(stderr, "[win_host] Resized single-app window HWND=%p to %ldx%ld client (%ldx%ld outer)\n",
+            (void *)hwnd, target_cw, target_ch, out_w, out_h);
     return 0;
 }
 
@@ -2624,9 +2647,10 @@ int32_t geyser_host_audio_read_i16(int16_t *out_samples, size_t max_samples) {
     LONG w = InterlockedCompareExchange(&g_audio_w, 0, 0);
     MemoryBarrier();
     size_t avail = (size_t)(uint32_t)(w - r);
-    // Cap stale backlog to 40ms (3840 samples) so audio never builds up lag
-    if (avail > AUDIO_RING_CAP || avail > 3840) {
-        r = w - (LONG)(max_samples > 960 ? max_samples : 960);
+    // Only trim true runaway backlog (>120ms = 11520 stereo samples) down to 50ms (4800 samples)
+    // so normal Windows 20ms WASAPI bursts or scheduler jitter NEVER chop audio mid-phrase!
+    if (avail > AUDIO_RING_CAP || avail > 11520) {
+        r = w - 4800;
         r &= ~1L;
         avail = (size_t)(uint32_t)(w - r);
     }

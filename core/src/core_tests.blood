@@ -749,6 +749,55 @@ test "mosh ssp input state sync and tooth frame-aware wan mtu fec" {
     assert pf_key.parity_shards >= 4u16
 }
 
+test "audio fec receiver waits through wifi cross-group reordering without skipping 15ms" {
+    let rx = geyser_core.audio.AudioFecReceiver.new()
+    let out: Vec<i16> = []
+    let p1: [u8; 4] = [1u8, 0u8, 2u8, 0u8]
+    let p2: [u8; 4] = [3u8, 0u8, 4u8, 0u8]
+    let p3: [u8; 4] = [5u8, 0u8, 6u8, 0u8]
+    let q1: [u8; 4] = [7u8, 0u8, 8u8, 0u8]
+    let q2: [u8; 4] = [9u8, 0u8, 10u8, 0u8]
+    let q3: [u8; 4] = [11u8, 0u8, 12u8, 0u8]
+
+    // Group 1 completes cleanly -> next_group_id becomes 2
+    rx.push_packet(1u32, 0u16, 3u16, 1u16, p1, 1000u64, mut out)
+    rx.push_packet(1u32, 1u16, 3u16, 1u16, p2, 1000u64, mut out)
+    rx.push_packet(1u32, 2u16, 3u16, 1u16, p3, 1000u64, mut out)
+    assert rx.next_group_id == 2u32
+    assert rx.chunks_emitted == 3u64
+    assert rx.chunks_dropped == 0u64
+
+    // Wi-Fi reorders Group 3 ahead of Group 2 by 2ms! Must hold Group 3 and NOT drop Group 2!
+    rx.push_packet(3u32, 0u16, 3u16, 1u16, q1, 5000u64, mut out)
+    assert rx.next_group_id == 2u32
+    assert rx.chunks_dropped == 0u64
+    assert out.is_empty()
+
+    // Group 2 arrives 2ms later -> emits Group 2 AND releases queued Group 3 shard 0 with 0 drops!
+    rx.push_packet(2u32, 0u16, 3u16, 1u16, p1, 7000u64, mut out)
+    rx.push_packet(2u32, 1u16, 3u16, 1u16, p2, 7100u64, mut out)
+    rx.push_packet(2u32, 2u16, 3u16, 1u16, p3, 7200u64, mut out)
+    assert rx.next_group_id == 3u32
+    assert rx.chunks_dropped == 0u64
+    assert rx.chunks_emitted == 7u64 // 3 from G1 + 3 from G2 + shard 0 from G3
+
+    // Finish Group 3
+    rx.push_packet(3u32, 1u16, 3u16, 1u16, q2, 7300u64, mut out)
+    rx.push_packet(3u32, 2u16, 3u16, 1u16, q3, 7400u64, mut out)
+    assert rx.next_group_id == 4u32
+    assert rx.chunks_emitted == 9u64
+    assert rx.chunks_dropped == 0u64
+
+    // If Group 4 is genuinely lost for >14ms while Group 5 arrives, drain_in_order advances cleanly
+    rx.push_packet(5u32, 0u16, 3u16, 1u16, q1, 20000u64, mut out)
+    assert rx.next_group_id == 4u32
+    out.clear()
+    rx.drain_in_order(36000u64, mut out)
+    assert rx.next_group_id == 5u32
+    assert rx.chunks_dropped == 3u64
+    assert !out.is_empty()
+}
+
 pub fn bench_fec_encode_16x4_1120b(mut b: std.perf.Bencher) -> u64 {
     let gf = geyser_core.fec.Gf256.new()
     let data: Vec<u8> = Vec.with_capacity<u8>(16u64 * 1120u64)
