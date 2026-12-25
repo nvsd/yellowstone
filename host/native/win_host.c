@@ -43,8 +43,12 @@
 #include <codecapi.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
+#include <audioclientactivationparams.h>
 #include <endpointvolume.h>
 #include <mmreg.h>
+#include <roapi.h>
+#include <winstring.h>
+#include <windows.graphics.capture.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,7 +56,7 @@
 
 #include "host_bridge.h"
 
-// No Windows SDK import library exports these Core Audio / KS / MF GUIDs for C callers.
+// No Windows SDK import library exports these Core Audio / KS / MF / WinRT GUIDs for C callers.
 const CLSID CLSID_MMDeviceEnumerator = { 0xBCDE0395, 0xE52F, 0x467C, { 0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E } };
 const IID IID_IMMDeviceEnumerator = { 0xA95664D2, 0x9614, 0x4F35, { 0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6 } };
 const IID IID_IAudioClient = { 0x1CB9AD4C, 0xDBFA, 0x4C32, { 0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2 } };
@@ -60,6 +64,86 @@ const IID IID_IAudioCaptureClient = { 0xC8ADBD64, 0xE71E, 0x48A0, { 0xA4, 0xDE, 
 const IID IID_IAudioEndpointVolume = { 0x5CDF2C82, 0x841E, 0x4546, { 0x97, 0x22, 0x0C, 0xF7, 0x40, 0x78, 0x22, 0x9A } };
 static const GUID GEYSER_SUBTYPE_IEEE_FLOAT = { 0x00000003, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 } };
 static const GUID GEYSER_SUBTYPE_PCM = { 0x00000001, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71 } };
+
+// Pure-C WinRT / WGC / Process-Loopback GUIDs (verified against Windows 11 SDK 10.0.26100.0)
+static const GUID GEYSER_IID_IGraphicsCaptureItemInterop =
+    { 0x3628E81B, 0x3CAC, 0x4C60, { 0xB7, 0xF4, 0x23, 0xCE, 0x0E, 0x0C, 0x33, 0x56 } };
+static const GUID GEYSER_IID_IGraphicsCaptureItem =
+    { 0x79C3F95B, 0x31F7, 0x4EC2, { 0xA4, 0x64, 0x63, 0x2E, 0xF5, 0xD3, 0x07, 0x60 } };
+static const GUID GEYSER_IID_IDirect3D11CaptureFramePoolStatics2 =
+    { 0x589B103F, 0x6BBC, 0x5DF5, { 0xA9, 0x91, 0x02, 0xE2, 0x8B, 0x3B, 0x66, 0xD5 } };
+static const GUID GEYSER_IID_IGraphicsCaptureSession2 =
+    { 0x2C39AE40, 0x7D2E, 0x5044, { 0x80, 0x4E, 0x8B, 0x67, 0x99, 0xD4, 0xCF, 0x9E } };
+static const GUID GEYSER_IID_IGraphicsCaptureSession3 =
+    { 0xF2CDD966, 0x22AE, 0x5EA1, { 0x95, 0x96, 0x3A, 0x28, 0x93, 0x44, 0xC3, 0xBE } };
+static const GUID GEYSER_IID_IGraphicsCaptureSession5 =
+    { 0x67C0EA62, 0x1F85, 0x5061, { 0x92, 0x5A, 0x23, 0x9B, 0xE0, 0xAC, 0x09, 0xCB } };
+static const GUID GEYSER_IID_IGraphicsCaptureSession6 =
+    { 0xD7419236, 0xBE20, 0x5E9F, { 0xBC, 0xD6, 0xC4, 0xE9, 0x8F, 0xD6, 0xAF, 0xDC } };
+static const GUID GEYSER_IID_IDirect3DDevice =
+    { 0xA37624AB, 0x8D5F, 0x4650, { 0x9D, 0x3E, 0x9E, 0xAE, 0x3D, 0x9B, 0xC6, 0x70 } };
+static const GUID GEYSER_IID_IDirect3DDxgiInterfaceAccess =
+    { 0xA9B3D012, 0x3DF2, 0x4EE3, { 0xB8, 0xD1, 0x86, 0x95, 0xF4, 0x57, 0xD3, 0xC1 } };
+static const GUID GEYSER_IID_IClosable =
+    { 0x30D5A829, 0x7FA4, 0x4026, { 0x83, 0xBB, 0xD7, 0x5B, 0xAE, 0x4E, 0xA9, 0x9E } };
+static const GUID GEYSER_IID_IAgileObject =
+    { 0x94EA2B94, 0xE9CC, 0x49E0, { 0xC0, 0xFF, 0xEE, 0x64, 0xCA, 0x8F, 0x5B, 0x90 } };
+static const GUID GEYSER_IID_IActivateAudioInterfaceCompletionHandler =
+    { 0x41D949AB, 0x9862, 0x444A, { 0x80, 0xF6, 0xC2, 0x61, 0x33, 0x4D, 0xA5, 0xEB } };
+
+// Pure-C COM vtables for WGC interop interfaces (C++ only in SDK headers)
+typedef struct GeyserCaptureItemInteropVtbl {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(void *This, REFIID riid, void **ppv);
+    ULONG   (STDMETHODCALLTYPE *AddRef)(void *This);
+    ULONG   (STDMETHODCALLTYPE *Release)(void *This);
+    HRESULT (STDMETHODCALLTYPE *CreateForWindow)(void *This, HWND window, REFIID riid, void **result);
+    HRESULT (STDMETHODCALLTYPE *CreateForMonitor)(void *This, HMONITOR monitor, REFIID riid, void **result);
+} GeyserCaptureItemInteropVtbl;
+typedef struct GeyserCaptureItemInterop { const GeyserCaptureItemInteropVtbl *lpVtbl; } GeyserCaptureItemInterop;
+
+typedef struct GeyserDxgiInterfaceAccessVtbl {
+    HRESULT (STDMETHODCALLTYPE *QueryInterface)(void *This, REFIID riid, void **ppv);
+    ULONG   (STDMETHODCALLTYPE *AddRef)(void *This);
+    ULONG   (STDMETHODCALLTYPE *Release)(void *This);
+    HRESULT (STDMETHODCALLTYPE *GetInterface)(void *This, REFIID iid, void **p);
+} GeyserDxgiInterfaceAccessVtbl;
+typedef struct GeyserDxgiInterfaceAccess { const GeyserDxgiInterfaceAccessVtbl *lpVtbl; } GeyserDxgiInterfaceAccess;
+
+// Dynamic function pointers (zero extra static import libs required)
+typedef HRESULT (WINAPI *PFN_RoGetActivationFactory)(HSTRING, REFIID, void **);
+typedef HRESULT (WINAPI *PFN_WindowsCreateStringReference)(PCWSTR, UINT32, HSTRING_HEADER *, HSTRING *);
+typedef HRESULT (WINAPI *PFN_CreateDirect3D11DeviceFromDXGIDevice)(IDXGIDevice *, IInspectable **);
+typedef HRESULT (WINAPI *PFN_DwmGetWindowAttribute)(HWND, DWORD, PVOID, DWORD);
+typedef HRESULT (WINAPI *PFN_ActivateAudioInterfaceAsync)(LPCWSTR, REFIID, PROPVARIANT *, IActivateAudioInterfaceCompletionHandler *, IActivateAudioInterfaceAsyncOperation **);
+
+static PFN_RoGetActivationFactory pfn_RoGetActivationFactory = NULL;
+static PFN_WindowsCreateStringReference pfn_WindowsCreateStringReference = NULL;
+static PFN_CreateDirect3D11DeviceFromDXGIDevice pfn_CreateDirect3D11DeviceFromDXGIDevice = NULL;
+static PFN_DwmGetWindowAttribute pfn_DwmGetWindowAttribute = NULL;
+static PFN_ActivateAudioInterfaceAsync pfn_ActivateAudioInterfaceAsync = NULL;
+static int g_dyn_loaded = 0;
+
+static void ensure_dynamic_apis(void) {
+    if (g_dyn_loaded) return;
+    g_dyn_loaded = 1;
+    HMODULE hCom = LoadLibraryW(L"combase.dll");
+    if (hCom) {
+        pfn_RoGetActivationFactory = (PFN_RoGetActivationFactory)GetProcAddress(hCom, "RoGetActivationFactory");
+        pfn_WindowsCreateStringReference = (PFN_WindowsCreateStringReference)GetProcAddress(hCom, "WindowsCreateStringReference");
+    }
+    HMODULE hD3d = LoadLibraryW(L"d3d11.dll");
+    if (hD3d) {
+        pfn_CreateDirect3D11DeviceFromDXGIDevice = (PFN_CreateDirect3D11DeviceFromDXGIDevice)GetProcAddress(hD3d, "CreateDirect3D11DeviceFromDXGIDevice");
+    }
+    HMODULE hDwm = LoadLibraryW(L"dwmapi.dll");
+    if (hDwm) {
+        pfn_DwmGetWindowAttribute = (PFN_DwmGetWindowAttribute)GetProcAddress(hDwm, "DwmGetWindowAttribute");
+    }
+    HMODULE hMm = LoadLibraryW(L"mmdevapi.dll");
+    if (hMm) {
+        pfn_ActivateAudioInterfaceAsync = (PFN_ActivateAudioInterfaceAsync)GetProcAddress(hMm, "ActivateAudioInterfaceAsync");
+    }
+}
 
 // -----------------------------------------------------------------------------
 // Helpers & Globals
@@ -383,6 +467,30 @@ static uint32_t g_vp_in_h = 0;
 static int g_nv12_slot = 0;
 static int g_last_nv12_slot = 0;
 
+// Single-App Seamless Window Capture (Windows.Graphics.Capture) + Process-Tree Audio state
+static CRITICAL_SECTION g_app_lock;
+static int g_single_app_enabled = 0;
+static uint32_t g_target_app_id = 0;
+static wchar_t g_target_install_dir[260] = {0};
+static HWND g_target_hwnd = NULL;
+static DWORD g_target_pid = 0;
+static volatile LONG g_audio_target_pid = 0;
+static RECT g_target_client_rect = { 0, 0, 0, 0 };
+static RECT g_video_active_dst_rect = { 0, 0, 0, 0 };
+static uint64_t g_last_app_scan_us = 0;
+
+// Pure-C WGC session objects (owned under g_video_lock)
+static __x_ABI_CWindows_CGraphics_CDirectX_CDirect3D11_CIDirect3DDevice *g_wgc_device = NULL;
+static __x_ABI_CWindows_CGraphics_CCapture_CIGraphicsCaptureItem *g_wgc_item = NULL;
+static __x_ABI_CWindows_CGraphics_CCapture_CIDirect3D11CaptureFramePool *g_wgc_pool = NULL;
+static __x_ABI_CWindows_CGraphics_CCapture_CIGraphicsCaptureSession *g_wgc_session = NULL;
+static HWND g_wgc_bound_hwnd = NULL;
+static int32_t g_wgc_pool_w = 0;
+static int32_t g_wgc_pool_h = 0;
+static uint64_t g_wgc_bind_us = 0;
+static uint64_t g_wgc_last_frame_us = 0;
+static volatile LONG g_wgc_active = 0;
+
 // Media Foundation Encoder MFT (supports both Async Hardware MFTs and Sync Software MFTs)
 static IMFTransform *g_mft = NULL;
 static IMFMediaEventGenerator *g_mft_events = NULL;
@@ -606,14 +714,66 @@ static int init_video_processor(uint32_t in_w, uint32_t in_h, uint32_t out_w, ui
     return 0;
 }
 
-static int gpu_convert_bgra_to_nv12(ID3D11Texture2D *desktop_tex, int slot) {
+static int gpu_convert_bgra_to_nv12_ex(ID3D11Texture2D *src_tex, int slot, const RECT *opt_src_rect) {
     D3D11_TEXTURE2D_DESC ddesc;
-    ID3D11Texture2D_GetDesc(desktop_tex, &ddesc);
+    ID3D11Texture2D_GetDesc(src_tex, &ddesc);
     if (!g_vp || g_vp_in_w != ddesc.Width || g_vp_in_h != ddesc.Height) {
         if (init_video_processor(ddesc.Width, ddesc.Height, g_vid_w, g_vid_h) != 0) {
             return -1;
         }
     }
+
+    RECT src_r = { 0, 0, (LONG)ddesc.Width, (LONG)ddesc.Height };
+    if (opt_src_rect && opt_src_rect->right > opt_src_rect->left && opt_src_rect->bottom > opt_src_rect->top) {
+        src_r = *opt_src_rect;
+        if (src_r.left < 0) src_r.left = 0;
+        if (src_r.top < 0) src_r.top = 0;
+        if (src_r.right > (LONG)ddesc.Width) src_r.right = (LONG)ddesc.Width;
+        if (src_r.bottom > (LONG)ddesc.Height) src_r.bottom = (LONG)ddesc.Height;
+        if (src_r.right <= src_r.left + 16 || src_r.bottom <= src_r.top + 16) {
+            src_r.left = 0; src_r.top = 0;
+            src_r.right = (LONG)ddesc.Width; src_r.bottom = (LONG)ddesc.Height;
+        }
+    }
+
+    // Preserve aspect ratio cleanly inside the active NV12 output surface with pure black fill
+    LONG sw = src_r.right - src_r.left;
+    LONG sh = src_r.bottom - src_r.top;
+    RECT dst_r = { 0, 0, (LONG)g_vid_w, (LONG)g_vid_h };
+    if (opt_src_rect && sw > 0 && sh > 0 && g_vid_w > 0 && g_vid_h > 0) {
+        double src_asp = (double)sw / (double)sh;
+        double dst_asp = (double)g_vid_w / (double)g_vid_h;
+        if (src_asp > dst_asp + 0.005) {
+            LONG dh = (LONG)((double)g_vid_w / src_asp + 0.5);
+            dh &= ~1L;
+            if (dh > (LONG)g_vid_h) dh = (LONG)g_vid_h;
+            if (dh < 2) dh = 2;
+            LONG oy = ((LONG)g_vid_h - dh) / 2;
+            dst_r.left = 0; dst_r.right = (LONG)g_vid_w;
+            dst_r.top = oy; dst_r.bottom = oy + dh;
+        } else if (dst_asp > src_asp + 0.005) {
+            LONG dw = (LONG)((double)g_vid_h * src_asp + 0.5);
+            dw &= ~1L;
+            if (dw > (LONG)g_vid_w) dw = (LONG)g_vid_w;
+            if (dw < 2) dw = 2;
+            LONG ox = ((LONG)g_vid_w - dw) / 2;
+            dst_r.left = ox; dst_r.right = ox + dw;
+            dst_r.top = 0; dst_r.bottom = (LONG)g_vid_h;
+        }
+    }
+
+    D3D11_VIDEO_COLOR bg;
+    ZeroMemory(&bg, sizeof(bg));
+    bg.RGBA.R = 0.0f; bg.RGBA.G = 0.0f; bg.RGBA.B = 0.0f; bg.RGBA.A = 1.0f;
+    ID3D11VideoContext_VideoProcessorSetOutputBackgroundColor(g_vid_ctx, g_vp, FALSE, &bg);
+    ID3D11VideoContext_VideoProcessorSetStreamSourceRect(g_vid_ctx, g_vp, 0, TRUE, &src_r);
+    ID3D11VideoContext_VideoProcessorSetStreamDestRect(g_vid_ctx, g_vp, 0, TRUE, &dst_r);
+    RECT out_full = { 0, 0, (LONG)g_vid_w, (LONG)g_vid_h };
+    ID3D11VideoContext_VideoProcessorSetOutputTargetRect(g_vid_ctx, g_vp, TRUE, &out_full);
+
+    EnterCriticalSection(&g_app_lock);
+    g_video_active_dst_rect = dst_r;
+    LeaveCriticalSection(&g_app_lock);
 
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC ivdesc;
     ZeroMemory(&ivdesc, sizeof(ivdesc));
@@ -624,7 +784,7 @@ static int gpu_convert_bgra_to_nv12(ID3D11Texture2D *desktop_tex, int slot) {
 
     ID3D11VideoProcessorInputView *in_view = NULL;
     HRESULT hr = ID3D11VideoDevice_CreateVideoProcessorInputView(
-        g_vid_dev, (ID3D11Resource *)desktop_tex, g_vp_enum, &ivdesc, &in_view);
+        g_vid_dev, (ID3D11Resource *)src_tex, g_vp_enum, &ivdesc, &in_view);
     if (FAILED(hr) || !in_view) return -2;
 
     D3D11_VIDEO_PROCESSOR_STREAM stream;
@@ -635,6 +795,482 @@ static int gpu_convert_bgra_to_nv12(ID3D11Texture2D *desktop_tex, int slot) {
     hr = ID3D11VideoContext_VideoProcessorBlt(g_vid_ctx, g_vp, g_vp_out_view[slot], 0, 1, &stream);
     ID3D11VideoProcessorInputView_Release(in_view);
     return SUCCEEDED(hr) ? 0 : -3;
+}
+
+static int gpu_convert_bgra_to_nv12(ID3D11Texture2D *desktop_tex, int slot) {
+    return gpu_convert_bgra_to_nv12_ex(desktop_tex, slot, NULL);
+}
+
+// -----------------------------------------------------------------------------
+// Single-App Seamless Window Targeting + Pure-C Windows.Graphics.Capture (WGC)
+// -----------------------------------------------------------------------------
+
+static int is_excluded_system_exe(const wchar_t *path) {
+    if (!path || !path[0]) return 1;
+    const wchar_t *base = wcsrchr(path, L'\\');
+    base = base ? (base + 1) : path;
+    if (_wcsicmp(base, L"steam.exe") == 0) return 1;
+    if (_wcsicmp(base, L"steamwebhelper.exe") == 0) return 1;
+    if (_wcsicmp(base, L"explorer.exe") == 0) return 1;
+    if (_wcsicmp(base, L"geyser-host.exe") == 0) return 1;
+    if (_wcsicmp(base, L"ApplicationFrameHost.exe") == 0) return 1;
+    if (_wcsicmp(base, L"TextInputHost.exe") == 0) return 1;
+    if (_wcsicmp(base, L"SearchHost.exe") == 0) return 1;
+    if (_wcsicmp(base, L"ShellExperienceHost.exe") == 0) return 1;
+    return 0;
+}
+
+typedef struct {
+    wchar_t match_dir[260];
+    uint32_t app_id;
+    DWORD self_pid;
+    HWND best_hwnd;
+    DWORD best_pid;
+    LONG best_area;
+} WindowSearchCtx;
+
+static BOOL CALLBACK enum_game_window_cb(HWND hwnd, LPARAM lparam) {
+    WindowSearchCtx *ctx = (WindowSearchCtx *)lparam;
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return TRUE;
+    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (ex & WS_EX_TOOLWINDOW) return TRUE;
+    if (GetWindow(hwnd, GW_OWNER) != NULL) return TRUE;
+
+    if (pfn_DwmGetWindowAttribute) {
+        DWORD cloaked = 0;
+        // DWMWA_CLOAKED == 14
+        if (SUCCEEDED(pfn_DwmGetWindowAttribute(hwnd, 14, &cloaked, sizeof(cloaked))) && cloaked != 0) {
+            return TRUE;
+        }
+    }
+
+    RECT cr;
+    if (!GetClientRect(hwnd, &cr)) return TRUE;
+    LONG cw = cr.right - cr.left;
+    LONG ch = cr.bottom - cr.top;
+    if (cw < 320 || ch < 240) return TRUE;
+
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == 0) return TRUE;
+    // Allow app_id == 0xFFFFFFFFu to target our own test window during automated WGC verification
+    if (ctx->app_id != 0xFFFFFFFFu && pid == ctx->self_pid) return TRUE;
+
+    HANDLE hproc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!hproc) return TRUE;
+    wchar_t exe_path[512] = {0};
+    DWORD exe_len = 511;
+    BOOL got_name = QueryFullProcessImageNameW(hproc, 0, exe_path, &exe_len);
+    CloseHandle(hproc);
+    if (!got_name || !exe_path[0]) return TRUE;
+
+    if (ctx->app_id != 0xFFFFFFFFu && is_excluded_system_exe(exe_path)) return TRUE;
+
+    if (ctx->match_dir[0]) {
+        wchar_t pattern[280];
+        swprintf(pattern, 279, L"\\%ls\\", ctx->match_dir);
+        if (!wcs_contains_ci(exe_path, pattern) && !wcs_contains_ci(exe_path, ctx->match_dir)) {
+            return TRUE;
+        }
+    } else if (ctx->app_id != 0xFFFFFFFFu) {
+        return TRUE;
+    }
+
+    LONG area = cw * ch;
+    if (area > ctx->best_area) {
+        ctx->best_area = area;
+        ctx->best_hwnd = hwnd;
+        ctx->best_pid = pid;
+    }
+    return TRUE;
+}
+
+static void refresh_single_app_target(int force_scan) {
+    ensure_dynamic_apis();
+    uint64_t now = now_us_qpc();
+
+    EnterCriticalSection(&g_app_lock);
+    int enabled = g_single_app_enabled;
+    uint32_t app_id = g_target_app_id;
+    wchar_t match_dir[260];
+    wcsncpy(match_dir, g_target_install_dir, 259);
+    match_dir[259] = L'\0';
+    HWND cur_hwnd = g_target_hwnd;
+    int need_scan = force_scan || !cur_hwnd || !IsWindow(cur_hwnd) || !IsWindowVisible(cur_hwnd) || IsIconic(cur_hwnd) ||
+                    (now >= g_last_app_scan_us + 500000ULL);
+    if (need_scan) g_last_app_scan_us = now;
+    LeaveCriticalSection(&g_app_lock);
+
+    if (!enabled) return;
+
+    if (need_scan) {
+        WindowSearchCtx ctx;
+        ZeroMemory(&ctx, sizeof(ctx));
+        wcsncpy(ctx.match_dir, match_dir, 259);
+        ctx.app_id = app_id;
+        ctx.self_pid = GetCurrentProcessId();
+        EnumWindows(enum_game_window_cb, (LPARAM)&ctx);
+
+        EnterCriticalSection(&g_app_lock);
+        if (g_single_app_enabled && g_target_app_id == app_id) {
+            if (ctx.best_hwnd != g_target_hwnd || ctx.best_pid != g_target_pid) {
+                if (ctx.best_hwnd) {
+                    fprintf(stderr, "[win_host] Single-app target bound: HWND=%p PID=%lu (dir=%ls)\n",
+                            (void *)ctx.best_hwnd, (unsigned long)ctx.best_pid, match_dir);
+                } else if (g_target_hwnd) {
+                    fprintf(stderr, "[win_host] Single-app target lost; falling back seamlessly to DXGI\n");
+                }
+                g_target_hwnd = ctx.best_hwnd;
+                g_target_pid = ctx.best_pid;
+                InterlockedExchange(&g_audio_target_pid, (LONG)ctx.best_pid);
+            }
+        }
+        LeaveCriticalSection(&g_app_lock);
+    }
+
+    // Keep exact screen-space client rect up to date for 1:1 mouse clicks
+    EnterCriticalSection(&g_app_lock);
+    HWND h = g_target_hwnd;
+    if (h && IsWindow(h) && IsWindowVisible(h) && !IsIconic(h)) {
+        RECT cr;
+        POINT tl = { 0, 0 };
+        if (GetClientRect(h, &cr) && ClientToScreen(h, &tl) && cr.right > 0 && cr.bottom > 0) {
+            g_target_client_rect.left = tl.x;
+            g_target_client_rect.top = tl.y;
+            g_target_client_rect.right = tl.x + cr.right;
+            g_target_client_rect.bottom = tl.y + cr.bottom;
+        }
+    }
+    LeaveCriticalSection(&g_app_lock);
+}
+
+static void wgc_close_unknown(IUnknown *unk) {
+    if (!unk) return;
+    __x_ABI_CWindows_CFoundation_CIClosable *closable = NULL;
+    if (SUCCEEDED(unk->lpVtbl->QueryInterface(unk, &GEYSER_IID_IClosable, (void **)&closable)) && closable) {
+        closable->lpVtbl->Close(closable);
+        closable->lpVtbl->Release(closable);
+    }
+}
+
+static void wgc_release_locked(void) {
+    InterlockedExchange(&g_wgc_active, 0);
+    if (g_wgc_session) {
+        wgc_close_unknown((IUnknown *)g_wgc_session);
+        g_wgc_session->lpVtbl->Release(g_wgc_session);
+        g_wgc_session = NULL;
+    }
+    if (g_wgc_pool) {
+        wgc_close_unknown((IUnknown *)g_wgc_pool);
+        g_wgc_pool->lpVtbl->Release(g_wgc_pool);
+        g_wgc_pool = NULL;
+    }
+    if (g_wgc_item) {
+        g_wgc_item->lpVtbl->Release(g_wgc_item);
+        g_wgc_item = NULL;
+    }
+    if (g_wgc_device) {
+        g_wgc_device->lpVtbl->Release(g_wgc_device);
+        g_wgc_device = NULL;
+    }
+    g_wgc_bound_hwnd = NULL;
+    g_wgc_pool_w = 0;
+    g_wgc_pool_h = 0;
+    g_wgc_bind_us = 0;
+    g_wgc_last_frame_us = 0;
+}
+
+static int wgc_bind_hwnd_locked(HWND hwnd) {
+    wgc_release_locked();
+    ensure_dynamic_apis();
+    if (!hwnd || !IsWindow(hwnd) || !g_d3d_dev ||
+        !pfn_RoGetActivationFactory || !pfn_WindowsCreateStringReference || !pfn_CreateDirect3D11DeviceFromDXGIDevice) {
+        return -1;
+    }
+
+    IDXGIDevice *dxgi_dev = NULL;
+    if (FAILED(ID3D11Device_QueryInterface(g_d3d_dev, &IID_IDXGIDevice, (void **)&dxgi_dev)) || !dxgi_dev) {
+        return -2;
+    }
+    IInspectable *insp_dev = NULL;
+    HRESULT hr = pfn_CreateDirect3D11DeviceFromDXGIDevice(dxgi_dev, &insp_dev);
+    IDXGIDevice_Release(dxgi_dev);
+    if (FAILED(hr) || !insp_dev) return -3;
+
+    hr = insp_dev->lpVtbl->QueryInterface(insp_dev, &GEYSER_IID_IDirect3DDevice, (void **)&g_wgc_device);
+    insp_dev->lpVtbl->Release(insp_dev);
+    if (FAILED(hr) || !g_wgc_device) { wgc_release_locked(); return -4; }
+
+    const wchar_t *item_cls = L"Windows.Graphics.Capture.GraphicsCaptureItem";
+    HSTRING_HEADER item_hdr;
+    HSTRING item_hstr = NULL;
+    if (FAILED(pfn_WindowsCreateStringReference(item_cls, (UINT32)wcslen(item_cls), &item_hdr, &item_hstr))) {
+        wgc_release_locked();
+        return -5;
+    }
+    GeyserCaptureItemInterop *interop = NULL;
+    hr = pfn_RoGetActivationFactory(item_hstr, &GEYSER_IID_IGraphicsCaptureItemInterop, (void **)&interop);
+    if (FAILED(hr) || !interop) { wgc_release_locked(); return -6; }
+
+    hr = interop->lpVtbl->CreateForWindow(interop, hwnd, &GEYSER_IID_IGraphicsCaptureItem, (void **)&g_wgc_item);
+    interop->lpVtbl->Release(interop);
+    if (FAILED(hr) || !g_wgc_item) { wgc_release_locked(); return -7; }
+
+    struct __x_ABI_CWindows_CGraphics_CSizeInt32 sz = { 0, 0 };
+    if (FAILED(g_wgc_item->lpVtbl->get_Size(g_wgc_item, &sz)) || sz.Width <= 0 || sz.Height <= 0) {
+        wgc_release_locked();
+        return -8;
+    }
+
+    const wchar_t *pool_cls = L"Windows.Graphics.Capture.Direct3D11CaptureFramePool";
+    HSTRING_HEADER pool_hdr;
+    HSTRING pool_hstr = NULL;
+    if (FAILED(pfn_WindowsCreateStringReference(pool_cls, (UINT32)wcslen(pool_cls), &pool_hdr, &pool_hstr))) {
+        wgc_release_locked();
+        return -9;
+    }
+    __x_ABI_CWindows_CGraphics_CCapture_CIDirect3D11CaptureFramePoolStatics2 *pool_statics = NULL;
+    hr = pfn_RoGetActivationFactory(pool_hstr, &GEYSER_IID_IDirect3D11CaptureFramePoolStatics2, (void **)&pool_statics);
+    if (FAILED(hr) || !pool_statics) { wgc_release_locked(); return -10; }
+
+    // DirectXPixelFormat_B8G8R8A8UIntNormalized == 87
+    hr = pool_statics->lpVtbl->CreateFreeThreaded(
+        pool_statics, g_wgc_device,
+        (enum __x_ABI_CWindows_CGraphics_CDirectX_CDirectXPixelFormat)87,
+        2, sz, &g_wgc_pool);
+    pool_statics->lpVtbl->Release(pool_statics);
+    if (FAILED(hr) || !g_wgc_pool) { wgc_release_locked(); return -11; }
+
+    hr = g_wgc_pool->lpVtbl->CreateCaptureSession(g_wgc_pool, g_wgc_item, &g_wgc_session);
+    if (FAILED(hr) || !g_wgc_session) { wgc_release_locked(); return -12; }
+
+    // Disable baked Windows cursor so macOS renders a 0ms local cursor
+    __x_ABI_CWindows_CGraphics_CCapture_CIGraphicsCaptureSession2 *sess2 = NULL;
+    if (SUCCEEDED(g_wgc_session->lpVtbl->QueryInterface(g_wgc_session, &GEYSER_IID_IGraphicsCaptureSession2, (void **)&sess2)) && sess2) {
+        sess2->lpVtbl->put_IsCursorCaptureEnabled(sess2, FALSE);
+        sess2->lpVtbl->Release(sess2);
+    }
+    // Request borderless capture (gracefully ignored if restricted)
+    __x_ABI_CWindows_CGraphics_CCapture_CIGraphicsCaptureSession3 *sess3 = NULL;
+    if (SUCCEEDED(g_wgc_session->lpVtbl->QueryInterface(g_wgc_session, &GEYSER_IID_IGraphicsCaptureSession3, (void **)&sess3)) && sess3) {
+        sess3->lpVtbl->put_IsBorderRequired(sess3, FALSE);
+        sess3->lpVtbl->Release(sess3);
+    }
+    // Lift 60Hz DWM throttle on Windows 11 24H2+ (MinUpdateInterval = 0 -> full 120Hz+)
+    __x_ABI_CWindows_CGraphics_CCapture_CIGraphicsCaptureSession5 *sess5 = NULL;
+    if (SUCCEEDED(g_wgc_session->lpVtbl->QueryInterface(g_wgc_session, &GEYSER_IID_IGraphicsCaptureSession5, (void **)&sess5)) && sess5) {
+        struct __x_ABI_CWindows_CFoundation_CTimeSpan ts = { 0 };
+        sess5->lpVtbl->put_MinUpdateInterval(sess5, ts);
+        sess5->lpVtbl->Release(sess5);
+    }
+    // Capture owned dropdowns / dialogs / tooltips on Windows 11 24H2+
+    __x_ABI_CWindows_CGraphics_CCapture_CIGraphicsCaptureSession6 *sess6 = NULL;
+    if (SUCCEEDED(g_wgc_session->lpVtbl->QueryInterface(g_wgc_session, &GEYSER_IID_IGraphicsCaptureSession6, (void **)&sess6)) && sess6) {
+        sess6->lpVtbl->put_IncludeSecondaryWindows(sess6, TRUE);
+        sess6->lpVtbl->Release(sess6);
+    }
+
+    hr = g_wgc_session->lpVtbl->StartCapture(g_wgc_session);
+    if (FAILED(hr)) { wgc_release_locked(); return -13; }
+
+    g_wgc_bound_hwnd = hwnd;
+    g_wgc_pool_w = sz.Width;
+    g_wgc_pool_h = sz.Height;
+    g_wgc_bind_us = now_us_qpc();
+    g_wgc_last_frame_us = 0;
+    InterlockedExchange(&g_wgc_active, 1);
+    InterlockedExchange(&g_force_idr, 1);
+    fprintf(stderr, "[win_host] Pure-C WGC single-window GPU capture active (%dx%d, occlusion-free)\n",
+            sz.Width, sz.Height);
+    return 0;
+}
+
+// Returns: 1 = captured fresh WGC window frame into active_slot; 0 = WGC active (static window, no new frame);
+//          -1 = WGC inactive or stalled (caller should fall back to DXGI Desktop Duplication).
+static int wgc_try_capture_to_nv12_locked(int *io_active_slot) {
+    refresh_single_app_target(0);
+
+    EnterCriticalSection(&g_app_lock);
+    int enabled = g_single_app_enabled;
+    HWND target = g_target_hwnd;
+    RECT client_scr = g_target_client_rect;
+    LeaveCriticalSection(&g_app_lock);
+
+    if (!enabled || !target || !IsWindow(target) || !IsWindowVisible(target) || IsIconic(target)) {
+        if (g_wgc_session) wgc_release_locked();
+        return -1;
+    }
+
+    if (g_wgc_bound_hwnd != target || !g_wgc_pool) {
+        if (wgc_bind_hwnd_locked(target) != 0) {
+            return -1;
+        }
+    }
+
+    // Drain queued WGC frames so we always encode the freshest Age-of-Information frame
+    __x_ABI_CWindows_CGraphics_CCapture_CIDirect3D11CaptureFrame *latest = NULL;
+    for (int drain = 0; drain < 4; drain++) {
+        __x_ABI_CWindows_CGraphics_CCapture_CIDirect3D11CaptureFrame *next = NULL;
+        HRESULT hr = g_wgc_pool->lpVtbl->TryGetNextFrame(g_wgc_pool, &next);
+        if (FAILED(hr) || !next) break;
+        if (latest) {
+            wgc_close_unknown((IUnknown *)latest);
+            latest->lpVtbl->Release(latest);
+        }
+        latest = next;
+    }
+
+    uint64_t now = now_us_qpc();
+    if (!latest) {
+        // If WGC hasn't delivered any frame in >1.2s since bind/last frame (e.g. Exclusive Fullscreen),
+        // let caller transparently fall back to DXGI so the stream never freezes black!
+        uint64_t ref = g_wgc_last_frame_us > 0 ? g_wgc_last_frame_us : g_wgc_bind_us;
+        if (g_wgc_last_frame_us == 0 && (now - ref) > 1200000ULL) {
+            InterlockedExchange(&g_wgc_active, 0);
+            return -1;
+        }
+        return 0;
+    }
+
+    g_wgc_last_frame_us = now;
+    InterlockedExchange(&g_wgc_active, 1);
+
+    struct __x_ABI_CWindows_CGraphics_CSizeInt32 csz = { 0, 0 };
+    latest->lpVtbl->get_ContentSize(latest, &csz);
+
+    __x_ABI_CWindows_CGraphics_CDirectX_CDirect3D11_CIDirect3DSurface *surf = NULL;
+    int converted = 0;
+    if (SUCCEEDED(latest->lpVtbl->get_Surface(latest, &surf)) && surf) {
+        GeyserDxgiInterfaceAccess *access = NULL;
+        if (SUCCEEDED(surf->lpVtbl->QueryInterface(surf, &GEYSER_IID_IDirect3DDxgiInterfaceAccess, (void **)&access)) && access) {
+            ID3D11Texture2D *win_tex = NULL;
+            if (SUCCEEDED(access->lpVtbl->GetInterface(access, &IID_ID3D11Texture2D, (void **)&win_tex)) && win_tex) {
+                // Compute exact client-area crop inside WGC texture (strips Windows titlebar & frame borders!)
+                RECT win_bounds = { 0, 0, 0, 0 };
+                int have_bounds = 0;
+                if (pfn_DwmGetWindowAttribute &&
+                    SUCCEEDED(pfn_DwmGetWindowAttribute(target, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */, &win_bounds, sizeof(win_bounds)))) {
+                    have_bounds = 1;
+                } else if (GetWindowRect(target, &win_bounds)) {
+                    have_bounds = 1;
+                }
+
+                RECT crop = { 0, 0, csz.Width, csz.Height };
+                if (have_bounds && client_scr.right > client_scr.left && client_scr.bottom > client_scr.top) {
+                    LONG ox = client_scr.left - win_bounds.left;
+                    LONG oy = client_scr.top - win_bounds.top;
+                    LONG cw = client_scr.right - client_scr.left;
+                    LONG ch = client_scr.bottom - client_scr.top;
+                    if (ox >= 0 && oy >= 0 && ox + cw <= csz.Width + 2 && oy + ch <= csz.Height + 2) {
+                        crop.left = ox;
+                        crop.top = oy;
+                        crop.right = (ox + cw <= csz.Width) ? (ox + cw) : csz.Width;
+                        crop.bottom = (oy + ch <= csz.Height) ? (oy + ch) : csz.Height;
+                    }
+                }
+
+                int slot = g_nv12_slot;
+                if (gpu_convert_bgra_to_nv12_ex(win_tex, slot, &crop) == 0) {
+                    *io_active_slot = slot;
+                    g_last_nv12_slot = slot;
+                    g_nv12_slot = (g_nv12_slot + 1) % NV12_POOL_SIZE;
+                    g_has_cached_frame = 1;
+                    converted = 1;
+                }
+                ID3D11Texture2D_Release(win_tex);
+            }
+            access->lpVtbl->Release(access);
+        }
+        surf->lpVtbl->Release(surf);
+    }
+
+    wgc_close_unknown((IUnknown *)latest);
+    latest->lpVtbl->Release(latest);
+
+    // If the user resized the window, recreate the WGC frame pool cleanly for the new dimensions
+    if (csz.Width > 0 && csz.Height > 0 && (csz.Width != g_wgc_pool_w || csz.Height != g_wgc_pool_h)) {
+        if (SUCCEEDED(g_wgc_pool->lpVtbl->Recreate(
+                g_wgc_pool, g_wgc_device,
+                (enum __x_ABI_CWindows_CGraphics_CDirectX_CDirectXPixelFormat)87,
+                2, csz))) {
+            g_wgc_pool_w = csz.Width;
+            g_wgc_pool_h = csz.Height;
+            InterlockedExchange(&g_force_idr, 1);
+        }
+    }
+
+    return converted ? 1 : 0;
+}
+
+int32_t geyser_host_set_target_app(uint32_t app_id, const uint8_t *install_dir_utf8, size_t len,
+                                   int32_t single_app_mode) {
+    ensure_dynamic_apis();
+    wchar_t wdir[260] = {0};
+    if (install_dir_utf8 && len > 0) {
+        int n = MultiByteToWideChar(CP_UTF8, 0, (const char *)install_dir_utf8, (int)(len < 255 ? len : 255), wdir, 259);
+        if (n > 0) wdir[n] = L'\0';
+    }
+    EnterCriticalSection(&g_app_lock);
+    g_single_app_enabled = (single_app_mode != 0 && (app_id > 1 || wdir[0] != L'\0')) ? 1 : 0;
+    g_target_app_id = g_single_app_enabled ? app_id : 0;
+    wcsncpy(g_target_install_dir, g_single_app_enabled ? wdir : L"", 259);
+    g_target_install_dir[259] = L'\0';
+    g_target_hwnd = NULL;
+    g_target_pid = 0;
+    g_last_app_scan_us = 0;
+    InterlockedExchange(&g_audio_target_pid, 0);
+    LeaveCriticalSection(&g_app_lock);
+
+    if (g_single_app_enabled) {
+        refresh_single_app_target(1);
+    } else {
+        InterlockedExchange(&g_wgc_active, 0);
+    }
+    return 0;
+}
+
+int32_t geyser_host_resize_target_window(uint32_t width, uint32_t height) {
+    width &= ~1u;
+    height &= ~1u;
+    if (width < 320) width = 320;
+    if (height < 240) height = 240;
+    if (width > 3840) width = 3840;
+    if (height > 2160) height = 2160;
+
+    EnterCriticalSection(&g_app_lock);
+    HWND hwnd = g_target_hwnd;
+    int enabled = g_single_app_enabled;
+    LeaveCriticalSection(&g_app_lock);
+
+    if (!enabled || !hwnd || !IsWindow(hwnd)) return 0;
+
+    if (IsIconic(hwnd) || IsZoomed(hwnd)) {
+        ShowWindow(hwnd, SW_RESTORE);
+    }
+    DWORD style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE);
+    DWORD ex_style = (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    RECT rc = { 0, 0, (LONG)width, (LONG)height };
+    AdjustWindowRectEx(&rc, style, FALSE, ex_style);
+    LONG out_w = rc.right - rc.left;
+    LONG out_h = rc.bottom - rc.top;
+
+    // Clamp cleanly to the monitor work area so the game never extends off-screen
+    HMONITOR hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(hmon, &mi)) {
+        LONG max_w = mi.rcWork.right - mi.rcWork.left;
+        LONG max_h = mi.rcWork.bottom - mi.rcWork.top;
+        if (out_w > max_w) out_w = max_w;
+        if (out_h > max_h) out_h = max_h;
+    }
+
+    SetWindowPos(hwnd, NULL, 0, 0, (int)out_w, (int)out_h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    refresh_single_app_target(1);
+    InterlockedExchange(&g_force_idr, 1);
+    fprintf(stderr, "[win_host] Resized single-app window HWND=%p to %ux%u client (%ldx%ld outer)\n",
+            (void *)hwnd, width, height, out_w, out_h);
+    return 0;
 }
 
 // The MFSetAttributeSize/MFSetAttributeRatio helpers in mfapi.h are C++ only.
@@ -1024,6 +1660,7 @@ static void video_stop_locked(void) {
     }
     if (g_codec_api) { ICodecAPI_Release(g_codec_api); g_codec_api = NULL; }
     if (g_dxgi_mgr) { IMFDXGIDeviceManager_Release(g_dxgi_mgr); g_dxgi_mgr = NULL; }
+    wgc_release_locked();
     release_video_processor();
     if (g_synth_bgra_tex) { ID3D11Texture2D_Release(g_synth_bgra_tex); g_synth_bgra_tex = NULL; }
     if (g_synth_bgra_buf) { free(g_synth_bgra_buf); g_synth_bgra_buf = NULL; }
@@ -1239,6 +1876,21 @@ static int32_t video_encode_frame_locked(uint8_t *out_buf, size_t out_cap,
             g_has_cached_frame = 1;
         }
         use_cached = 1;
+    }
+
+    // Try Pure-C WGC Single-App Window Capture first when Single-App Mode is active!
+    if (!use_cached && g_capture_mode != 2) {
+        int wgc_rc = wgc_try_capture_to_nv12_locked(&active_slot);
+        if (wgc_rc == 1) {
+            use_cached = 1; // Fresh single-window GPU frame ready in active_slot!
+        } else if (wgc_rc == 0) {
+            if (g_has_cached_frame && need_frame_now) {
+                use_cached = 1;
+            } else {
+                return 0; // Static single-app window and no forced IDR pending
+            }
+        }
+        // wgc_rc == -1 -> fall through seamlessly to DXGI Desktop Duplication
     }
 
     DXGI_OUTDUPL_FRAME_INFO info;
@@ -1654,117 +2306,271 @@ static void extract_wasapi_stereo(const BYTE *data, UINT32 frame_idx, UINT32 tot
     *out_r = fr;
 }
 
+// Pure-C COM Completion Handler for ActivateAudioInterfaceAsync (answers IAgileObject!)
+typedef struct GeyserAudioActivationHandler {
+    const IActivateAudioInterfaceCompletionHandlerVtbl *lpVtbl;
+    volatile LONG ref_count;
+    HANDLE done_event;
+    HRESULT activate_hr;
+    IAudioClient *client;
+} GeyserAudioActivationHandler;
+
+static HRESULT STDMETHODCALLTYPE geyser_aah_qi(IActivateAudioInterfaceCompletionHandler *This, REFIID riid, void **ppv) {
+    if (!ppv) return E_POINTER;
+    if (IsEqualIID(riid, &IID_IUnknown) ||
+        IsEqualIID(riid, &GEYSER_IID_IActivateAudioInterfaceCompletionHandler) ||
+        IsEqualIID(riid, &GEYSER_IID_IAgileObject)) {
+        *ppv = This;
+        This->lpVtbl->AddRef(This);
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE geyser_aah_addref(IActivateAudioInterfaceCompletionHandler *This) {
+    GeyserAudioActivationHandler *self = (GeyserAudioActivationHandler *)This;
+    return (ULONG)InterlockedIncrement(&self->ref_count);
+}
+
+static ULONG STDMETHODCALLTYPE geyser_aah_release(IActivateAudioInterfaceCompletionHandler *This) {
+    GeyserAudioActivationHandler *self = (GeyserAudioActivationHandler *)This;
+    return (ULONG)InterlockedDecrement(&self->ref_count);
+}
+
+static HRESULT STDMETHODCALLTYPE geyser_aah_completed(
+    IActivateAudioInterfaceCompletionHandler *This,
+    IActivateAudioInterfaceAsyncOperation *op) {
+    GeyserAudioActivationHandler *self = (GeyserAudioActivationHandler *)This;
+    HRESULT hr_res = E_FAIL;
+    IUnknown *unk = NULL;
+    if (op && SUCCEEDED(op->lpVtbl->GetActivateResult(op, &hr_res, &unk)) && SUCCEEDED(hr_res) && unk) {
+        hr_res = unk->lpVtbl->QueryInterface(unk, &IID_IAudioClient, (void **)&self->client);
+        unk->lpVtbl->Release(unk);
+    }
+    self->activate_hr = hr_res;
+    if (self->done_event) SetEvent(self->done_event);
+    return S_OK;
+}
+
+static const IActivateAudioInterfaceCompletionHandlerVtbl g_aah_vtbl = {
+    geyser_aah_qi,
+    geyser_aah_addref,
+    geyser_aah_release,
+    geyser_aah_completed
+};
+
+static int activate_process_loopback_client(DWORD target_pid, IAudioClient **out_client, WAVEFORMATEX **out_fmt) {
+    ensure_dynamic_apis();
+    if (!pfn_ActivateAudioInterfaceAsync || target_pid == 0 || !out_client || !out_fmt) return -1;
+
+    AUDIOCLIENT_ACTIVATION_PARAMS params;
+    ZeroMemory(&params, sizeof(params));
+    params.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
+    params.ProcessLoopbackParams.TargetProcessId = target_pid;
+    params.ProcessLoopbackParams.ProcessLoopbackMode = PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE;
+
+    PROPVARIANT pv;
+    ZeroMemory(&pv, sizeof(pv));
+    pv.vt = VT_BLOB;
+    pv.blob.cbSize = sizeof(params);
+    pv.blob.pBlobData = (BYTE *)&params;
+
+    GeyserAudioActivationHandler handler;
+    ZeroMemory(&handler, sizeof(handler));
+    handler.lpVtbl = &g_aah_vtbl;
+    handler.ref_count = 1;
+    handler.done_event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    handler.activate_hr = E_FAIL;
+    if (!handler.done_event) return -2;
+
+    IActivateAudioInterfaceAsyncOperation *async_op = NULL;
+    HRESULT hr = pfn_ActivateAudioInterfaceAsync(
+        VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+        &IID_IAudioClient,
+        &pv,
+        (IActivateAudioInterfaceCompletionHandler *)&handler,
+        &async_op);
+    if (SUCCEEDED(hr)) {
+        WaitForSingleObject(handler.done_event, 1500);
+    }
+    if (async_op) async_op->lpVtbl->Release(async_op);
+    CloseHandle(handler.done_event);
+
+    if (FAILED(hr) || FAILED(handler.activate_hr) || !handler.client) {
+        if (handler.client) IAudioClient_Release(handler.client);
+        return -3;
+    }
+
+    // Process loopback has no GetMixFormat — initialize directly at 48kHz stereo 32-bit float!
+    WAVEFORMATEX *fmt = (WAVEFORMATEX *)CoTaskMemAlloc(sizeof(WAVEFORMATEX));
+    if (!fmt) {
+        IAudioClient_Release(handler.client);
+        return -4;
+    }
+    ZeroMemory(fmt, sizeof(WAVEFORMATEX));
+    fmt->wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
+    fmt->nChannels = 2;
+    fmt->nSamplesPerSec = 48000;
+    fmt->wBitsPerSample = 32;
+    fmt->nBlockAlign = 8;
+    fmt->nAvgBytesPerSec = 48000 * 8;
+    fmt->cbSize = 0;
+
+    DWORD sflags = AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+    hr = IAudioClient_Initialize(handler.client, AUDCLNT_SHAREMODE_SHARED, sflags, 200000 /* 20ms */, 0, fmt, NULL);
+    if (FAILED(hr)) {
+        CoTaskMemFree(fmt);
+        IAudioClient_Release(handler.client);
+        return -5;
+    }
+
+    *out_client = handler.client;
+    *out_fmt = fmt;
+    return 0;
+}
+
 static DWORD WINAPI wasapi_capture_thread(LPVOID param) {
     (void)param;
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     DWORD task_idx = 0;
     HANDLE mmcss = AvSetMmThreadCharacteristicsW(L"Pro Audio", &task_idx);
 
-    IMMDeviceEnumerator *enumerator = NULL;
-    IMMDevice *device = NULL;
-    IAudioClient *client = NULL;
-    IAudioCaptureClient *cap = NULL;
-
-    if (SUCCEEDED(CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator, (void **)&enumerator)) &&
-        SUCCEEDED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(enumerator, eRender, eConsole, &device)) &&
-        SUCCEEDED(IMMDevice_Activate(device, &IID_IAudioClient, CLSCTX_ALL, NULL, (void **)&client))) {
+    while (InterlockedCompareExchange(&g_audio_running, 0, 0) != 0) {
+        DWORD bound_pid = (DWORD)InterlockedCompareExchange(&g_audio_target_pid, 0, 0);
+        IMMDeviceEnumerator *enumerator = NULL;
+        IMMDevice *device = NULL;
+        IAudioClient *client = NULL;
+        IAudioCaptureClient *cap = NULL;
         WAVEFORMATEX *mix = NULL;
-        if (SUCCEEDED(IAudioClient_GetMixFormat(client, &mix)) && mix) {
-            if (SUCCEEDED(IAudioClient_Initialize(client, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
-                                                  200000 /* 20ms */, 0, mix, NULL)) &&
-                SUCCEEDED(IAudioClient_GetService(client, &IID_IAudioCaptureClient, (void **)&cap))) {
-                IAudioClient_Start(client);
-                UINT32 total_ch = mix->nChannels >= 1 ? mix->nChannels : 2;
-                UINT32 src_rate = mix->nSamplesPerSec > 0 ? mix->nSamplesPerSec : 48000;
-                // fmt_kind: 1 = float32, 2 = pcm16, 3 = pcm32, 4 = pcm24
-                int fmt_kind = 0;
-                if (mix->wFormatTag == WAVE_FORMAT_IEEE_FLOAT && mix->wBitsPerSample == 32) {
+        int using_process_loopback = 0;
+
+        if (bound_pid != 0 && activate_process_loopback_client(bound_pid, &client, &mix) == 0) {
+            using_process_loopback = 1;
+        } else {
+            bound_pid = 0;
+            if (SUCCEEDED(CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL, CLSCTX_ALL, &IID_IMMDeviceEnumerator, (void **)&enumerator)) &&
+                SUCCEEDED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(enumerator, eRender, eConsole, &device)) &&
+                SUCCEEDED(IMMDevice_Activate(device, &IID_IAudioClient, CLSCTX_ALL, NULL, (void **)&client)) &&
+                SUCCEEDED(IAudioClient_GetMixFormat(client, &mix)) && mix) {
+                if (FAILED(IAudioClient_Initialize(client, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
+                                                   200000 /* 20ms */, 0, mix, NULL))) {
+                    CoTaskMemFree(mix); mix = NULL;
+                    IAudioClient_Release(client); client = NULL;
+                }
+            }
+        }
+
+        if (client && mix && SUCCEEDED(IAudioClient_GetService(client, &IID_IAudioCaptureClient, (void **)&cap)) && cap) {
+            IAudioClient_Start(client);
+            UINT32 total_ch = mix->nChannels >= 1 ? mix->nChannels : 2;
+            UINT32 src_rate = mix->nSamplesPerSec > 0 ? mix->nSamplesPerSec : 48000;
+            // fmt_kind: 1 = float32, 2 = pcm16, 3 = pcm32, 4 = pcm24
+            int fmt_kind = 0;
+            if (mix->wFormatTag == WAVE_FORMAT_IEEE_FLOAT && mix->wBitsPerSample == 32) {
+                fmt_kind = 1;
+            } else if (mix->wFormatTag == WAVE_FORMAT_PCM) {
+                if (mix->wBitsPerSample == 16) fmt_kind = 2;
+                else if (mix->wBitsPerSample == 32) fmt_kind = 3;
+                else if (mix->wBitsPerSample == 24) fmt_kind = 4;
+            } else if (mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE && mix->cbSize >= 22) {
+                const WAVEFORMATEXTENSIBLE *ext = (const WAVEFORMATEXTENSIBLE *)mix;
+                if (memcmp(&ext->SubFormat, &GEYSER_SUBTYPE_IEEE_FLOAT, sizeof(GUID)) == 0 && mix->wBitsPerSample == 32) {
                     fmt_kind = 1;
-                } else if (mix->wFormatTag == WAVE_FORMAT_PCM) {
+                } else if (memcmp(&ext->SubFormat, &GEYSER_SUBTYPE_PCM, sizeof(GUID)) == 0) {
                     if (mix->wBitsPerSample == 16) fmt_kind = 2;
                     else if (mix->wBitsPerSample == 32) fmt_kind = 3;
                     else if (mix->wBitsPerSample == 24) fmt_kind = 4;
-                } else if (mix->wFormatTag == WAVE_FORMAT_EXTENSIBLE && mix->cbSize >= 22) {
-                    const WAVEFORMATEXTENSIBLE *ext = (const WAVEFORMATEXTENSIBLE *)mix;
-                    if (memcmp(&ext->SubFormat, &GEYSER_SUBTYPE_IEEE_FLOAT, sizeof(GUID)) == 0 && mix->wBitsPerSample == 32) {
-                        fmt_kind = 1;
-                    } else if (memcmp(&ext->SubFormat, &GEYSER_SUBTYPE_PCM, sizeof(GUID)) == 0) {
-                        if (mix->wBitsPerSample == 16) fmt_kind = 2;
-                        else if (mix->wBitsPerSample == 32) fmt_kind = 3;
-                        else if (mix->wBitsPerSample == 24) fmt_kind = 4;
-                    }
                 }
+            }
+            if (using_process_loopback) {
+                fprintf(stderr, "[win_host] WASAPI Process-Tree Loopback ready: PID=%lu (%u Hz, %u ch, isolated game audio!)\n",
+                        (unsigned long)bound_pid, src_rate, total_ch);
+            } else {
                 fprintf(stderr, "[win_host] WASAPI loopback ready: %u Hz, %u ch, %u-bit (fmt=%d)\n",
                         src_rate, total_ch, (unsigned)mix->wBitsPerSample, fmt_kind);
+            }
 
-                double step = (double)src_rate / 48000.0;
-                double frac = 0.0;
-                float prev_l = 0.0f, prev_r = 0.0f;
+            double step = (double)src_rate / 48000.0;
+            double frac = 0.0;
+            float prev_l = 0.0f, prev_r = 0.0f;
 
-                while (InterlockedCompareExchange(&g_audio_running, 0, 0) != 0) {
-                    UINT32 pkt_frames = 0;
-                    if (FAILED(IAudioCaptureClient_GetNextPacketSize(cap, &pkt_frames))) break;
-                    if (pkt_frames == 0) {
-                        Sleep(2);
-                        continue;
+            while (InterlockedCompareExchange(&g_audio_running, 0, 0) != 0) {
+                // Dynamically hot-switch between default loopback and isolated Process-Tree Loopback when game PID changes!
+                DWORD cur_pid = (DWORD)InterlockedCompareExchange(&g_audio_target_pid, 0, 0);
+                if (cur_pid != bound_pid) {
+                    break;
+                }
+                UINT32 pkt_frames = 0;
+                if (FAILED(IAudioCaptureClient_GetNextPacketSize(cap, &pkt_frames))) {
+                    // Process exited or endpoint invalidated -> break to rebind cleanly!
+                    if (using_process_loopback) {
+                        InterlockedCompareExchange(&g_audio_target_pid, 0, (LONG)bound_pid);
                     }
-                    BYTE *data = NULL;
-                    UINT32 frames = 0;
-                    DWORD flags = 0;
-                    if (SUCCEEDED(IAudioCaptureClient_GetBuffer(cap, &data, &frames, &flags, NULL, NULL))) {
-                        LONG w = InterlockedCompareExchange(&g_audio_w, 0, 0);
-                        int silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || fmt_kind == 0;
-                        if (src_rate == 48000) {
-                            for (UINT32 f = 0; f < frames; f++) {
-                                float l = 0.0f, r = 0.0f;
-                                if (!silent) {
-                                    extract_wasapi_stereo(data, f, total_ch, fmt_kind, &l, &r);
-                                }
+                    break;
+                }
+                if (pkt_frames == 0) {
+                    Sleep(2);
+                    continue;
+                }
+                BYTE *data = NULL;
+                UINT32 frames = 0;
+                DWORD flags = 0;
+                if (SUCCEEDED(IAudioCaptureClient_GetBuffer(cap, &data, &frames, &flags, NULL, NULL))) {
+                    LONG w = InterlockedCompareExchange(&g_audio_w, 0, 0);
+                    int silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || fmt_kind == 0;
+                    if (src_rate == 48000) {
+                        for (UINT32 f = 0; f < frames; f++) {
+                            float l = 0.0f, r = 0.0f;
+                            if (!silent) {
+                                extract_wasapi_stereo(data, f, total_ch, fmt_kind, &l, &r);
+                            }
+                            if (l > 1.0f) l = 1.0f; else if (l < -1.0f) l = -1.0f;
+                            if (r > 1.0f) r = 1.0f; else if (r < -1.0f) r = -1.0f;
+                            g_audio_ring[w & (AUDIO_RING_CAP - 1)] = (int16_t)(l * 32767.0f);
+                            w++;
+                            g_audio_ring[w & (AUDIO_RING_CAP - 1)] = (int16_t)(r * 32767.0f);
+                            w++;
+                        }
+                    } else {
+                        for (UINT32 f = 0; f < frames; f++) {
+                            float cur_l = 0.0f, cur_r = 0.0f;
+                            if (!silent) {
+                                extract_wasapi_stereo(data, f, total_ch, fmt_kind, &cur_l, &cur_r);
+                            }
+                            while (frac < 1.0) {
+                                float l = prev_l + (cur_l - prev_l) * (float)frac;
+                                float r = prev_r + (cur_r - prev_r) * (float)frac;
                                 if (l > 1.0f) l = 1.0f; else if (l < -1.0f) l = -1.0f;
                                 if (r > 1.0f) r = 1.0f; else if (r < -1.0f) r = -1.0f;
                                 g_audio_ring[w & (AUDIO_RING_CAP - 1)] = (int16_t)(l * 32767.0f);
                                 w++;
                                 g_audio_ring[w & (AUDIO_RING_CAP - 1)] = (int16_t)(r * 32767.0f);
                                 w++;
+                                frac += step;
                             }
-                        } else {
-                            // Smooth linear interpolation resampler to 48kHz stereo
-                            for (UINT32 f = 0; f < frames; f++) {
-                                float cur_l = 0.0f, cur_r = 0.0f;
-                                if (!silent) {
-                                    extract_wasapi_stereo(data, f, total_ch, fmt_kind, &cur_l, &cur_r);
-                                }
-                                while (frac < 1.0) {
-                                    float l = prev_l + (cur_l - prev_l) * (float)frac;
-                                    float r = prev_r + (cur_r - prev_r) * (float)frac;
-                                    if (l > 1.0f) l = 1.0f; else if (l < -1.0f) l = -1.0f;
-                                    if (r > 1.0f) r = 1.0f; else if (r < -1.0f) r = -1.0f;
-                                    g_audio_ring[w & (AUDIO_RING_CAP - 1)] = (int16_t)(l * 32767.0f);
-                                    w++;
-                                    g_audio_ring[w & (AUDIO_RING_CAP - 1)] = (int16_t)(r * 32767.0f);
-                                    w++;
-                                    frac += step;
-                                }
-                                frac -= 1.0;
-                                prev_l = cur_l;
-                                prev_r = cur_r;
-                            }
+                            frac -= 1.0;
+                            prev_l = cur_l;
+                            prev_r = cur_r;
                         }
-                        MemoryBarrier();
-                        InterlockedExchange(&g_audio_w, w);
-                        IAudioCaptureClient_ReleaseBuffer(cap, frames);
                     }
+                    MemoryBarrier();
+                    InterlockedExchange(&g_audio_w, w);
+                    IAudioCaptureClient_ReleaseBuffer(cap, frames);
                 }
-                IAudioClient_Stop(client);
             }
-            CoTaskMemFree(mix);
+            IAudioClient_Stop(client);
+        } else {
+            Sleep(50);
         }
+
+        if (mix) CoTaskMemFree(mix);
+        if (cap) IAudioCaptureClient_Release(cap);
+        if (client) IAudioClient_Release(client);
+        if (device) IMMDevice_Release(device);
+        if (enumerator) IMMDeviceEnumerator_Release(enumerator);
     }
 
-    if (cap) IAudioCaptureClient_Release(cap);
-    if (client) IAudioClient_Release(client);
-    if (device) IMMDevice_Release(device);
-    if (enumerator) IMMDeviceEnumerator_Release(enumerator);
     if (mmcss) AvRevertMmThreadCharacteristics(mmcss);
     CoUninitialize();
     return 0;
@@ -1927,8 +2733,9 @@ void geyser_host_inject_mouse_rel(int32_t dx, int32_t dy) {
 }
 
 void geyser_host_inject_mouse_abs(uint32_t norm_x_65535, uint32_t norm_y_65535) {
-    // Map normalized 0..65535 strictly onto the captured display's desktop rect (whether primary
-    // physical monitor or an active Virtual Display Driver!) in virtual-desktop coordinates.
+    // Map normalized 0..65535 onto either the single-app game window's exact client rect
+    // (accounting for aspect-locked letterboxing inside the NV12 video frame!) OR the active
+    // captured monitor rect (physical monitor or Virtual Display Driver).
     int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
     int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
     int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
@@ -1937,14 +2744,36 @@ void geyser_host_inject_mouse_abs(uint32_t norm_x_65535, uint32_t norm_y_65535) 
     int ty = (int)g_capture_rect.top;
     int tw = (int)(g_capture_rect.right - g_capture_rect.left);
     int th = (int)(g_capture_rect.bottom - g_capture_rect.top);
+
+    double nx = (double)(norm_x_65535 > 65535 ? 65535 : norm_x_65535) / 65535.0;
+    double ny = (double)(norm_y_65535 > 65535 ? 65535 : norm_y_65535) / 65535.0;
+
+    if (InterlockedCompareExchange(&g_wgc_active, 0, 0) != 0) {
+        EnterCriticalSection(&g_app_lock);
+        RECT cr = g_target_client_rect;
+        RECT dr = g_video_active_dst_rect;
+        LeaveCriticalSection(&g_app_lock);
+        if (cr.right > cr.left && cr.bottom > cr.top) {
+            tx = (int)cr.left;
+            ty = (int)cr.top;
+            tw = (int)(cr.right - cr.left);
+            th = (int)(cr.bottom - cr.top);
+            if (g_vid_w > 0 && g_vid_h > 0 && dr.right > dr.left && dr.bottom > dr.top) {
+                double vid_x = nx * (double)g_vid_w;
+                double vid_y = ny * (double)g_vid_h;
+                nx = (vid_x - (double)dr.left) / (double)(dr.right - dr.left);
+                ny = (vid_y - (double)dr.top) / (double)(dr.bottom - dr.top);
+                if (nx < 0.0) nx = 0.0; else if (nx > 1.0) nx = 1.0;
+                if (ny < 0.0) ny = 0.0; else if (ny > 1.0) ny = 1.0;
+            }
+        }
+    }
+
     if (tw <= 0 || th <= 0) {
         tx = 0; ty = 0;
         tw = GetSystemMetrics(SM_CXSCREEN);
         th = GetSystemMetrics(SM_CYSCREEN);
     }
-
-    double nx = (double)(norm_x_65535 > 65535 ? 65535 : norm_x_65535) / 65535.0;
-    double ny = (double)(norm_y_65535 > 65535 ? 65535 : norm_y_65535) / 65535.0;
 
     LONG abs_x = (LONG)(norm_x_65535 > 65535 ? 65535 : norm_x_65535);
     LONG abs_y = (LONG)(norm_y_65535 > 65535 ? 65535 : norm_y_65535);
@@ -1967,6 +2796,14 @@ void geyser_host_inject_mouse_abs(uint32_t norm_x_65535, uint32_t norm_y_65535) 
 }
 
 void geyser_host_inject_mouse_btn(uint8_t button, int32_t down) {
+    if (down && button >= 1 && button <= 3 && InterlockedCompareExchange(&g_wgc_active, 0, 0) != 0) {
+        EnterCriticalSection(&g_app_lock);
+        HWND h = g_target_hwnd;
+        LeaveCriticalSection(&g_app_lock);
+        if (h && IsWindow(h) && GetForegroundWindow() != h) {
+            SetForegroundWindow(h);
+        }
+    }
     INPUT in;
     ZeroMemory(&in, sizeof(in));
     in.type = INPUT_MOUSE;
@@ -2256,6 +3093,7 @@ int32_t geyser_host_init(void) {
     QueryPerformanceFrequency(&g_qpc_freq);
     InitializeCriticalSection(&g_cursor_lock);
     InitializeCriticalSection(&g_video_lock);
+    InitializeCriticalSection(&g_app_lock);
     InterlockedExchange(&g_video_stopping, 0);
     timeBeginPeriod(1);
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
@@ -2288,6 +3126,7 @@ void geyser_host_shutdown(void) {
     MFShutdown();
     CoUninitialize();
     timeEndPeriod(1);
+    DeleteCriticalSection(&g_app_lock);
     DeleteCriticalSection(&g_video_lock);
     DeleteCriticalSection(&g_cursor_lock);
     g_initialized = 0;

@@ -479,6 +479,22 @@ priv fn handle_client_connection(
                     }
                 }
             }
+            let target_install_dir = ""
+            if scfg.game_id > 1u32 {
+                let lib_games = load_library_games(steam_root)
+                for g in lib_games {
+                    if g.app_id == scfg.game_id {
+                        target_install_dir = g.install_dir.clone()
+                        break
+                    }
+                }
+            }
+            let use_single_app = scfg.single_app_mode && scfg.game_id > 1u32
+            let _ = geyser_host.native.HostHal.set_target_app(
+                scfg.game_id,
+                target_install_dir,
+                if use_single_app { 1 } else { 0 },
+            )
             if scfg.game_id > 0u32 {
                 let _ = geyser_host.native.HostHal.launch_steam_game(scfg.game_id)
             }
@@ -565,8 +581,29 @@ priv fn handle_client_connection(
             }
             try { conn.send_msg(cfd, resp)? } catch { _ => break }
         } else if msg.kind == "launch_game" {
+            let target_install_dir = ""
+            if msg.app_id > 1u32 {
+                let lib_games = load_library_games(steam_root)
+                for g in lib_games {
+                    if g.app_id == msg.app_id {
+                        target_install_dir = g.install_dir.clone()
+                        break
+                    }
+                }
+            }
+            let _ = geyser_host.native.HostHal.set_target_app(
+                msg.app_id,
+                target_install_dir,
+                if msg.app_id > 1u32 { 1 } else { 0 },
+            )
             let _ = geyser_host.native.HostHal.launch_steam_game(msg.app_id)
             geyser_host.native.HostHal.video_force_keyframe()
+        } else if msg.kind == "resize_window" {
+            if msg.display_mode is .Some(dm) {
+                if dm.width >= 320u32 && dm.height >= 240u32 {
+                    let _ = geyser_host.native.HostHal.resize_target_window(dm.width, dm.height)
+                }
+            }
         } else if msg.kind == "request_keyframe" {
             geyser_host.native.HostHal.video_force_keyframe()
         } else if msg.kind == "set_bitrate" {
@@ -649,6 +686,7 @@ priv fn stop_active_stream(shared_state: std.sync.Mutex<SharedStreamState>) need
         prev
     }
     if was_active {
+        let _ = geyser_host.native.HostHal.set_target_app(0u32, "", 0)
         geyser_host.native.HostHal.video_stop()
         geyser_host.native.HostHal.audio_stop()
         geyser_host.native.HostHal.restore_display_mode()

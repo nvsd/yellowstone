@@ -381,3 +381,42 @@ test "live loopback host server streams paced 2560x1440 120hz hevc with zero fal
         assert frames_ok >= 30u64
     }
 }
+
+test "single-app window targeting, resize, and fallback lifecycle" {
+    provide { std.sys.Host, geyser_host.native.HostHal } {
+        let rc = geyser_host.native.HostHal.init()
+        assert rc == 0
+        defer geyser_host.native.HostHal.shutdown()
+
+        // Enable single-app mode targeting a Steam install_dir; verifies dynamic APIs load & fallback is clean
+        assert geyser_host.native.HostHal.set_target_app(294100u32, "RimWorld", 1) == 0
+        assert geyser_host.native.HostHal.resize_target_window(1920u32, 1200u32) == 0
+
+        // Start 1920x1200 hardware capture + WASAPI loopback and confirm clean frames even before target spawns
+        assert geyser_host.native.HostHal.video_start(1920u32, 1200u32, 60u32, 2u32, 80000u32, 2u32) == 0
+        defer geyser_host.native.HostHal.video_stop()
+        assert geyser_host.native.HostHal.audio_start(0) == 0
+        defer geyser_host.native.HostHal.audio_stop()
+
+        let out_buf: Vec<u8> = Vec.with_capacity<u8>(4194304u64)
+        for _ in 0u64..4194304u64 { out_buf.push(0u8) }
+        let is_key: [u32; 1] = [0u32]
+        let cap_us: [u32; 1] = [0u32]
+        let enc_us: [u32; 1] = [0u32]
+        let got: u32 = 0u32
+        for _ in 0u32..40u32 {
+            let n = geyser_host.native.HostHal.video_encode_frame(
+                mut out_buf.view_of_mut(), mut is_key, mut cap_us, mut enc_us,
+            )
+            if n > 0 {
+                got += 1u32
+                if got >= 3u32 { break }
+            }
+            std.time.sleep(std.time.millis(5))
+        }
+        assert got >= 3u32
+
+        // Clear single-app target cleanly back to Desktop mode
+        assert geyser_host.native.HostHal.set_target_app(0u32, "", 0) == 0
+    }
+}

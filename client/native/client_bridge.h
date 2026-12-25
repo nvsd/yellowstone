@@ -117,6 +117,8 @@ void    geyser_cli_ui_open_stream_window(const uint8_t *title, size_t title_len,
                                          int32_t hdr_active);
 void    geyser_cli_ui_close_stream_window(void);
 int32_t geyser_cli_ui_stream_should_stop(void);
+// Pops a debounced post-drag stream window resize (mod-2 pixels) for Single-App Mode. Returns 1 if pending.
+int32_t geyser_cli_ui_pop_pending_resize(uint32_t *out_w, uint32_t *out_h);
 void    geyser_cli_ui_update_hud(float fps, float host_encode_ms, float rtt_ms,
                                  float decode_ms, float bitrate_mbps, float loss_pct,
                                  uint32_t fec_recovered, uint64_t dropped_frames,

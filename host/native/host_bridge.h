@@ -78,8 +78,14 @@ void    geyser_host_inject_release_all(void);
 // Polls pending gamepad rumble from ViGEmBus (returns 1 if new rumble values available)
 int32_t geyser_host_poll_rumble(uint8_t *out_idx, uint8_t *out_large, uint8_t *out_small);
 
-// Steam game launch & clipboard sync & tray status
+// Steam game launch, single-app seamless window targeting, & clipboard sync & tray status
 int32_t geyser_host_launch_steam_game(uint32_t app_id);
+// Configures single-app per-window WGC GPU capture + per-process WASAPI audio loopback.
+// When single_app_mode == 0 or app_id <= 1, streams full desktop / virtual display.
+int32_t geyser_host_set_target_app(uint32_t app_id, const uint8_t *install_dir_utf8, size_t len,
+                                   int32_t single_app_mode);
+// Resizes the currently targeted single-app game window's client area (mod-2 pixels).
+int32_t geyser_host_resize_target_window(uint32_t width, uint32_t height);
 int32_t geyser_host_clipboard_poll(uint64_t *io_seq, uint8_t *out_utf8, size_t cap);
 void    geyser_host_clipboard_set(const uint8_t *utf8, size_t len);
 void    geyser_host_tray_status(const uint8_t *utf8_status, size_t len);

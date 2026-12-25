@@ -111,6 +111,7 @@ shareable extern service ClientHal {
     fn ui_open_stream_window(title: [u8], width: u32, height: u32, fps: u32, hdr_active: i32) = "geyser_cli_ui_open_stream_window"
     fn ui_close_stream_window() = "geyser_cli_ui_close_stream_window"
     fn ui_stream_should_stop() -> i32 = "geyser_cli_ui_stream_should_stop"
+    fn ui_pop_pending_resize(@ptr mut out_w: [u32], @ptr mut out_h: [u32]) -> i32 = "geyser_cli_ui_pop_pending_resize"
 
     fn ui_update_hud(
         fps: f32,

@@ -44,6 +44,9 @@ static UiCommand g_cmd_q[UI_CMD_CAP];
 static _Atomic uint32_t g_cmd_r = 0;
 static _Atomic uint32_t g_cmd_w = 0;
 static _Atomic int32_t g_stream_stop_flag = 0;
+static _Atomic uint32_t g_pending_resize_w = 0;
+static _Atomic uint32_t g_pending_resize_h = 0;
+static _Atomic int32_t g_pending_resize_flag = 0;
 static NSLock *g_cmd_lock = nil;
 
 static void push_ui_cmd(uint32_t kind, uint32_t arg_u32, NSString *s1, NSString *s2) {
@@ -261,11 +264,20 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
         [self addSubview:_captureToast];
 
         NSTrackingArea *ta = [[NSTrackingArea alloc] initWithRect:self.bounds
-            options:(NSTrackingActiveInKeyWindow | NSTrackingMouseMoved | NSTrackingInVisibleRect)
+            options:(NSTrackingActiveAlways | NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingInVisibleRect)
               owner:self userInfo:nil];
         [self addTrackingArea:ta];
     }
     return self;
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    // Seamless Single-App UX: when pointer lock is off, gliding out of the game window
+    // immediately restores the native macOS cursor so switching to Safari/Messages feels native.
+    if (!geyser_cli_input_is_pointer_locked()) {
+        [[NSCursor arrowCursor] set];
+    }
 }
 
 - (void)layout {
@@ -605,6 +617,7 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
 @property (nonatomic, strong) NSButton *awdlSuppressCheck;
 @property (nonatomic, strong) NSButton *casCheck;
 @property (nonatomic, strong) NSButton *metalfxCheck;
+@property (nonatomic, strong) NSButton *singleAppCheck;
 @property (nonatomic, strong) NSButton *matchDisplayCheck;
 @property (nonatomic, strong) NSButton *muteHostCheck;
 @property (nonatomic, strong) NSButton *macNativeKeysCheck;
@@ -1020,6 +1033,22 @@ static GeyserAppController *g_app_ctrl = nil;
     [_streamWindow close];
 }
 
+- (void)windowDidEndLiveResize:(NSNotification *)notification {
+    if (notification.object == _streamWindow && _streamView) {
+        CGFloat scale = _streamWindow.backingScaleFactor > 0 ? _streamWindow.backingScaleFactor : 2.0;
+        // Convert logical points to mod-2 pixel dimensions (capped at 3840x2160) for Windows single-app resize
+        uint32_t pw = ((uint32_t)llround(_streamView.bounds.size.width * scale)) & ~1u;
+        uint32_t ph = ((uint32_t)llround(_streamView.bounds.size.height * scale)) & ~1u;
+        if (pw >= 320 && ph >= 240) {
+            if (pw > 3840) pw = 3840;
+            if (ph > 2160) ph = 2160;
+            atomic_store(&g_pending_resize_w, pw);
+            atomic_store(&g_pending_resize_h, ph);
+            atomic_store(&g_pending_resize_flag, 1);
+        }
+    }
+}
+
 - (void)windowDidResignKey:(NSNotification *)notification {
     if (notification.object == _streamWindow) {
         // Release all held keys/modifiers when stream window loses focus (Mosh SSP safety)
@@ -1157,7 +1186,7 @@ static GeyserAppController *g_app_ctrl = nil;
 - (void)openPreferences:(id)sender {
     (void)sender;
     if (!_settingsWindow) {
-        _settingsWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 500, 593)
+        _settingsWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 500, 621)
             styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
               backing:NSBackingStoreBuffered defer:NO];
         _settingsWindow.releasedWhenClosed = NO;
@@ -1166,7 +1195,7 @@ static GeyserAppController *g_app_ctrl = nil;
         [_settingsWindow center];
 
         NSView *v = _settingsWindow.contentView;
-        CGFloat y = 546;
+        CGFloat y = 574;
 
         // Smart Presets + Auto-Tune Row
         NSTextField *pL = [NSTextField labelWithString:@"Preset:"];
@@ -1271,6 +1300,11 @@ static GeyserAppController *g_app_ctrl = nil;
         _metalfxCheck.frame = NSMakeRect(24, y, 450, 22); [v addSubview:_metalfxCheck];
         y -= 28;
 
+        _singleAppCheck = [NSButton checkboxWithTitle:@"Single-App Seamless Window Mode (Game-only GPU + Audio)" target:nil action:nil];
+        _singleAppCheck.state = NSControlStateValueOn;
+        _singleAppCheck.frame = NSMakeRect(24, y, 450, 22); [v addSubview:_singleAppCheck];
+        y -= 28;
+
         _matchDisplayCheck = [NSButton checkboxWithTitle:@"Auto-match Windows display aspect ratio & restore on exit" target:nil action:nil];
         _matchDisplayCheck.state = NSControlStateValueOn;
         _matchDisplayCheck.frame = NSMakeRect(24, y, 450, 22); [v addSubview:_matchDisplayCheck];
@@ -1322,6 +1356,9 @@ static GeyserAppController *g_app_ctrl = nil;
     }
     if (cfg[@"mute_host_audio"] != nil) {
         _muteHostCheck.state = [cfg[@"mute_host_audio"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+    if (cfg[@"single_app_mode"] != nil) {
+        _singleAppCheck.state = [cfg[@"single_app_mode"] boolValue] ? NSControlStateValueOn : NSControlStateValueOff;
     }
 }
 
@@ -1441,6 +1478,7 @@ static GeyserAppController *g_app_ctrl = nil;
     uint32_t fec = (uint32_t)_fecSlider.integerValue;
     BOOL cas = (_casCheck.state == NSControlStateValueOn);
     BOOL mfx = (_metalfxCheck.state == NSControlStateValueOn);
+    BOOL singleApp = (_singleAppCheck.state == NSControlStateValueOn);
     BOOL matchD = (_matchDisplayCheck.state == NSControlStateValueOn);
     BOOL muteH = (_muteHostCheck.state == NSControlStateValueOn);
     BOOL lockBr = (_lockBitrateCheck.state == NSControlStateValueOn);
@@ -1452,8 +1490,9 @@ static GeyserAppController *g_app_ctrl = nil;
     NSString *json = [NSString stringWithFormat:
         @"{\"width\":%u,\"height\":%u,\"fps\":%u,\"video_codec\":%u,\"audio_codec\":1,"
         "\"bitrate_kbps\":%u,\"hdr\":%@,\"fec_percent\":%u,\"match_client_display\":%@,"
-        "\"mute_host_audio\":%@,\"audio_frame_ms\":5,\"game_id\":0}",
-        w, h, fps, codec, br, hdr ? @"true" : @"false", fec, matchD ? @"true" : @"false", muteH ? @"true" : @"false"];
+        "\"mute_host_audio\":%@,\"single_app_mode\":%@,\"audio_frame_ms\":5,\"game_id\":0}",
+        w, h, fps, codec, br, hdr ? @"true" : @"false", fec, matchD ? @"true" : @"false",
+        muteH ? @"true" : @"false", singleApp ? @"true" : @"false"];
     uint32_t flags = ((_macNativeKeysCheck.state == NSControlStateValueOn) ? 1u : 0u)
                    | (lockBr ? 2u : 0u)
                    | (cas ? 4u : 0u)
@@ -1694,6 +1733,13 @@ void geyser_cli_ui_open_stream_window(const uint8_t *title, size_t title_len,
 
 int32_t geyser_cli_ui_stream_should_stop(void) {
     return atomic_load(&g_stream_stop_flag);
+}
+
+int32_t geyser_cli_ui_pop_pending_resize(uint32_t *out_w, uint32_t *out_h) {
+    if (!atomic_exchange(&g_pending_resize_flag, 0)) return 0;
+    if (out_w) *out_w = atomic_load(&g_pending_resize_w);
+    if (out_h) *out_h = atomic_load(&g_pending_resize_h);
+    return 1;
 }
 
 void geyser_cli_ui_close_stream_window(void) {

@@ -80,6 +80,8 @@ shareable extern service HostHal {
     fn inject_release_all() = "geyser_host_inject_release_all"
 
     fn launch_steam_game(app_id: u32) -> i32 = "geyser_host_launch_steam_game"
+    fn set_target_app(app_id: u32, install_dir_utf8: [u8], single_app_mode: i32) -> i32 = "geyser_host_set_target_app"
+    fn resize_target_window(width: u32, height: u32) -> i32 = "geyser_host_resize_target_window"
     fn clipboard_poll(@ptr mut io_seq: [u64], mut out_utf8: [u8]) -> i32 = "geyser_host_clipboard_poll"
     fn clipboard_set(utf8: [u8]) = "geyser_host_clipboard_set"
     fn tray_status(utf8_status: [u8]) = "geyser_host_tray_status"

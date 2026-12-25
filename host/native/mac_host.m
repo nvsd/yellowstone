@@ -684,6 +684,18 @@ int32_t geyser_host_launch_steam_game(uint32_t app_id) {
     return 0;
 }
 
+int32_t geyser_host_set_target_app(uint32_t app_id, const uint8_t *install_dir_utf8, size_t len,
+                                   int32_t single_app_mode) {
+    (void)app_id; (void)install_dir_utf8; (void)len; (void)single_app_mode;
+    return 0;
+}
+
+int32_t geyser_host_resize_target_window(uint32_t width, uint32_t height) {
+    (void)width; (void)height;
+    atomic_store(&g_force_idr, 1);
+    return 0;
+}
+
 int32_t geyser_host_clipboard_poll(uint64_t *io_seq, uint8_t *out_utf8, size_t cap) {
     (void)io_seq; (void)out_utf8; (void)cap;
     return 0;

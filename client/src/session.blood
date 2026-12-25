@@ -921,6 +921,28 @@ priv fn control_sync_worker_body(
             }
         }
 
+        // 1b. Two-phase live Mac window resize -> resize Windows single-app game window after drag ends
+        let rw: [u32; 1] = [0u32]
+        let rh: [u32; 1] = [0u32]
+        if geyser_client.native.ClientHal.ui_pop_pending_resize(mut rw, mut rh) != 0 {
+            if rw[0] >= 320u32 && rh[0] >= 240u32 {
+                let rmsg = geyser_core.protocol.ControlEnvelope {
+                    kind: "resize_window"
+                    request_id: req_id
+                    display_mode: .Some(geyser_core.protocol.DisplayMode {
+                        width: rw[0]
+                        height: rh[0]
+                        refresh_hz: 0u32
+                        hdr_supported: false
+                    })
+                }
+                req_id += 1u64
+                conn_mtx.with { mut c =>
+                    try { c.send_msg(cfd, rmsg)? } catch { _ => () }
+                }
+            }
+        }
+
         // 2. Measure live RTT & pull real host encode telemetry + hardware cursor shape
         let t0 = geyser_core.protocol.now_us()
         let ping = geyser_core.protocol.ControlEnvelope {

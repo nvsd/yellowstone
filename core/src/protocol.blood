@@ -85,6 +85,7 @@ pub struct StreamConfig {
     pub fec_percent: u8 = 20u8
     pub match_client_display: bool = true
     pub mute_host_audio: bool = true
+    pub single_app_mode: bool = true
     pub audio_frame_ms: u16 = 5u16
     /// 0 = Windows Desktop, 1 = Steam Big Picture, >1 = Steam AppID
     pub game_id: u32 = 0u32
