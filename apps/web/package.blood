@@ -1,0 +1,8 @@
+/// Open Games web client: a server-rendered storefront, library and developer portal.
+Package {
+    name: "og_web"
+    entry: "og.web.main"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}
