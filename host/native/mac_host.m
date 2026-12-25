@@ -696,6 +696,30 @@ int32_t geyser_host_resize_target_window(uint32_t width, uint32_t height) {
     return 0;
 }
 
+void geyser_host_get_telemetry(int32_t *out_wgc_active, int32_t *out_process_audio,
+                               uint32_t *out_target_pid, uint64_t *out_audio_trims,
+                               uint64_t *out_audio_silent_pkts, uint64_t *out_wgc_fallbacks) {
+    if (out_wgc_active) *out_wgc_active = 0;
+    if (out_process_audio) *out_process_audio = 0;
+    if (out_target_pid) *out_target_pid = 0;
+    if (out_audio_trims) *out_audio_trims = 0;
+    if (out_audio_silent_pkts) *out_audio_silent_pkts = 0;
+    if (out_wgc_fallbacks) *out_wgc_fallbacks = 0;
+}
+
+void geyser_host_log_write(const uint8_t *path_utf8, size_t path_len,
+                           const uint8_t *line_utf8, size_t line_len, int32_t truncate) {
+    if (!path_utf8 || path_len == 0 || !line_utf8 || line_len == 0) return;
+    char pbuf[512];
+    size_t n = path_len < sizeof(pbuf) - 1 ? path_len : sizeof(pbuf) - 1;
+    memcpy(pbuf, path_utf8, n);
+    pbuf[n] = '\0';
+    FILE *f = fopen(pbuf, truncate ? "wb" : "ab");
+    if (!f) return;
+    fwrite(line_utf8, 1, line_len, f);
+    fclose(f);
+}
+
 int32_t geyser_host_clipboard_poll(uint64_t *io_seq, uint8_t *out_utf8, size_t cap) {
     (void)io_seq; (void)out_utf8; (void)cap;
     return 0;

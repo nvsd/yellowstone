@@ -50,6 +50,17 @@ void     geyser_cli_telemetry_tick(float fps, float host_encode_ms, float rtt_ms
                                    uint64_t frames_dropped, uint32_t idr_requests);
 void     geyser_cli_telemetry_stop(uint64_t frames_decoded, uint64_t frames_dropped,
                                    uint32_t fec_recovered, uint32_t idr_requests);
+void     geyser_cli_telemetry_record_reasm(float reasm_wait_ms,
+                                           uint64_t audio_fec_emitted,
+                                           uint64_t audio_fec_recovered,
+                                           uint64_t audio_fec_dropped);
+void     geyser_cli_telemetry_record_host(float host_capture_ms, float host_pace_ms,
+                                          uint32_t host_max_frame_kb,
+                                          uint64_t host_idr_client, uint64_t host_idr_static,
+                                          uint64_t host_audio_trims, uint64_t host_audio_silent,
+                                          uint64_t host_wgc_fallbacks,
+                                          const uint8_t *cap_src, size_t cap_len,
+                                          const uint8_t *aud_src, size_t aud_len);
 uint32_t geyser_cli_telemetry_last_ft_p99_x10(void);
 
 // Decodes one complete Annex-B access unit via Apple Silicon VideoToolbox and presents zero-copy

@@ -150,6 +150,16 @@ pub struct HostStats {
     pub frames_encoded: u64
     pub frames_dropped: u64
     pub encoder_name: str
+    pub capture_source: str = "DXGI"
+    pub audio_source: str = "System"
+    pub pace_ms: f64 = 0.0
+    pub max_frame_kb: u32 = 0u32
+    pub idr_client_count: u64 = 0u64
+    pub idr_static_count: u64 = 0u64
+    pub host_audio_trims: u64 = 0u64
+    pub host_audio_silent_pkts: u64 = 0u64
+    pub host_audio_pkts_sent: u64 = 0u64
+    pub wgc_fallbacks: u64 = 0u64
 }
 
 @derive(std.Json)

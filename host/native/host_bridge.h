@@ -86,6 +86,13 @@ int32_t geyser_host_set_target_app(uint32_t app_id, const uint8_t *install_dir_u
                                    int32_t single_app_mode);
 // Resizes the currently targeted single-app game window's client area (mod-2 pixels).
 int32_t geyser_host_resize_target_window(uint32_t width, uint32_t height);
+// Reads lock-free native capture/audio health counters for host flight recorder & pong telemetry.
+void    geyser_host_get_telemetry(int32_t *out_wgc_active, int32_t *out_process_audio,
+                                  uint32_t *out_target_pid, uint64_t *out_audio_trims,
+                                  uint64_t *out_audio_silent_pkts, uint64_t *out_wgc_fallbacks);
+// Writes/appends one UTF-8 telemetry line to a log file (truncate=1 overwrites, truncate=0 appends).
+void    geyser_host_log_write(const uint8_t *path_utf8, size_t path_len,
+                              const uint8_t *line_utf8, size_t line_len, int32_t truncate);
 int32_t geyser_host_clipboard_poll(uint64_t *io_seq, uint8_t *out_utf8, size_t cap);
 void    geyser_host_clipboard_set(const uint8_t *utf8, size_t len);
 void    geyser_host_tray_status(const uint8_t *utf8_status, size_t len);

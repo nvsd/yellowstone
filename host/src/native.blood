@@ -82,6 +82,15 @@ shareable extern service HostHal {
     fn launch_steam_game(app_id: u32) -> i32 = "geyser_host_launch_steam_game"
     fn set_target_app(app_id: u32, install_dir_utf8: [u8], single_app_mode: i32) -> i32 = "geyser_host_set_target_app"
     fn resize_target_window(width: u32, height: u32) -> i32 = "geyser_host_resize_target_window"
+    fn get_telemetry(
+        @ptr mut out_wgc_active: [i32],
+        @ptr mut out_process_audio: [i32],
+        @ptr mut out_target_pid: [u32],
+        @ptr mut out_audio_trims: [u64],
+        @ptr mut out_audio_silent_pkts: [u64],
+        @ptr mut out_wgc_fallbacks: [u64],
+    ) = "geyser_host_get_telemetry"
+    fn log_write(path_utf8: [u8], line_utf8: [u8], truncate: i32) = "geyser_host_log_write"
     fn clipboard_poll(@ptr mut io_seq: [u64], mut out_utf8: [u8]) -> i32 = "geyser_host_clipboard_poll"
     fn clipboard_set(utf8: [u8]) = "geyser_host_clipboard_set"
     fn tray_status(utf8_status: [u8]) = "geyser_host_tray_status"

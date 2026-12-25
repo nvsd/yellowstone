@@ -56,6 +56,24 @@ shareable extern service ClientHal {
         fec_recovered: u32,
         idr_requests: u32,
     ) = "geyser_cli_telemetry_stop"
+    fn telemetry_record_reasm(
+        reasm_wait_ms: f32,
+        audio_fec_emitted: u64,
+        audio_fec_recovered: u64,
+        audio_fec_dropped: u64,
+    ) = "geyser_cli_telemetry_record_reasm"
+    fn telemetry_record_host(
+        host_capture_ms: f32,
+        host_pace_ms: f32,
+        host_max_frame_kb: u32,
+        host_idr_client: u64,
+        host_idr_static: u64,
+        host_audio_trims: u64,
+        host_audio_silent: u64,
+        host_wgc_fallbacks: u64,
+        cap_src: [u8],
+        aud_src: [u8],
+    ) = "geyser_cli_telemetry_record_host"
 
     fn audio_init(target_latency_ms: u32) -> i32 = "geyser_cli_audio_init"
     fn audio_shutdown() = "geyser_cli_audio_shutdown"

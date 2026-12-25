@@ -35,7 +35,26 @@ static float g_dec_ring[TELEM_WIN];
 static uint32_t g_dec_count = 0;
 static uint32_t g_dec_idx = 0;
 
+static float g_reasm_ring[TELEM_WIN];
+static uint32_t g_reasm_count = 0;
+static uint32_t g_reasm_idx = 0;
+
 static _Atomic uint32_t g_last_ft_p99_x10 = 0;
+static _Atomic uint64_t g_aud_fec_emitted = 0;
+static _Atomic uint64_t g_aud_fec_recovered = 0;
+static _Atomic uint64_t g_aud_fec_dropped = 0;
+
+// Mirrored host telemetry (updated from encrypted control pong ~3Hz)
+static float g_host_cap_ms = 0.0f;
+static float g_host_pace_ms = 0.0f;
+static uint32_t g_host_max_frame_kb = 0;
+static uint64_t g_host_idr_client = 0;
+static uint64_t g_host_idr_static = 0;
+static uint64_t g_host_audio_trims = 0;
+static uint64_t g_host_audio_silent = 0;
+static uint64_t g_host_wgc_fallbacks = 0;
+static char g_host_cap_src[32] = "DXGI";
+static char g_host_aud_src[32] = "System";
 
 static int cmp_float(const void *a, const void *b) {
     float fa = *(const float *)a;
@@ -81,7 +100,21 @@ void geyser_cli_telemetry_start(const uint8_t *host_utf8, size_t host_len,
     }
     g_ft_count = g_ft_idx = 0;
     g_dec_count = g_dec_idx = 0;
+    g_reasm_count = g_reasm_idx = 0;
     atomic_store(&g_last_ft_p99_x10, 0);
+    atomic_store(&g_aud_fec_emitted, 0);
+    atomic_store(&g_aud_fec_recovered, 0);
+    atomic_store(&g_aud_fec_dropped, 0);
+    g_host_cap_ms = 0.0f;
+    g_host_pace_ms = 0.0f;
+    g_host_max_frame_kb = 0;
+    g_host_idr_client = 0;
+    g_host_idr_static = 0;
+    g_host_audio_trims = 0;
+    g_host_audio_silent = 0;
+    g_host_wgc_fallbacks = 0;
+    strncpy(g_host_cap_src, "DXGI", sizeof(g_host_cap_src) - 1);
+    strncpy(g_host_aud_src, "System", sizeof(g_host_aud_src) - 1);
     g_session_start_ms = now_epoch_ms();
 
     @autoreleasepool {
@@ -153,6 +186,51 @@ void geyser_cli_telemetry_record_frame(float frametime_ms, float decode_ms) {
     [g_tlock unlock];
 }
 
+void geyser_cli_telemetry_record_reasm(float reasm_wait_ms,
+                                       uint64_t audio_fec_emitted,
+                                       uint64_t audio_fec_recovered,
+                                       uint64_t audio_fec_dropped) {
+    atomic_store_explicit(&g_aud_fec_emitted, audio_fec_emitted, memory_order_relaxed);
+    atomic_store_explicit(&g_aud_fec_recovered, audio_fec_recovered, memory_order_relaxed);
+    atomic_store_explicit(&g_aud_fec_dropped, audio_fec_dropped, memory_order_relaxed);
+    if (!g_tlock || reasm_wait_ms < 0.0f || reasm_wait_ms >= 500.0f) return;
+    if (![g_tlock tryLock]) return;
+    g_reasm_ring[g_reasm_idx] = reasm_wait_ms;
+    g_reasm_idx = (g_reasm_idx + 1) % TELEM_WIN;
+    if (g_reasm_count < TELEM_WIN) g_reasm_count++;
+    [g_tlock unlock];
+}
+
+void geyser_cli_telemetry_record_host(float host_capture_ms, float host_pace_ms,
+                                      uint32_t host_max_frame_kb,
+                                      uint64_t host_idr_client, uint64_t host_idr_static,
+                                      uint64_t host_audio_trims, uint64_t host_audio_silent,
+                                      uint64_t host_wgc_fallbacks,
+                                      const uint8_t *cap_src, size_t cap_len,
+                                      const uint8_t *aud_src, size_t aud_len) {
+    if (!g_tlock) return;
+    [g_tlock lock];
+    g_host_cap_ms = host_capture_ms;
+    g_host_pace_ms = host_pace_ms;
+    g_host_max_frame_kb = host_max_frame_kb;
+    g_host_idr_client = host_idr_client;
+    g_host_idr_static = host_idr_static;
+    g_host_audio_trims = host_audio_trims;
+    g_host_audio_silent = host_audio_silent;
+    g_host_wgc_fallbacks = host_wgc_fallbacks;
+    if (cap_src && cap_len > 0) {
+        size_t n = cap_len < sizeof(g_host_cap_src) - 1 ? cap_len : sizeof(g_host_cap_src) - 1;
+        memcpy(g_host_cap_src, cap_src, n);
+        g_host_cap_src[n] = '\0';
+    }
+    if (aud_src && aud_len > 0) {
+        size_t n = aud_len < sizeof(g_host_aud_src) - 1 ? aud_len : sizeof(g_host_aud_src) - 1;
+        memcpy(g_host_aud_src, aud_src, n);
+        g_host_aud_src[n] = '\0';
+    }
+    [g_tlock unlock];
+}
+
 void geyser_cli_telemetry_tick(float fps, float host_encode_ms, float rtt_ms,
                                float jitter_ms, float delay_grad_ms,
                                float bitrate_mbps, float loss_pct,
@@ -167,8 +245,10 @@ void geyser_cli_telemetry_tick(float fps, float host_encode_ms, float rtt_ms,
 
     float ft_p50, ft_p95, ft_p99, ft_max;
     float dec_p50, dec_p95, dec_p99, dec_max;
+    float reasm_p50, reasm_p95, reasm_p99, reasm_max;
     compute_percentiles(g_ft_ring, g_ft_count, &ft_p50, &ft_p95, &ft_p99, &ft_max);
     compute_percentiles(g_dec_ring, g_dec_count, &dec_p50, &dec_p95, &dec_p99, &dec_max);
+    compute_percentiles(g_reasm_ring, g_reasm_count, &reasm_p50, &reasm_p95, &reasm_p99, &reasm_max);
     atomic_store_explicit(&g_last_ft_p99_x10, (uint32_t)(ft_p99 * 10.0f), memory_order_relaxed);
 
     GeyserAudioStats as;
@@ -180,28 +260,39 @@ void geyser_cli_telemetry_tick(float fps, float host_encode_ms, float rtt_ms,
     geyser_cli_input_get_stats(&is);
     geyser_cli_awdl_get_stats(&aw);
 
+    uint64_t aud_fec_em = atomic_load_explicit(&g_aud_fec_emitted, memory_order_relaxed);
+    uint64_t aud_fec_rec = atomic_load_explicit(&g_aud_fec_recovered, memory_order_relaxed);
+    uint64_t aud_fec_drop = atomic_load_explicit(&g_aud_fec_dropped, memory_order_relaxed);
+
     uint64_t now_ms = now_epoch_ms();
     uint64_t elapsed_ms = now_ms >= g_session_start_ms ? (now_ms - g_session_start_ms) : 0;
     int32_t thermal = current_thermal_state();
 
-    char line[1792];
+    char line[2304];
     int n = snprintf(line, sizeof(line),
         "{\"kind\":\"tick\",\"ts_ms\":%llu,\"elapsed_ms\":%llu,"
         "\"fps\":%.2f,\"ft_p50_ms\":%.2f,\"ft_p95_ms\":%.2f,\"ft_p99_ms\":%.2f,\"ft_max_ms\":%.2f,"
+        "\"reasm_p50_ms\":%.2f,\"reasm_p99_ms\":%.2f,"
         "\"dec_p50_ms\":%.2f,\"dec_p99_ms\":%.2f,\"dec_max_ms\":%.2f,\"dec_errors\":%llu,"
         "\"frames_decoded\":%llu,\"frames_dropped\":%llu,\"idr_requests\":%u,"
         "\"present_count\":%llu,\"present_skips\":%llu,\"metal_gpu_ms\":%.2f,"
         "\"metalfx_active\":%s,\"ane_fg_ready\":%s,\"ane_fg_interp\":%llu,\"ane_fg_bypass\":%llu,"
         "\"ane_fg_errors\":%llu,\"ane_fg_ms\":%.2f,"
-        "\"host_enc_ms\":%.2f,\"rtt_ms\":%.2f,\"jitter_ms\":%.2f,\"delay_grad_ms\":%.2f,"
+        "\"host_cap_ms\":%.2f,\"host_enc_ms\":%.2f,\"host_pace_ms\":%.2f,\"host_max_frame_kb\":%u,"
+        "\"host_cap_src\":\"%s\",\"host_aud_src\":\"%s\","
+        "\"host_idr_client\":%llu,\"host_idr_static\":%llu,"
+        "\"host_audio_trims\":%llu,\"host_audio_silent\":%llu,\"host_wgc_fallbacks\":%llu,"
+        "\"rtt_ms\":%.2f,\"jitter_ms\":%.2f,\"delay_grad_ms\":%.2f,"
         "\"bitrate_mbps\":%.2f,\"loss_pct\":%.2f,\"fec_recovered\":%u,"
         "\"audio_pkts\":%llu,\"audio_buf_ms\":%.1f,\"audio_cb_frames\":%u,"
         "\"audio_underruns\":%llu,\"audio_overruns\":%llu,\"audio_priming\":%llu,\"audio_ppm\":%d,"
+        "\"audio_fec_emitted\":%llu,\"audio_fec_recovered\":%llu,\"audio_fec_dropped\":%llu,"
         "\"in_pushed\":%llu,\"in_coalesced\":%llu,\"in_dropped\":%llu,\"in_q_depth\":%u,\"cursor_changes\":%llu,"
         "\"awdl_up\":%s,\"awdl_running\":%s,\"awdl_suppressed\":%s,\"awdl_sudo_err\":%s,\"awdl_redowns\":%llu,"
         "\"thermal\":%d}\n",
         (unsigned long long)now_ms, (unsigned long long)elapsed_ms,
         fps, ft_p50, ft_p95, ft_p99, ft_max,
+        reasm_p50, reasm_p99,
         dec_p50, dec_p99, dec_max, (unsigned long long)vs.decode_errors,
         (unsigned long long)frames_decoded, (unsigned long long)frames_dropped, idr_requests,
         (unsigned long long)vs.present_count, (unsigned long long)vs.present_skips,
@@ -209,11 +300,17 @@ void geyser_cli_telemetry_tick(float fps, float host_encode_ms, float rtt_ms,
         vs.metalfx_active ? "true" : "false", vs.ane_fg_ready ? "true" : "false",
         (unsigned long long)vs.ane_fg_interpolated, (unsigned long long)vs.ane_fg_bypassed,
         (unsigned long long)vs.ane_fg_errors, (double)vs.ane_fg_us_last / 1000.0,
-        host_encode_ms, rtt_ms, jitter_ms, delay_grad_ms,
+        g_host_cap_ms, host_encode_ms, g_host_pace_ms, g_host_max_frame_kb,
+        g_host_cap_src, g_host_aud_src,
+        (unsigned long long)g_host_idr_client, (unsigned long long)g_host_idr_static,
+        (unsigned long long)g_host_audio_trims, (unsigned long long)g_host_audio_silent,
+        (unsigned long long)g_host_wgc_fallbacks,
+        rtt_ms, jitter_ms, delay_grad_ms,
         bitrate_mbps, loss_pct, fec_recovered,
         (unsigned long long)as.packets_in, (double)as.buffered_ms_x10 / 10.0, as.cb_frames,
         (unsigned long long)as.underruns, (unsigned long long)as.overruns,
         (unsigned long long)as.priming_cycles, as.resample_ppm,
+        (unsigned long long)aud_fec_em, (unsigned long long)aud_fec_rec, (unsigned long long)aud_fec_drop,
         (unsigned long long)is.events_pushed, (unsigned long long)is.events_coalesced,
         (unsigned long long)is.events_dropped, is.queue_depth, (unsigned long long)is.cursor_changes,
         aw.awdl_up ? "true" : "false", aw.awdl_running ? "true" : "false",

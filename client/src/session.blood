@@ -516,6 +516,12 @@ priv fn media_receiver_worker(
                                 let dec_ms = (dec_us_out[0].to_f64() / 1000.0).to_f32()
                                 if gui_mode {
                                     geyser_client.native.ClientHal.telemetry_record_frame(ft_ms, dec_ms)
+                                    geyser_client.native.ClientHal.telemetry_record_reasm(
+                                        (af.reasm_wait_us.to_f64() / 1000.0).to_f32(),
+                                        audio_rx.chunks_emitted,
+                                        audio_rx.chunks_recovered,
+                                        audio_rx.chunks_dropped,
+                                    )
                                 }
 
                                 if gui_mode && (decoded_count % 4u64 == 0u64) {
@@ -572,6 +578,12 @@ priv fn media_receiver_worker(
                             if !audio_pcm.is_empty() {
                                 geyser_client.native.ClientHal.audio_push_i16(audio_pcm.view_of())
                             }
+                            geyser_client.native.ClientHal.telemetry_record_reasm(
+                                -1.0f32,
+                                audio_rx.chunks_emitted,
+                                audio_rx.chunks_recovered,
+                                audio_rx.chunks_dropped,
+                            )
                         }
                     }
                 }
@@ -975,6 +987,18 @@ priv fn control_sync_worker_body(
             if pong.stats is .Some(st) {
                 let enc10 = (st.encode_ms * 10.0).to_u64()
                 host_enc_ms_x10.store(enc10, std.sync.Ordering.Relaxed)
+                geyser_client.native.ClientHal.telemetry_record_host(
+                    st.capture_ms.to_f32(),
+                    st.pace_ms.to_f32(),
+                    st.max_frame_kb,
+                    st.idr_client_count,
+                    st.idr_static_count,
+                    st.host_audio_trims,
+                    st.host_audio_silent_pkts,
+                    st.wgc_fallbacks,
+                    st.capture_source,
+                    st.audio_source,
+                )
             }
             if pong.cursor is .Some(cur) {
                 let rgba_raw: Vec<u8> = if !cur.rgba_b64.is_empty() {

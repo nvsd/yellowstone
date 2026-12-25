@@ -183,6 +183,8 @@ pub struct AssembledFrame {
     pub flags: u8
     pub timestamp_us: u64
     pub fec_recovered: u16
+    /// Exact microseconds spent waiting from first shard arrival until frame completion & reorder release.
+    pub reasm_wait_us: u32
     pub data: Vec<u8>
 }
 
@@ -454,6 +456,13 @@ pub fn FrameReassembler.pop_ready(mut r: FrameReassembler, now_us: u64) -> Optio
     let f_flags = r.slots[oldest_ready_idx].flags
     let f_ts = r.slots[oldest_ready_idx].timestamp_us
     let f_rec = r.slots[oldest_ready_idx].ready_fec_recovered
+    let f_first = r.slots[oldest_ready_idx].first_seen_us
+    let f_wait_us = if now_us > f_first {
+        let d = now_us - f_first
+        if d > 500000u64 { 500000u32 } else { d.to_u32() }
+    } else {
+        0u32
+    }
     let out: Vec<u8> = []
     for b in r.slots[oldest_ready_idx].ready_data {
         out.push(b)
@@ -474,6 +483,7 @@ pub fn FrameReassembler.pop_ready(mut r: FrameReassembler, now_us: u64) -> Optio
         flags: f_flags
         timestamp_us: f_ts
         fec_recovered: f_rec
+        reasm_wait_us: f_wait_us
         data: move out
     })
 }

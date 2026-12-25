@@ -491,6 +491,12 @@ static uint64_t g_wgc_bind_us = 0;
 static uint64_t g_wgc_last_frame_us = 0;
 static volatile LONG g_wgc_active = 0;
 
+// Lock-free host telemetry counters (exposed via geyser_host_get_telemetry)
+static volatile LONG g_stat_process_audio_active = 0;
+static volatile LONG64 g_stat_audio_trims = 0;
+static volatile LONG64 g_stat_audio_silent_pkts = 0;
+static volatile LONG64 g_stat_wgc_fallbacks = 0;
+
 // Media Foundation Encoder MFT (supports both Async Hardware MFTs and Sync Software MFTs)
 static IMFTransform *g_mft = NULL;
 static IMFMediaEventGenerator *g_mft_events = NULL;
@@ -1126,7 +1132,9 @@ static int wgc_try_capture_to_nv12_locked(int *io_active_slot) {
         // let caller transparently fall back to DXGI so the stream never freezes black!
         uint64_t ref = g_wgc_last_frame_us > 0 ? g_wgc_last_frame_us : g_wgc_bind_us;
         if (g_wgc_last_frame_us == 0 && (now - ref) > 1200000ULL) {
-            InterlockedExchange(&g_wgc_active, 0);
+            if (InterlockedExchange(&g_wgc_active, 0) != 0) {
+                InterlockedIncrement64(&g_stat_wgc_fallbacks);
+            }
             return -1;
         }
         return 0;
@@ -1612,6 +1620,7 @@ int32_t geyser_host_video_start(uint32_t width, uint32_t height, uint32_t fps,
     g_has_cached_frame = 0;
     g_nv12_slot = 0;
     g_last_nv12_slot = 0;
+    InterlockedExchange64(&g_stat_wgc_fallbacks, 0);
     InterlockedExchange(&g_force_idr, 1);
 
     if (g_capture_mode == 2) {
@@ -2507,9 +2516,11 @@ static DWORD WINAPI wasapi_capture_thread(LPVOID param) {
                 }
             }
             if (using_process_loopback) {
+                InterlockedExchange(&g_stat_process_audio_active, 1);
                 fprintf(stderr, "[win_host] WASAPI Process-Tree Loopback ready: PID=%lu (%u Hz, %u ch, isolated game audio!)\n",
                         (unsigned long)bound_pid, src_rate, total_ch);
             } else {
+                InterlockedExchange(&g_stat_process_audio_active, 0);
                 fprintf(stderr, "[win_host] WASAPI loopback ready: %u Hz, %u ch, %u-bit (fmt=%d)\n",
                         src_rate, total_ch, (unsigned)mix->wBitsPerSample, fmt_kind);
             }
@@ -2542,6 +2553,9 @@ static DWORD WINAPI wasapi_capture_thread(LPVOID param) {
                 if (SUCCEEDED(IAudioCaptureClient_GetBuffer(cap, &data, &frames, &flags, NULL, NULL))) {
                     LONG w = InterlockedCompareExchange(&g_audio_w, 0, 0);
                     int silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0 || fmt_kind == 0;
+                    if (silent) {
+                        InterlockedIncrement64(&g_stat_audio_silent_pkts);
+                    }
                     if (src_rate == 48000) {
                         for (UINT32 f = 0; f < frames; f++) {
                             float l = 0.0f, r = 0.0f;
@@ -2603,6 +2617,9 @@ int32_t geyser_host_audio_start(int32_t mute_host_speakers) {
     geyser_host_audio_stop();
     g_audio_r = 0;
     g_audio_w = 0;
+    InterlockedExchange(&g_stat_process_audio_active, 0);
+    InterlockedExchange64(&g_stat_audio_trims, 0);
+    InterlockedExchange64(&g_stat_audio_silent_pkts, 0);
     if (mute_host_speakers) {
         IMMDeviceEnumerator *en = NULL;
         IMMDevice *dev = NULL;
@@ -2653,6 +2670,7 @@ int32_t geyser_host_audio_read_i16(int16_t *out_samples, size_t max_samples) {
         r = w - 4800;
         r &= ~1L;
         avail = (size_t)(uint32_t)(w - r);
+        InterlockedIncrement64(&g_stat_audio_trims);
     }
     if (avail > max_samples) avail = max_samples;
     avail &= ~1u; // Keep stereo pairs aligned
@@ -2907,6 +2925,30 @@ void geyser_host_inject_release_all(void) {
 int32_t geyser_host_poll_rumble(uint8_t *out_idx, uint8_t *out_large, uint8_t *out_small) {
     (void)out_idx; (void)out_large; (void)out_small;
     return 0;
+}
+
+void geyser_host_get_telemetry(int32_t *out_wgc_active, int32_t *out_process_audio,
+                               uint32_t *out_target_pid, uint64_t *out_audio_trims,
+                               uint64_t *out_audio_silent_pkts, uint64_t *out_wgc_fallbacks) {
+    if (out_wgc_active) *out_wgc_active = (int32_t)InterlockedCompareExchange(&g_wgc_active, 0, 0);
+    if (out_process_audio) *out_process_audio = (int32_t)InterlockedCompareExchange(&g_stat_process_audio_active, 0, 0);
+    if (out_target_pid) *out_target_pid = (uint32_t)InterlockedCompareExchange(&g_audio_target_pid, 0, 0);
+    if (out_audio_trims) *out_audio_trims = (uint64_t)InterlockedCompareExchange64(&g_stat_audio_trims, 0, 0);
+    if (out_audio_silent_pkts) *out_audio_silent_pkts = (uint64_t)InterlockedCompareExchange64(&g_stat_audio_silent_pkts, 0, 0);
+    if (out_wgc_fallbacks) *out_wgc_fallbacks = (uint64_t)InterlockedCompareExchange64(&g_stat_wgc_fallbacks, 0, 0);
+}
+
+void geyser_host_log_write(const uint8_t *path_utf8, size_t path_len,
+                           const uint8_t *line_utf8, size_t line_len, int32_t truncate) {
+    if (!path_utf8 || path_len == 0 || !line_utf8 || line_len == 0) return;
+    wchar_t wpath[512] = {0};
+    int n = MultiByteToWideChar(CP_UTF8, 0, (const char *)path_utf8, (int)(path_len < 500 ? path_len : 500), wpath, 511);
+    if (n <= 0) return;
+    wpath[n] = L'\0';
+    FILE *f = _wfopen(wpath, truncate ? L"wb" : L"ab");
+    if (!f) return;
+    fwrite(line_utf8, 1, line_len, f);
+    fclose(f);
 }
 
 // -----------------------------------------------------------------------------

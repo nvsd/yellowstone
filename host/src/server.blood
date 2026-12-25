@@ -36,6 +36,11 @@ priv struct SharedStreamState {
     pub frames_encoded: u64 = 0u64
     pub last_encode_us: u32 = 0u32
     pub last_capture_us: u32 = 0u32
+    pub last_pace_us: u32 = 0u32
+    pub max_frame_bytes: u32 = 0u32
+    pub idr_client_count: u64 = 0u64
+    pub idr_static_count: u64 = 0u64
+    pub audio_pkts_sent: u64 = 0u64
 }
 
 /// Builds a HostInfo snapshot from the native OS hardware driver & active stream state.
@@ -394,6 +399,11 @@ priv fn handle_client_connection(
     try { std.sys.Stdio.write_out("[host] client connected: ${conn.peer_name} (${conn.peer_id})\n")? } catch { std.sys.IoError { .. } => () }
 
     let cache_dir = std.path.join(std.path.join(steam_root, "appcache"), "librarycache")
+    let log_dir = if !cfg.state_dir.is_empty() { std.path.join(cfg.state_dir, "logs") } else { "" }
+    let host_log_path = ""
+    let host_latest_path = ""
+    let host_live_path = ""
+    let host_sess_start_us: u64 = 0u64
 
     loop {
         let maybe_msg: Option<geyser_core.protocol.ControlEnvelope> = try {
@@ -540,6 +550,23 @@ priv fn handle_client_connection(
                     st.bitrate_kbps = scfg.bitrate_kbps
                     st.fec_percent = scfg.fec_percent
                     st.frames_encoded = 0u64
+                    st.last_encode_us = 0u32
+                    st.last_capture_us = 0u32
+                    st.last_pace_us = 0u32
+                    st.max_frame_bytes = 0u32
+                    st.idr_client_count = 0u64
+                    st.idr_static_count = 0u64
+                    st.audio_pkts_sent = 0u64
+                }
+                if !log_dir.is_empty() {
+                    try { std.sys.Fs.make_dir_all(log_dir)? } catch { std.sys.IoError { .. } => () }
+                    host_sess_start_us = geyser_core.protocol.now_us()
+                    host_log_path = std.path.join(log_dir, "host-session-${session_id}-${host_sess_start_us}.jsonl")
+                    host_latest_path = std.path.join(log_dir, "host-latest.jsonl")
+                    host_live_path = std.path.join(log_dir, "host-live.json")
+                    let start_line = "{\"kind\":\"host_session_start\",\"session_id\":${session_id},\"ts_us\":${host_sess_start_us},\"width\":${enc_w},\"height\":${enc_h},\"fps\":${scfg.fps},\"bitrate_kbps\":${scfg.bitrate_kbps},\"game_id\":${scfg.game_id},\"single_app\":${if use_single_app { "true" } else { "false" }},\"encoder\":\"${enc_name}\"}\n"
+                    geyser_host.native.HostHal.log_write(host_log_path, start_line, 1)
+                    geyser_host.native.HostHal.log_write(host_latest_path, start_line, 1)
                 }
                 let sinfo = geyser_core.protocol.StreamSessionInfo {
                     session_id
@@ -614,9 +641,21 @@ priv fn handle_client_connection(
         } else if msg.kind == "clipboard_sync" {
             geyser_host.native.HostHal.clipboard_set(msg.text)
         } else if msg.kind == "ping" {
-            let (enc_us, cap_us, br, f_cnt, fps_v) = shared_state.with { st =>
-                (st.last_encode_us, st.last_capture_us, st.bitrate_kbps, st.frames_encoded, st.fps)
+            let (enc_us, cap_us, pace_us, max_fb, br, f_cnt, fps_v, idr_cli, idr_stat, aud_sent) = shared_state.with { mut st =>
+                let mfb = st.max_frame_bytes
+                st.max_frame_bytes = 0u32 // Reset peak per ping interval so spikes are visible cleanly
+                (st.last_encode_us, st.last_capture_us, st.last_pace_us, mfb, st.bitrate_kbps, st.frames_encoded, st.fps, st.idr_client_count, st.idr_static_count, st.audio_pkts_sent)
             }
+            let wgc_a: [i32; 1] = [0]
+            let proc_a: [i32; 1] = [0]
+            let tpid: [u32; 1] = [0u32]
+            let atrims: [u64; 1] = [0u64]
+            let asilent: [u64; 1] = [0u64]
+            let wfb: [u64; 1] = [0u64]
+            geyser_host.native.HostHal.get_telemetry(mut wgc_a, mut proc_a, mut tpid, mut atrims, mut asilent, mut wfb)
+            let cap_src = if wgc_a[0] != 0 { "WGC" } else { "DXGI" }
+            let aud_src = if proc_a[0] != 0 { "ProcessTree" } else { "System" }
+            let max_kb = (max_fb + 1023u32) / 1024u32
             let hstats = geyser_core.protocol.HostStats {
                 capture_fps: fps_v.to_f64()
                 encode_ms: enc_us.to_f64() / 1000.0
@@ -625,6 +664,24 @@ priv fn handle_client_connection(
                 frames_encoded: f_cnt
                 frames_dropped: 0u64
                 encoder_name: geyser_host.native.encoder_name()
+                capture_source: cap_src
+                audio_source: aud_src
+                pace_ms: pace_us.to_f64() / 1000.0
+                max_frame_kb: max_kb
+                idr_client_count: idr_cli
+                idr_static_count: idr_stat
+                host_audio_trims: atrims[0]
+                host_audio_silent_pkts: asilent[0]
+                host_audio_pkts_sent: aud_sent
+                wgc_fallbacks: wfb[0]
+            }
+            if !host_log_path.is_empty() {
+                let now_l = geyser_core.protocol.now_us()
+                let el_ms = if now_l >= host_sess_start_us { (now_l - host_sess_start_us) / 1000u64 } else { 0u64 }
+                let jline = "{\"kind\":\"host_tick\",\"elapsed_ms\":${el_ms},\"frames_encoded\":${f_cnt},\"capture_ms\":${hstats.capture_ms},\"encode_ms\":${hstats.encode_ms},\"pace_ms\":${hstats.pace_ms},\"bitrate_kbps\":${br},\"max_frame_kb\":${max_kb},\"capture_source\":\"${hstats.capture_source}\",\"audio_source\":\"${hstats.audio_source}\",\"target_pid\":${tpid[0]},\"idr_client\":${idr_cli},\"idr_static\":${idr_stat},\"audio_pkts_sent\":${aud_sent},\"audio_trims\":${atrims[0]},\"audio_silent_pkts\":${asilent[0]},\"wgc_fallbacks\":${wfb[0]}}\n"
+                geyser_host.native.HostHal.log_write(host_log_path, jline, 0)
+                geyser_host.native.HostHal.log_write(host_latest_path, jline, 0)
+                geyser_host.native.HostHal.log_write(host_live_path, jline, 1)
             }
             // Also piggyback any updated host cursor shape or host clipboard text on pong!
             let cur_id: [u64; 1] = [0u64]
@@ -844,6 +901,7 @@ priv fn audio_streamer_loop(
                     } catch {
                         _ => ()
                     }
+                    shared_state.with { mut st => st.audio_pkts_sent += 4u64 }
                 }
             }
         }
@@ -960,6 +1018,7 @@ priv fn media_streamer_loop(
                 if !static_refined && static_streak >= settle_frames {
                     static_refined = true
                     geyser_host.native.HostHal.video_force_keyframe()
+                    shared_state.with { mut st => st.idr_static_count += 1u64 }
                 }
             }
 
@@ -1032,11 +1091,18 @@ priv fn media_streamer_loop(
                         while geyser_core.protocol.now_us() < target_us {}
                     }
                 }
+                let pace_end_us = geyser_core.protocol.now_us()
+                let pace_elapsed = if pace_end_us >= pace_start_us { (pace_end_us - pace_start_us).to_u32() } else { 0u32 }
+                let enc_u32 = enc_len.to_u32()
                 frame_id += 1u32
                 shared_state.with { mut st =>
                     st.frames_encoded += 1u64
                     st.last_capture_us = cap_us_out[0]
                     st.last_encode_us = enc_us_out[0]
+                    st.last_pace_us = pace_elapsed
+                    if enc_u32 > st.max_frame_bytes {
+                        st.max_frame_bytes = enc_u32
+                    }
                 }
             }
         }
@@ -1170,6 +1236,7 @@ priv fn input_and_feedback_loop(
                             if now_idr >= last_forced_idr_us + 250000u64 {
                                 last_forced_idr_us = now_idr
                                 geyser_host.native.HostHal.video_force_keyframe()
+                                shared_state.with { mut st => st.idr_client_count += 1u64 }
                             }
                         } else if hdr.packet_type == geyser_core.protocol.PKT_TELEMETRY_FEEDBACK {
                             let maybe_fb: Option<geyser_core.protocol.ClientFeedback> = try {
