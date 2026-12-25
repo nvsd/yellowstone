@@ -14,7 +14,14 @@ priv fn page_at(n: u64) -> Page {
     }
 }
 
-priv fn shot(path: str, page: u64, dark: bool) -> u8 needs { ui.WindowHost } {
+/// Screenshot variants: `--state empty|offline|loading`.
+pub fn apply_variant(mut s: State, variant: str) {
+    if variant == "empty" { for i in 0..s.eng.games.len() { s.eng.games[i].owned = false } }
+    if variant == "offline" { s.eng.offline_mode = true }
+    if variant == "loading" { s.loading = true }
+}
+
+priv fn shot(path: str, page: u64, dark: bool, variant: str) -> u8 needs { ui.WindowHost } {
     let theme = if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
     let sh = ui.Window.open(1280.0, 800.0, "Open Games", theme, ui.SurfaceMode.Headless {})
     if !sh.is_open() { return 2u8 }
@@ -24,6 +31,7 @@ priv fn shot(path: str, page: u64, dark: bool) -> u8 needs { ui.WindowHost } {
     let state = State.new()
     state.dark = dark
     state.page = page_at(page)
+    apply_variant(mut state, variant)
     for _ in 0..3u64 {
         scene.invalidate()
         let kind = scene.step_host_with(state, mut sh, draw)
@@ -38,12 +46,14 @@ pub fn main() -> u8 {
         let out = ""
         let page: u64 = 0
         let dark = false
+        let variant = ""
         for i in 0..args.len() {
             if args[i] == "--dark" { dark = true }
             if args[i] == "--shot" && i + 1 < args.len() { out = args[i + 1].clone() }
+            if args[i] == "--state" && i + 1 < args.len() { variant = args[i + 1].clone() }
             if args[i] == "--page" && i + 1 < args.len() { page = std.num.parse_u64(args[i + 1]) ?? 0 }
         }
-        if out.len() > 0 { return shot(out, page, dark) }
+        if out.len() > 0 { return shot(out, page, dark, variant) }
         let sh = ui.Window.open(1280.0, 800.0, "Open Games", ui.tokens.Theme.Light, ui.SurfaceMode.Standard {})
         if !sh.is_open() { return 2u8 }
         defer sh.close()

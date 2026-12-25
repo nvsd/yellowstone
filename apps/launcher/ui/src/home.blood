@@ -61,44 +61,124 @@ priv fn downloads_tray(mut v: ui.View<Msg>, s: State, with_spark: bool, tray_w: 
     }
 }
 
+/// The game Continue playing shows: the first owned game that is ready, else the first owned.
+pub fn continue_game(e: Engine) -> Option<u64> {
+    for i in 0..e.games.len() { if e.games[i].owned && e.games[i].state is .Ready { return .Some(i) } }
+    for i in 0..e.games.len() { if e.games[i].owned { return .Some(i) } }
+    .None
+}
+
+priv fn muted_row(mut v: ui.View<Msg>, key: str, label: str, t: Tok) {
+    v.row(key, ui.Box { h: .Fixed(44.0), align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        txt(mut v, "t", label, 13.0, ui.FACE_REGULAR, t.text3)
+    }
+}
+
+/// Loading: every tray keeps its size; text is replaced by sunken bars. No shimmer.
+priv fn draw_home_loading(t: Tok, mut v: ui.View<Msg>) {
+    skeleton(mut v, "hello", 220.0, 24.0, t)
+    v.col("continue", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+        tray_head(mut v, "CONTINUE PLAYING", t.idle, "", t)
+        v.row("card", ui.Box { gap: 16.0, align: .Center, style: v.style(card_style(t)) }) { mut v =>
+            skeleton(mut v, "cover", 176.0, 110.0, t)
+            v.col("info", ui.Box { gap: 10.0 }) { mut v =>
+                skeleton(mut v, "a", 200.0, 20.0, t)
+                skeleton(mut v, "b", 360.0, 14.0, t)
+                skeleton(mut v, "c", 160.0, 12.0, t)
+            }
+            skeleton(mut v, "play", 120.0, 44.0, t)
+        }
+    }
+    let four = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
+    v.grid("stats", ui.Box { gap: 12.0 }, four) { mut v =>
+        for i in 0..4u64 {
+            v.col_ix(i, ui.Box { h: .Fill, gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+                v.row("head", ui.Box { h: .Fixed(34.0), align: .Center, pad: ui.Insets.xy(12.0, 4.0) }) { mut v => skeleton(mut v, "l", 84.0, 10.0, t) }
+                v.col("card", ui.Box { h: .Fill, gap: 8.0, style: v.style(card_style(t)) }) { mut v =>
+                    skeleton(mut v, "v", 56.0, 24.0, t)
+                    skeleton(mut v, "d", 140.0, 12.0, t)
+                }
+            }
+        }
+    }
+    v.col("games", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+        tray_head(mut v, "YOUR GAMES", t.idle, "", t)
+        v.grid("grid", ui.Box { gap: 6.0 }, four) { mut v =>
+            for i in 0..4u64 {
+                v.col_ix(i, ui.Box { h: .Fill, gap: 10.0, style: v.style(ui.Style { pad: ui.Insets { left: 6.0, top: 6.0, right: 6.0, bottom: 12.0 }, ..card_style(t) }) }) { mut v =>
+                    v.rect("cover", ui.Box { h: .Fixed(132.0), style: v.style(ui.Style { bg: .Some(t.sunken), radius: 9.0 }) })
+                    v.col("body", ui.Box { gap: 8.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                        skeleton(mut v, "a", 120.0, 14.0, t)
+                        skeleton(mut v, "b", 90.0, 12.0, t)
+                        skeleton(mut v, "c", 64.0, 22.0, t)
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn draw_home(s: State, t: Tok, mut v: ui.View<Msg>) {
+    if s.loading {
+        draw_home_loading(t, mut v)
+        return
+    }
     let e = s.eng
     let cw = content_w(mut v)
+    let hero = continue_game(e)
     txt(mut v, "hello", "Good evening, ${e.user}", 20.0, ui.FACE_MEDIUM, t.text)
+    if e.offline_mode {
+        v.row("offline", ui.Box { gap: 10.0, align: .Center, style: v.style(row_style(t)) }) { mut v =>
+            dot(mut v, "dot", 8.0, t.idle)
+            txt(mut v, "t", "Offline mode. Installed games still play. Downloads and the store are paused.", 13.0, ui.FACE_REGULAR, t.text2)
+            v.space()
+            button(mut v, "go", "Go online", secondary_style(t), .Hug, 28.0, Msg.ToggleOffline)
+        }
+    }
     v.col("continue", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
-        tray_head(mut v, "CONTINUE PLAYING", t.ok, "", t)
-        if e.owned() == 0 {
-            v.col("welcome", ui.Box { gap: 12.0, style: v.style(card_style(t)) }) { mut v =>
-                txt(mut v, "t", "Welcome to Open Games", 16.0, ui.FACE_MEDIUM, t.text)
-                para(mut v, "d", "Your library is empty. Find a game in the store or redeem a key.", 14.0, t.text2)
-            }
-            v.row("foot", ui.Box { gap: 6.0 }) { mut v =>
-                button(mut v, "browse", "Browse the store", primary_style(t), .Fill, 44.0, Msg.Go(.Store))
-                button(mut v, "redeem", "Redeem a key", secondary_style(t), .Fill, 44.0, Msg.Go(.Store))
-            }
-        } else {
-            let g = e.games[0]
+        tray_head(mut v, if hero is .Some(_) { "CONTINUE PLAYING" } else { "GET STARTED" }, t.ok, "", t)
+        if hero is .Some(h) {
+            let g = e.games[h]
             v.row("card", ui.Box { gap: 16.0, align: .Center, style: v.style(card_style(t)) }) { mut v =>
-                cover(mut v, "cover", 0, "", .Fixed(176.0), 110.0)
+                cover(mut v, "cover", h, "", .Fixed(176.0), 110.0)
                 v.col("info", ui.Box { gap: 6.0 }) { mut v =>
-                    txt(mut v, "title", g.title, 20.0, ui.FACE_MEDIUM, t.text)
+                    v.row("h", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                        txt(mut v, "title", g.title, 20.0, ui.FACE_MEDIUM, t.text)
+                        state_badge(mut v, "state", g.state, t)
+                    }
                     para(mut v, "blurb", g.blurb, 14.0, t.text2)
                     v.row("meta", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                         txt(mut v, "ver", "v${g.version} · ${g.channel}", 12.0, ui.FACE_TABULAR_MONO, t.text3)
-                        txt(mut v, "last", "Last played ${g.last_played}", 12.0, ui.FACE_REGULAR, t.text3)
+                        if g.last_played.len() > 0 && !(g.state is .NotInstalled) { txt(mut v, "last", "Last played ${g.last_played}", 12.0, ui.FACE_REGULAR, t.text3) }
                     }
                 }
-                button(mut v, "play", "Play", hero_style(t), .Fixed(120.0), 44.0, Msg.Act(0))
-                icon_button(mut v, "more", .More, false, t, Msg.Menu(0))
+                action_button(mut v, "play", h, g, e.offline_mode, .Fixed(120.0), 44.0, t)
+                icon_button(mut v, "more", .More, false, t, Msg.Menu(h))
             }
-            if e.crash_code != 0 {
+            if e.crash_code != 0 && e.crash_game < e.games.len() && e.games[e.crash_game].owned {
                 v.row("crash", ui.Box { gap: 10.0, align: .Center, style: v.style(row_style(t)) }) { mut v =>
                     dot(mut v, "dot", 8.0, t.danger)
-                    txt(mut v, "t", "Last run exited with code", 13.0, ui.FACE_REGULAR, t.text)
+                    txt(mut v, "g", e.games[e.crash_game].title, 13.0, ui.FACE_MEDIUM, t.text)
+                    txt(mut v, "t", "exited with code", 13.0, ui.FACE_REGULAR, t.text2)
                     txt(mut v, "code", "${e.crash_code}", 13.0, ui.FACE_TABULAR_MONO, t.text)
                     v.space()
-                    txt(mut v, "g", e.games[e.crash_game].title, 13.0, ui.FACE_REGULAR, t.text2)
-                    button(mut v, "log", "View crash report", secondary_style(t), .Hug, 28.0, Msg.CrashOpen)
+                    button(mut v, "log", "View log", secondary_style(t), .Hug, 28.0, Msg.CrashOpen)
+                    button(mut v, "send", "Send report", secondary_style(t), .Hug, 28.0, Msg.CrashOpen)
+                    button(mut v, "fix", "Verify and repair", secondary_style(t), .Hug, 28.0, Msg.Verify(e.crash_game))
+                }
+            }
+        } else {
+            v.col("welcome", ui.Box { gap: 8.0, style: v.style(ui.Style { pad: ui.Insets.all(24.0), ..card_style(t) }) }) { mut v =>
+                txt(mut v, "t", "Welcome to Open Games", 20.0, ui.FACE_MEDIUM, t.text)
+                para(mut v, "d", "Your library is empty. Find a game in the store, claim a free one, or redeem a key you already have.", 14.0, t.text2)
+            }
+            v.row("foot", ui.Box { gap: 6.0 }) { mut v =>
+                if e.offline_mode {
+                    button_disabled(mut v, "browse", "Browse the store", primary_style(t), .Fill, 44.0)
+                    button_disabled(mut v, "redeem", "Redeem a key", secondary_style(t), .Fill, 44.0)
+                } else {
+                    button(mut v, "browse", "Browse the store", primary_style(t), .Fill, 44.0, Msg.Go(.Store))
+                    button(mut v, "redeem", "Redeem a key", secondary_style(t), .Fill, 44.0, Msg.Go(.Store))
                 }
             }
         }
@@ -110,20 +190,29 @@ pub fn draw_home(s: State, t: Tok, mut v: ui.View<Msg>) {
         stat(mut v, "active", "DOWNLOADING", t.info, "${e.count(.Downloading)}", "${e.count(.Queued)} more in the queue", t)
         stat(mut v, "disk", "DISK USED", t.violet, size_text(e.disk_mb()), "Across installed games", t)
     }
+    if e.owned() > 1 {
     v.col("games", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
         tray_head(mut v, "YOUR GAMES", t.violet, "${e.owned()}", t)
         v.grid("grid", ui.Box { gap: 6.0 }, four) { mut v =>
             let n: u64 = 0
-            for i in 1..e.games.len() {
-                if e.games[i].owned && n < 4 {
+            for i in 0..e.games.len() {
+                if e.games[i].owned && n < 4 && !(hero is .Some(h) && h == i) {
                     n += 1
                     game_card(mut v, i, e.games[i], false, e.offline_mode, t)
                 }
             }
         }
     }
+    }
     v.grid("two", ui.Box { gap: 12.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
-        downloads_tray(mut v, s, false, (cw - 12.0) / 2.0, t)
+        if e.offline_mode {
+            v.col("downloads", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+                tray_head(mut v, "DOWNLOADS", t.idle, "", t)
+                muted_row(mut v, "off", "Downloads are paused offline", t)
+            }
+        } else {
+            downloads_tray(mut v, s, false, (cw - 12.0) / 2.0, t)
+        }
         v.col("notes", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
             tray_head(mut v, "PATCH NOTES", t.warn, "", t)
             let n: u64 = 0
@@ -138,12 +227,15 @@ pub fn draw_home(s: State, t: Tok, mut v: ui.View<Msg>) {
                             v.row("h", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                                 txt(mut v, "t", g.title, 14.0, ui.FACE_MEDIUM, t.text)
                                 txt(mut v, "v", "v${g.version}", 12.0, ui.FACE_TABULAR_MONO, t.text3)
+                                v.space()
+                                txt(mut v, "d", g.updated, 12.0, ui.FACE_TABULAR_MONO, t.text3)
                             }
                             txt(mut v, "n", g.note, 13.0, ui.FACE_REGULAR, t.text2)
                         }
                     }
                 }
             }
+            if n == 0 { muted_row(mut v, "none", "Patch notes for your games appear here", t) }
         }
     }
     v.col("new", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
