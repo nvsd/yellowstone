@@ -120,6 +120,16 @@ pub fn MockDb.seed() -> MockDb {
         builds.push(Build { slug: g.slug.clone(), channel: "main", version: g.latest_version.clone(), uploaded: "2026-12-18", size_bytes: g.download_bytes, binfmt: "PE32+ x86-64, 1 executable", signature: "unchecked", scan: "clean", published: true, changelog: "Fixed a crash on first launch and shortened load times." })
         builds.push(Build { slug: g.slug.clone(), channel: "beta", version: "${g.latest_version}-beta.1", uploaded: "2026-12-22", size_bytes: g.download_bytes, binfmt: "PE32+ x86-64, 1 executable; ELF x86-64, 1 executable", signature: "unchecked", scan: "pending", published: false, changelog: "" })
     }
+    // Sample portal data for the first game: every scan state, a rejected build, and the
+    // settings the webhook and Discord screens read. All of it is invented.
+    builds.push(Build { slug: "tidewrights", channel: "beta", version: "1.2.0-beta.2", uploaded: "2026-12-24 21:14", size_bytes: 2_740_000_000, binfmt: "PE32+ x86-64, 1 executable; Mach-O, 1 executable; ELF x86-64, 2 executables", signature: "unchecked", scan: "scanning", published: false, changelog: "" })
+    builds.push(Build { slug: "tidewrights", channel: "nightly", version: "1.2.0-n.412", uploaded: "2026-12-25 03:00", size_bytes: 2_760_000_000, binfmt: "PE32+ x86-64, 1 executable", signature: "unchecked", scan: "clean", published: false, changelog: "" })
+    builds.push(Build { slug: "tidewrights", channel: "nightly", version: "1.2.0-n.411", uploaded: "2026-12-24 03:00", size_bytes: 2_760_000_000, binfmt: "PE32+ x86-64, 1 executable", signature: "invalid", scan: "failed", published: false, changelog: "" })
+    games[0].support_webhook = "https://hooks.kelpandlantern.example/og/bugs"
+    games[0].checkout_url_template = "https://pay.kelpandlantern.example/buy/tidewrights?intent={intent_id}&return={return_url}"
+    games[0].discord_server_id = "1184402957731840051"
+    games[0].discord_owner_role_id = "1184417720350011402"
+    games[0].discord_release_webhook = "https://discord.com/api/webhooks/1184430018/mock"
     let dev: MockUser = MockUser {
         user: User { id: 1, email: "dev@example.com", display_name: "Kelp & Lantern", is_dev: true },
         password: "developerpass",
