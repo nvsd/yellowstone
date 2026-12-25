@@ -135,10 +135,36 @@ pub fn main() -> u8 {
             }
         }
         if depot.len() > 0 { load_depot_keys(mut state.eng, depot) }
-        // Covers are fetched once and cached; the window is open but empty while that runs.
-        let _ = load_art(mut state.eng, mut sh, art_dir(), !state.eng.offline_mode)
+        // Cached covers load at once. Missing ones are downloaded one game at a time with a
+        // frame shown in between, so the window has its content from the start and covers
+        // appear as they arrive.
+        let adir = art_dir()
+        let used = load_art(mut state.eng, mut sh, adir, false)
         state.eng.library_path = library.clone()
         state.src = Sources { depot: move depot, library: move library, token: std.sys.Env.var("OG_TOKEN") ?? "" }
+        if !state.eng.offline_mode {
+            // Window events are handled between downloads so the window is on screen and
+            // answers input while covers arrive.
+            let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+            let text = ui.OutlineText {}
+            for gi in 0..state.eng.games.len() {
+                if !art_missing(state.eng, gi) { continue }
+                state.work_note = "Downloading cover art"
+                for _ in 0..2u64 {
+                    let open = {
+                        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
+                        sh.poll_inputs_with(1u64, mut into, mut scene, mut state, text, draw, on_live)
+                    }
+                    if !open { return 0u8 }
+                    scene.invalidate()
+                    let kind = scene.step_host_with(state, mut sh, draw)
+                    if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut scene, kind, scene.wants_frame()) }
+                }
+                load_art_game(mut state.eng, mut sh, gi, adir, true, mut used)
+            }
+            state.work_note = ""
+            scene.invalidate()
+        }
         sh.run_with(mut scene, mut state, 16u64, draw, on_live)
         0u8
     }

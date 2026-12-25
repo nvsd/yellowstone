@@ -25,6 +25,8 @@ priv fn titlebar(s: State, t: Tok, mut v: ui.View<Msg>) {
     let e = s.eng
     let signed_in = e.user.len() > 0
     v.row("bar", ui.Box { h: .Fixed(56.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: v.style(ui.Style { bg: .Some(t.canvas) }) }) { mut v =>
+        // On macOS the close, minimise and zoom buttons sit over the bar's left end.
+        if std.os.target() is .MacOs { v.spacer("lights", .Fixed(64.0), .Fixed(1.0)) }
         tile(mut v, "mark", 2, 24.0)
         txt(mut v, "brand", "Open Games", 15.0, ui.FACE_MEDIUM, t.text)
         v.spacer("g1", .Fixed(8.0), .Fixed(1.0))

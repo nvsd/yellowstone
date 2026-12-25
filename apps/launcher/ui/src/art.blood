@@ -56,32 +56,41 @@ priv fn upload_cut(mut sh: ui.Window, img: image.Image, num: u64, den: u64) -> u
     sh.upload_image(px.view_of(), w, h)
 }
 
+/// Loads art for game `gi` if it has none yet. `used` counts images uploaded so far against
+/// the window's budget. With `online` false only cached images are used.
+pub fn load_art_game(mut e: Engine, mut sh: ui.Window, gi: u64, dir: str, online: bool, mut used: u64) needs { ui.WindowHost, std.sys.Fs, og_engine.native.Http } {
+    if gi >= e.games.len() || !e.games[gi].art_plain.is_none() || !slug_ok(e.games[gi].slug) { return }
+    let slug = e.games[gi].slug.clone()
+    let media = e.games[gi].media.clone()
+    let n_max: u64 = if media.len() < ART_PER_GAME { media.len() } else { ART_PER_GAME }
+    for n in 0..n_max {
+        if used + 2 > ART_BUDGET { return }
+        let bytes = art_bytes(dir, slug, n, media[n], online)
+        if bytes.len() == 0 { break }
+        let img: image.Image = try { image.decode(bytes.view_of(), image.Caps.default())? } catch { _ => break }
+        if img.w == 0u32 || img.h == 0u32 { break }
+        if n == 0 {
+            e.games[gi].art_aspect = img.w.to_f32() / img.h.to_f32()
+            e.games[gi].art_plain = sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+            used += 1
+        }
+        e.games[gi].art_wide.push(upload_cut(mut sh, img, 2, 1))
+        used += 1
+    }
+}
+
 /// Loads art for every game that has none yet. `dir` is the cache folder; with `online` false
 /// only cached images are used. Returns how many images were uploaded.
 pub fn load_art(mut e: Engine, mut sh: ui.Window, dir: str, online: bool) -> u64 needs { ui.WindowHost, std.sys.Fs, og_engine.native.Http } {
     try { std.sys.Fs.make_dir_all(dir)? } catch { _ => {} }
     let used: u64 = 0
-    for gi in 0..e.games.len() {
-        if !e.games[gi].art_plain.is_none() || !slug_ok(e.games[gi].slug) { continue }
-        let slug = e.games[gi].slug.clone()
-        let media = e.games[gi].media.clone()
-        let n_max: u64 = if media.len() < ART_PER_GAME { media.len() } else { ART_PER_GAME }
-        for n in 0..n_max {
-            if used + 2 > ART_BUDGET { return used }
-            let bytes = art_bytes(dir, slug, n, media[n], online)
-            if bytes.len() == 0 { break }
-            let img: image.Image = try { image.decode(bytes.view_of(), image.Caps.default())? } catch { _ => break }
-            if img.w == 0u32 || img.h == 0u32 { break }
-            if n == 0 {
-                e.games[gi].art_aspect = img.w.to_f32() / img.h.to_f32()
-                e.games[gi].art_plain = sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
-                used += 1
-            }
-            e.games[gi].art_wide.push(upload_cut(mut sh, img, 2, 1))
-            used += 1
-        }
-    }
+    for gi in 0..e.games.len() { load_art_game(mut e, mut sh, gi, dir, online, mut used) }
     used
+}
+
+/// Whether game `gi` names a cover that has not been loaded.
+pub fn art_missing(e: Engine, gi: u64) -> bool {
+    gi < e.games.len() && e.games[gi].art_plain.is_none() && e.games[gi].media.len() > 0
 }
 
 /// The wide cut of image `n` of `g`, or none.
