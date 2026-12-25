@@ -155,18 +155,6 @@ pub fn draw_home(s: State, t: Tok, mut v: ui.View<Msg>) {
                 action_button(mut v, "play", h, g, e.offline_mode, .Fixed(120.0), 44.0, t)
                 icon_button(mut v, "more", .More, false, t, Msg.Menu(h))
             }
-            if e.crash_code != 0 && e.crash_game < e.games.len() && e.games[e.crash_game].owned {
-                v.row("crash", ui.Box { gap: 10.0, align: .Center, style: v.style(row_style(t)) }) { mut v =>
-                    dot(mut v, "dot", 8.0, t.danger)
-                    txt(mut v, "g", e.games[e.crash_game].title, 13.0, ui.FACE_MEDIUM, t.text)
-                    txt(mut v, "t", "exited with code", 13.0, ui.FACE_REGULAR, t.text2)
-                    txt(mut v, "code", "${e.crash_code}", 13.0, ui.FACE_TABULAR_MONO, t.text)
-                    v.space()
-                    button(mut v, "log", "View log", secondary_style(t), .Hug, 28.0, Msg.CrashOpen)
-                    button(mut v, "send", "Send report", secondary_style(t), .Hug, 28.0, Msg.CrashOpen)
-                    button(mut v, "fix", "Verify and repair", secondary_style(t), .Hug, 28.0, Msg.Verify(e.crash_game))
-                }
-            }
         } else {
             v.col("welcome", ui.Box { gap: 8.0, style: v.style(ui.Style { pad: ui.Insets.all(24.0), ..card_style(t) }) }) { mut v =>
                 txt(mut v, "t", "Welcome to Open Games", 20.0, ui.FACE_MEDIUM, t.text)
@@ -180,6 +168,21 @@ pub fn draw_home(s: State, t: Tok, mut v: ui.View<Msg>) {
                     button(mut v, "browse", "Browse the store", primary_style(t), .Fill, 44.0, Msg.Go(.Store))
                     button(mut v, "redeem", "Redeem a key", secondary_style(t), .Fill, 44.0, Msg.Go(.Store))
                 }
+            }
+        }
+    }
+    if e.crash_code != 0 && e.crash_game < e.games.len() && e.games[e.crash_game].owned {
+        v.col("crashed", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+            tray_head(mut v, "LAST RUN CRASHED", t.danger, "", t)
+            v.row("crash", ui.Box { gap: 10.0, align: .Center, style: v.style(row_style(t)) }) { mut v =>
+                dot(mut v, "dot", 8.0, t.danger)
+                txt(mut v, "g", e.games[e.crash_game].title, 13.0, ui.FACE_MEDIUM, t.text)
+                txt(mut v, "t", "exited with code", 13.0, ui.FACE_REGULAR, t.text2)
+                txt(mut v, "code", "${e.crash_code}", 13.0, ui.FACE_TABULAR_MONO, t.text)
+                v.space()
+                button(mut v, "log", "View log", secondary_style(t), .Hug, 28.0, Msg.CrashOpen)
+                button(mut v, "send", "Send report", secondary_style(t), .Hug, 28.0, Msg.CrashOpen)
+                button(mut v, "fix", "Verify and repair", secondary_style(t), .Hug, 28.0, Msg.Verify(e.crash_game))
             }
         }
     }
