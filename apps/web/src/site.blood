@@ -1,0 +1,144 @@
+/// Routes, session handling and the `http.App` layer for the Open Games web client.
+namespace og.web
+
+const SESSION_COOKIE: str = "og_session"
+/// Thirty days, in seconds.
+const SESSION_MAX_AGE: u64 = 2_592_000
+
+/// Builds the request context: the session token from the cookie and, when the API
+/// accepts it (`GET /api/auth/me`), the signed-in user.
+pub fn ctx_of(cfg: SiteConfig, req: http.Request) -> Ctx needs { Backend } {
+    let token: str = http.Cookie.get(req.header("cookie") ?? "", SESSION_COOKIE) ?? ""
+    let user: Option<User> = if token.len() == 0 {
+        .None
+    } else {
+        try { .Some(Backend.me(token)?) } catch { ApiError { .. } => .None }
+    }
+    Ctx { token, user, mock: cfg.mock, api_public: cfg.api_public.clone() }
+}
+
+/// `resp` with the session cookie set to `token`, or cleared when `token` is empty.
+pub fn with_session(cfg: SiteConfig, move resp: http.Response, token: str) -> http.Response {
+    let age: u64 = if token.len() == 0 { 0 } else { SESSION_MAX_AGE }
+    let opts: http.CookieOptions = http.CookieOptions { secure: cfg.secure_cookies, max_age: .Some(age) }
+    let .Some(cookie) = http.Cookie.format(SESSION_COOKIE, token, opts) else { return resp }
+    resp.with_added_header("Set-Cookie", cookie)
+}
+
+/// True when a form post did not come from another site. Browsers send `Origin` on
+/// cross-site posts; when it is present its host must equal `Host`.
+pub fn same_origin(req: http.Request) -> bool {
+    let origin: str = req.header("origin") ?? ""
+    if origin.len() == 0 { return true }
+    let host: str = req.header("host") ?? ""
+    host.len() > 0 && (origin == "https://${host}" || origin == "http://${host}")
+}
+
+pub fn add_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, "/", 0)?
+    b.add(.Get, "/g/{slug}", 1)?
+    b.add(.Post, "/g/{slug}/claim", 2)?
+    b.add(.Post, "/g/{slug}/buy", 3)?
+    b.add(.Post, "/g/{slug}/review", 4)?
+    b.add(.Get, "/checkout/return", 5)?
+    b.add(.Get, "/redeem", 6)?
+    b.add(.Post, "/redeem", 7)?
+    b.add(.Get, "/login", 8)?
+    b.add(.Post, "/login", 9)?
+    b.add(.Post, "/register", 10)?
+    b.add(.Post, "/logout", 11)?
+    b.add(.Get, "/library", 12)?
+    b.add(.Get, "/settings", 13)?
+    b.add(.Post, "/settings/discord/connect", 14)?
+    b.add(.Post, "/settings/discord/disconnect", 15)?
+    b.add(.Post, "/settings/discord/sync", 16)?
+    b.add(.Get, "/dev", 17)?
+    b.add(.Post, "/dev/games", 18)?
+    b.add(.Get, "/dev/g/{slug}", 19)?
+    b.add(.Post, "/dev/g/{slug}", 20)?
+    b.add(.Get, "/dev/g/{slug}/builds", 21)?
+    b.add(.Post, "/dev/g/{slug}/builds/publish", 22)?
+    b.add(.Get, "/dev/g/{slug}/key", 23)?
+    b.add(.Post, "/dev/g/{slug}/key", 24)?
+    b.add(.Get, "/dev/g/{slug}/payments", 25)?
+    b.add(.Post, "/dev/g/{slug}/payments", 26)?
+    b.add(.Get, "/dev/g/{slug}/keys", 27)?
+    b.add(.Post, "/dev/g/{slug}/keys", 28)?
+    b.add(.Post, "/dev/g/{slug}/keys/revoke", 29)?
+    b.add(.Get, "/dev/g/{slug}/keys/export", 30)?
+    b.add(.Get, "/dev/g/{slug}/webhooks", 31)?
+    b.add(.Get, "/dev/g/{slug}/discord", 32)?
+    b.add(.Post, "/dev/g/{slug}/discord", 33)?
+    b.add(.Get, "/assets/site.css", 34)?
+    b.add(.Get, "/mock/checkout", 35)?
+    b.add(.Post, "/mock/checkout", 36)?
+    b.add(.Get, "/health", 37)?
+    b.add(.Get, "/register", 38)?
+}
+
+pub fn dispatch(cfg: SiteConfig, req: http.Request) -> http.Response needs { Backend } {
+    let id: u32 = req.route_id()
+    if id == 34 {
+        return http.Response.text(200, cfg.css.clone())
+            .with_content_type("text/css; charset=utf-8")
+            .with_header("Cache-Control", "public, max-age=300")
+    }
+    if id == 37 { return http.Response.text(200, "web: ok\napi: ${Backend.health()}\n") }
+    let ctx: Ctx = ctx_of(cfg, req)
+    if req.method() == .Post && !same_origin(req) {
+        return error_page(ctx, 403, "This form was sent from another site, so it was not accepted.")
+    }
+    let slug: str = req.param(0) ?? ""
+    match id {
+        0 => home_page(ctx, req),
+        1 => game_page(ctx, req, slug),
+        2 => claim_action(ctx, slug),
+        3 => buy_action(ctx, slug),
+        4 => review_action(ctx, req, slug),
+        5 => checkout_return_page(ctx, req),
+        6 => redeem_page(ctx, req),
+        7 => redeem_action(ctx, req),
+        8 => login_page(ctx, req),
+        9 => login_action(cfg, req),
+        10 => register_action(cfg, req),
+        11 => logout_action(cfg, ctx),
+        12 => library_page(ctx, req),
+        13 => settings_page(ctx, req),
+        14 => discord_connect_action(ctx),
+        15 => discord_disconnect_action(ctx),
+        16 => discord_sync_action(ctx),
+        17 => dev_home_page(ctx, req),
+        18 => dev_create_action(ctx, req),
+        19 => dev_listing_page(ctx, req, slug),
+        20 => dev_listing_action(ctx, req, slug),
+        21 => dev_builds_page(ctx, req, slug),
+        22 => dev_publish_action(ctx, req, slug),
+        23 => dev_key_page(ctx, req, slug),
+        24 => dev_key_action(ctx, req, slug),
+        25 => dev_payments_page(ctx, req, slug),
+        26 => dev_payments_action(ctx, req, slug),
+        27 => dev_keys_page(ctx, req, slug),
+        28 => dev_keys_create_action(ctx, req, slug),
+        29 => dev_keys_revoke_action(ctx, req, slug),
+        30 => dev_keys_export(ctx, req, slug),
+        31 => dev_webhooks_page(ctx, req, slug),
+        32 => dev_discord_page(ctx, req, slug),
+        33 => dev_discord_action(ctx, req, slug),
+        35 => mock_checkout_page(ctx, req),
+        36 => mock_checkout_action(ctx, req),
+        38 => redirect("/login?tab=register"),
+        _ => error_page(ctx, 404, "That page does not exist."),
+    }
+}
+
+/// The web client as an `http.App`. Provide a `Backend` beside it.
+pub layer Site(move cfg: SiteConfig): http.App needs { Backend } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        add_routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(res) { return res }
+        dispatch(cfg, req)
+    }
+}

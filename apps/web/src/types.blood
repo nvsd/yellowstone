@@ -97,6 +97,8 @@ pub struct Build {
     pub uploaded: str
     pub size_bytes: u64
     pub binfmt: str
+    /// verified, invalid or unchecked, as reported by the server ML-DSA-65 manifest check.
+    pub signature: str
     pub scan: str
     pub published: bool
     pub changelog: str

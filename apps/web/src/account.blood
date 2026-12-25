@@ -1,0 +1,144 @@
+/// Account pages: sign in, register, library and settings with Discord linking.
+namespace og.web
+
+/// `/login`: Sign in and Create account tabs, or the signed-in state.
+pub fn login_page(ctx: Ctx, req: http.Request) -> http.Response {
+    let next: str = safe_next(query(req, "next"))
+    let register: bool = query(req, "tab") == "register"
+    let s: str = "<section class='tray og-narrow'>"
+    if ctx.user is .Some(u) {
+        s.push("<div class='tray__head'>${eyebrow("ok", "Signed in")}</div><div class='card og-stack'><h1 class='t-heading'>${esc(u.display_name)}</h1><span class='muted'>${esc(u.email)}</span></div>")
+        s.push("<div class='tray__foot og-actions'><form action='/logout' method='post' class='og-grow'><button class='btn btn--block' type='submit'>Log out</button></form><a class='btn btn--primary btn--block' href='/library'>Open library</a></div></section>")
+        return html(200, shell(ctx, "Account", "", "", s))
+    }
+    let on_in: str = if register { "false" } else { "true" }
+    let on_up: str = if register { "true" } else { "false" }
+    s.push("<div class='tray__head'><div class='seg'><a class='seg__item' aria-pressed='${on_in}' href='/login?next=${enc(next)}'>Sign in</a><a class='seg__item' aria-pressed='${on_up}' href='/login?tab=register&amp;next=${enc(next)}'>Create account</a></div></div>")
+    let action: str = if register { "/register" } else { "/login" }
+    s.push("<form class='card form' action='${action}' method='post'><input type='hidden' name='next' value='${esc(next)}'>${banner("danger", query(req, "err"))}")
+    if register {
+        s.push("<div class='form__row'><label class='label' for='display_name'>Display name</label><input class='input' id='display_name' name='display_name' autocomplete='nickname' maxlength='64'></div>")
+    }
+    let pw_hint: str = if register { "new-password" } else { "current-password" }
+    s.push("<div class='form__row'><label class='label' for='email'>Email</label><input class='input' id='email' name='email' type='email' required autocomplete='email' value='${esc(query(req, "email"))}'></div>")
+    s.push("<div class='form__row'><label class='label' for='password'>Password</label><input class='input' id='password' name='password' type='password' required minlength='8' autocomplete='${pw_hint}'></div>")
+    let cta: str = if register { "Create account" } else { "Sign in" }
+    s.push("<div><button class='btn btn--primary btn--block' type='submit'>${cta}</button></div>")
+    if ctx.mock && !register {
+        s.push("<p class='help'>Mock accounts: <span class='mono'>player@example.com</span> / <span class='mono'>playerpass</span>, or <span class='mono'>dev@example.com</span> / <span class='mono'>devpass</span> for the developer portal.</p>")
+    }
+    s.push("</form></section>")
+    html(200, shell(ctx, cta, "", "", s))
+}
+
+/// `POST /login`: `POST /api/auth/login`.
+pub fn login_action(cfg: SiteConfig, req: http.Request) -> http.Response needs { Backend } {
+    let form: Vec<(str, str)> = form_of(req)
+    let next: str = safe_next(field(form, "next"))
+    let email: str = field(form, "email")
+    let token: str = Backend.login(email, field(form, "password")) catch {
+        ApiError { message, .. } => return redirect("/login?next=${enc(next)}&email=${enc(email)}&err=${enc(message)}")
+    }
+    with_session(cfg, redirect(next), token)
+}
+
+/// `POST /register`: `POST /api/auth/register`.
+pub fn register_action(cfg: SiteConfig, req: http.Request) -> http.Response needs { Backend } {
+    let form: Vec<(str, str)> = form_of(req)
+    let next: str = safe_next(field(form, "next"))
+    let email: str = field(form, "email")
+    let token: str = Backend.register(email, field(form, "password"), field(form, "display_name")) catch {
+        ApiError { message, .. } => return redirect("/login?tab=register&next=${enc(next)}&email=${enc(email)}&err=${enc(message)}")
+    }
+    with_session(cfg, redirect(next), token)
+}
+
+/// `POST /logout`: `POST /api/auth/logout`, then clears the cookie.
+pub fn logout_action(cfg: SiteConfig, ctx: Ctx) -> http.Response needs { Backend } {
+    if ctx.token.len() > 0 { Backend.logout(ctx.token) }
+    with_session(cfg, redirect("/"), "")
+}
+
+priv fn seg_link(href: str, label: str, on: bool) -> str {
+    let pressed: str = if on { "true" } else { "false" }
+    "<a class='seg__item' aria-pressed='${pressed}' href='${href}'>${label}</a>"
+}
+
+/// `/library`: owned games from `GET /api/me/entitlements`.
+pub fn library_page(ctx: Ctx, req: http.Request) -> http.Response needs { Backend } {
+    if ctx.user is .None { return need_login("/library") }
+    let owned: Vec<Entitlement> = Backend.entitlements(ctx.token) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let show: str = query(req, "show")
+    let s: str = notice(req)
+    s.push("<section class='tray'><div class='tray__head'>${eyebrow("ok", "Library")}<div class='seg'>${seg_link("/library", "All", show.len() == 0)}${seg_link("/library?show=active", "Active", show == "active")}${seg_link("/library?show=revoked", "Revoked", show == "revoked")}</div></div>")
+    let shown: u64 = 0
+    for e in owned {
+        if show.len() > 0 && e.status != show { continue }
+        shown += 1
+        let slug: str = enc(e.slug)
+        let dim: str = if e.status == "active" { "" } else { " og-dim" }
+        s.push("<div class='row${dim}'><span class='tile tile--lg'></span><div class='row__main'><div class='t-title truncate'>${esc(e.title)}</div><div class='t-small muted truncate'>${esc(e.developer)}</div></div>")
+        s.push("<span class='tag'>${drm_label(e.drm_mode)}</span><span class='mono muted'>${esc(e.latest_version)}</span>")
+        if e.status == "active" {
+            s.push("${badge("active", "Active")}<a class='btn' href='/g/${slug}'>Details</a><a class='btn btn--primary' href='opengames://install/${slug}'>Install</a>")
+        } else {
+            s.push("${badge("revoked", "Revoked")}<a class='btn' href='/g/${slug}'>Details</a>")
+        }
+        s.push("</div>")
+    }
+    if shown == 0 {
+        s.push("<div class='card og-empty'><p class='t-title'>Nothing here yet</p><p class='muted'>Games you claim, buy or redeem appear in your library.</p><a class='btn btn--primary' href='/'>Browse the store</a></div>")
+    }
+    s.push("</section>")
+    html(200, shell(ctx, "Library", "/library", "", s))
+}
+
+/// `/settings`: the account row and the Discord card.
+pub fn settings_page(ctx: Ctx, req: http.Request) -> http.Response needs { Backend } {
+    let .Some(u) = ctx.user else { return need_login("/settings") }
+    let link: DiscordLink = Backend.discord(ctx.token) catch {
+        ApiError { .. } => DiscordLink { linked: false, username: "", synced: "" }
+    }
+    let s: str = notice(req)
+    s.push("<section class='tray og-narrow'><div class='tray__head'>${eyebrow("info", "Account")}</div><div class='row'><span class='avatar avatar--lg'></span><div class='row__main'><div class='t-title truncate'>${esc(u.display_name)}</div><div class='t-small muted truncate'>${esc(u.email)}</div></div><form action='/logout' method='post'><button class='btn' type='submit'>Log out</button></form></div></section>")
+    s.push("<section class='tray og-narrow'><div class='tray__head'>${eyebrow("violet", "Discord")}")
+    if link.linked {
+        let synced: str = if link.synced.len() > 0 { "Owner roles last synced ${esc(link.synced)}." } else { "Owner roles have not been synced yet." }
+        s.push("${badge("active", "Linked")}</div><div class='card og-stack'><span class='t-title'>${esc(link.username)}</span><p class='muted'>${synced} Syncing gives you the owner role in the Discord servers of games you own.</p></div>")
+        s.push("<div class='tray__foot og-actions'><form action='/settings/discord/disconnect' method='post' class='og-grow'><button class='btn btn--block' type='submit'>Disconnect</button></form><form action='/settings/discord/sync' method='post' class='og-grow'><button class='btn btn--primary btn--block' type='submit'>Sync owner roles</button></form></div>")
+    } else {
+        s.push("${badge("not_installed", "Not linked")}</div><div class='card og-stack'><p class='muted'>Link Discord to get the owner role in the servers of games you own.</p></div>")
+        s.push("<div class='tray__foot og-actions'><form action='/settings/discord/connect' method='post' class='og-grow'><button class='btn btn--primary btn--block' type='submit'>Connect Discord</button></form></div>")
+    }
+    s.push("</section>")
+    html(200, shell(ctx, "Settings", "", "", s))
+}
+
+/// Starts Discord OAuth: `GET /api/discord/connect` answers with where to send the browser.
+pub fn discord_connect_action(ctx: Ctx) -> http.Response needs { Backend } {
+    if ctx.user is .None { return need_login("/settings") }
+    let url: str = Backend.discord_connect_url(ctx.token) catch {
+        ApiError { message, .. } => return redirect_note("/settings", "err", message)
+    }
+    if url.starts_with("https://") || (ctx.mock && url.starts_with("/settings")) { return redirect(url) }
+    redirect_note("/settings", "err", "The Discord sign-in address was not a secure link, so it was not opened.")
+}
+
+pub fn discord_disconnect_action(ctx: Ctx) -> http.Response needs { Backend } {
+    if ctx.user is .None { return need_login("/settings") }
+    Backend.discord_disconnect(ctx.token) catch {
+        ApiError { message, .. } => return redirect_note("/settings", "err", message)
+    }
+    redirect_note("/settings", "ok", "Discord disconnected.")
+}
+
+/// `POST /api/discord/sync-roles`.
+pub fn discord_sync_action(ctx: Ctx) -> http.Response needs { Backend } {
+    if ctx.user is .None { return need_login("/settings") }
+    let message: str = Backend.discord_sync(ctx.token) catch {
+        ApiError { message, .. } => return redirect_note("/settings", "err", message)
+    }
+    redirect_note("/settings", "ok", message)
+}

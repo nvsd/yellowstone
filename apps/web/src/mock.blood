@@ -111,8 +111,8 @@ pub fn MockDb.seed() -> MockDb {
     for g in games {
         changelogs.push(Changelog { slug: g.slug.clone(), version: g.latest_version.clone(), channel: "main", date: "2026-12-18", notes: "Fixed a crash on first launch and shortened load times." })
         changelogs.push(Changelog { slug: g.slug.clone(), version: "1.0.0", channel: "main", date: "2026-10-02", notes: "First public release." })
-        builds.push(Build { slug: g.slug.clone(), channel: "main", version: g.latest_version.clone(), uploaded: "2026-12-18", size_bytes: g.download_bytes, binfmt: "PE32+ x86-64, 1 executable", scan: "clean", published: true, changelog: "Fixed a crash on first launch and shortened load times." })
-        builds.push(Build { slug: g.slug.clone(), channel: "beta", version: "${g.latest_version}-beta.1", uploaded: "2026-12-22", size_bytes: g.download_bytes, binfmt: "PE32+ x86-64, 1 executable; ELF x86-64, 1 executable", scan: "pending", published: false, changelog: "" })
+        builds.push(Build { slug: g.slug.clone(), channel: "main", version: g.latest_version.clone(), uploaded: "2026-12-18", size_bytes: g.download_bytes, binfmt: "PE32+ x86-64, 1 executable", signature: "unchecked", scan: "clean", published: true, changelog: "Fixed a crash on first launch and shortened load times." })
+        builds.push(Build { slug: g.slug.clone(), channel: "beta", version: "${g.latest_version}-beta.1", uploaded: "2026-12-22", size_bytes: g.download_bytes, binfmt: "PE32+ x86-64, 1 executable; ELF x86-64, 1 executable", signature: "unchecked", scan: "pending", published: false, changelog: "" })
     }
     let dev: MockUser = MockUser {
         user: User { id: 1, email: "dev@example.com", display_name: "Kelp & Lantern", is_dev: true },
@@ -440,7 +440,8 @@ priv fn m_publish(mut d: MockDb, token: str, slug: str, channel: str, version: s
     let gi: u64 = m_owned(d, token, slug)?
     for i in 0..d.builds.len() {
         if d.builds[i].slug == slug && d.builds[i].channel == channel && d.builds[i].version == version {
-            if d.builds[i].scan == "flagged" { fail api_err(409, "This build was flagged by the malware scan and cannot be published.") }
+            if d.builds[i].signature != "verified" { fail api_err(409, "The manifest signature has not been verified, so this build cannot be published. The mock backend never verifies signatures.") }
+            if d.builds[i].scan != "clean" { fail api_err(409, "The malware scan has not passed, so this build cannot be published.") }
             d.builds[i].published = true
             d.builds[i].changelog = changelog.clone()
             d.changelogs.push(Changelog { slug: slug.clone(), version: version.clone(), channel: channel.clone(), date: MOCK_DATE, notes: changelog.clone() })

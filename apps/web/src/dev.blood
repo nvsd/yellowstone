@@ -1,0 +1,522 @@
+/// Developer portal (`/dev`): listings, builds, publisher key, payments, redeem keys,
+/// webhook log and Discord configuration.
+namespace og.web
+
+/// `12.99` or `12` as cents. `None` for anything else.
+pub fn parse_money(text: str) -> Option<u64> {
+    let t: str = text.trim()
+    if t.len() == 0 || t.len() > 9 { return .None }
+    let whole: u64 = 0
+    let frac: u64 = 0
+    let frac_digits: u64 = 0
+    let seen_dot: bool = false
+    for i in 0..t.len() {
+        let b: u8 = t.byte(i)
+        if b == '.' {
+            if seen_dot { return .None }
+            seen_dot = true
+        } else if b >= '0' && b <= '9' {
+            let digit: u64 = (b - '0').to_u64()
+            if seen_dot {
+                if frac_digits == 2 { return .None }
+                frac = frac * 10 + digit
+                frac_digits += 1
+            } else {
+                whole = whole * 10 + digit
+            }
+        } else {
+            return .None
+        }
+    }
+    if frac_digits == 1 { frac = frac * 10 }
+    .Some(whole * 100 + frac)
+}
+
+/// `1299` as `12.99`, for a form field.
+priv fn money_field(cents: u64) -> str {
+    let rem: u64 = cents % 100
+    let pad: str = if rem < 10 { "0" } else { "" }
+    "${cents / 100}.${pad}${rem}"
+}
+
+/// A Discord snowflake: 17 to 20 digits, or empty for "not set".
+pub fn valid_discord_id(id: str) -> bool {
+    if id.len() == 0 { return true }
+    if id.len() < 17 || id.len() > 20 { return false }
+    for i in 0..id.len() {
+        let b: u8 = id.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+priv fn https_or_empty(url: str) -> bool {
+    url.len() == 0 || (url.starts_with("https://") && url.len() > 8)
+}
+
+/// The listing `slug` when the signed-in user manages it.
+priv fn dev_game(ctx: Ctx, slug: str) -> Game needs { Backend } fails { ApiError } {
+    let mine: Vec<Game> = Backend.dev_games(ctx.token)?
+    for g in mine {
+        if g.slug == slug { return g.clone() }
+    }
+    fail api_err(404, "You do not manage a game with that address.")
+}
+
+priv fn sub_link(slug: str, tail: str, label: str, current: str) -> str {
+    let on: str = if tail == current { " aria-current='page'" } else { "" }
+    "<a class='nav__item' href='/dev/g/${enc(slug)}${tail}'${on}><span class='nav__label'>${label}</span></a>"
+}
+
+/// A portal page for one game: side navigation, heading, then `body`.
+priv fn dev_shell(ctx: Ctx, req: http.Request, g: Game, tail: str, title: str, intro: str, body: str) -> http.Response {
+    let s: str = "<div class='og-dev'><nav class='og-side' aria-label='Game'><a class='btn btn--ghost' href='/dev'>All games</a><div class='row'><span class='tile'></span><div class='row__main'><div class='truncate'>${esc(g.title)}</div><div class='mono muted t-caption truncate'>${esc(g.slug)}</div></div></div><div class='nav'>"
+    s.push(sub_link(g.slug, "", "Listing", tail))
+    s.push(sub_link(g.slug, "/builds", "Builds and channels", tail))
+    s.push(sub_link(g.slug, "/key", "Publisher key", tail))
+    s.push(sub_link(g.slug, "/payments", "Payments", tail))
+    s.push(sub_link(g.slug, "/keys", "Redeem keys", tail))
+    s.push(sub_link(g.slug, "/webhooks", "Webhooks", tail))
+    s.push(sub_link(g.slug, "/discord", "Discord", tail))
+    let key_state: str = if g.publisher_key.len() > 0 { badge("active", "Key registered") } else { badge("pending", "No publisher key") }
+    s.push("</div>${key_state}</nav><div class='og-col og-grow'><header><h1 class='t-display'>${title}</h1><p class='muted'>${intro}</p></header>${notice(req)}${body}</div></div>")
+    html(200, shell(ctx, "${title}: ${g.title}", "/dev", "", s))
+}
+
+/// `/dev`: the developer's games and the new-game form.
+pub fn dev_home_page(ctx: Ctx, req: http.Request) -> http.Response needs { Backend } {
+    if ctx.user is .None { return need_login("/dev") }
+    let mine: Vec<Game> = Backend.dev_games(ctx.token) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let s: str = "<header><h1 class='t-display'>Developer portal</h1><p class='muted'>Listings, builds, keys and payments for the games you publish.</p></header>${notice(req)}"
+    s.push("<section class='tray'><div class='tray__head'>${eyebrow("info", "Your games")}<span class='mono muted'>${mine.len()}</span></div>")
+    if mine.len() == 0 {
+        s.push("<div class='card og-empty'><p class='t-title'>No games yet</p><p class='muted'>Create a listing below, then push a build with <span class='mono'>og push</span>.</p></div>")
+    } else {
+        s.push("<div class='card card--flush'><div class='table-wrap'><table class='table'><thead><tr><th>Game</th><th>Slug</th><th>DRM</th><th>Price</th><th>Latest build</th><th>Publisher key</th></tr></thead><tbody>")
+        for g in mine {
+            let key: str = if g.publisher_key.len() > 0 { badge("active", "Registered") } else { badge("pending", "Missing") }
+            s.push("<tr><td><a href='/dev/g/${enc(g.slug)}'>${esc(g.title)}</a></td><td class='mono'>${esc(g.slug)}</td><td>${drm_label(g.drm_mode)}</td><td class='num'>${money(g.price_cents)}</td><td class='mono'>${esc(g.latest_version)}</td><td>${key}</td></tr>")
+        }
+        s.push("</tbody></table></div></div>")
+    }
+    s.push("</section><section class='tray og-narrow'><div class='tray__head'>${eyebrow("violet", "New game")}</div><form class='card form' action='/dev/games' method='post'>")
+    s.push("<div class='form__row'><label class='label' for='title'>Title</label><input class='input' id='title' name='title' required maxlength='80'></div>")
+    s.push("<div class='form__row'><label class='label' for='slug'>Slug</label><input class='input input--mono' id='slug' name='slug' required pattern='[a-z0-9-]{2,48}' placeholder='my-game'><span class='help'>The address of the game page: <span class='mono'>/g/my-game</span>. Lowercase letters, digits and hyphens. It cannot be changed later.</span></div>")
+    s.push("<div><button class='btn btn--primary' type='submit'>Create listing</button></div></form></section>")
+    html(200, shell(ctx, "Developer portal", "/dev", "", s))
+}
+
+/// `POST /dev/games`: `POST /api/games` with a new slug.
+pub fn dev_create_action(ctx: Ctx, req: http.Request) -> http.Response needs { Backend } {
+    if ctx.user is .None { return need_login("/dev") }
+    let form: Vec<(str, str)> = form_of(req)
+    let slug: str = field(form, "slug").trim()
+    let game: Game = Game {
+        slug: slug.clone(),
+        title: field(form, "title").trim(),
+        developer: if ctx.user is .Some(u) { u.display_name.clone() } else { "" },
+        description: "",
+        tags: [],
+        os: ["windows"],
+        drm_mode: "DrmFree",
+        price_cents: 0,
+        pwyw: false,
+        download_bytes: 0,
+        installed_bytes: 0,
+        latest_version: "",
+        discord_invite: "",
+        media: [],
+        art_from: "#5B7CF7",
+        art_to: "#F08BC8",
+        owner_id: 0,
+        publisher_key: "",
+        support_webhook: "",
+        checkout_url_template: "",
+        webhook_secret_set: false,
+        discord_server_id: "",
+        discord_owner_role_id: "",
+        discord_release_webhook: "",
+    }
+    Backend.dev_save_game(ctx.token, game, true) catch {
+        ApiError { message, .. } => return redirect_note("/dev", "err", message)
+    }
+    redirect_note("/dev/g/${enc(slug)}", "ok", "Listing created. Fill in the details and save.")
+}
+
+priv fn checked(on: bool) -> str {
+    if on { " checked" } else { "" }
+}
+
+priv fn join_lines(items: Vec<str>, sep: str) -> str {
+    let out: str = ""
+    for it in items {
+        if out.len() > 0 { out.push(sep) }
+        out.push(it)
+    }
+    out
+}
+
+/// Splits on `sep`, trims, and drops empty items; at most `max` are kept.
+priv fn split_list(text: str, sep: str, max: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split(sep) {
+        let item: str = part.trim()
+        if item.len() > 0 && out.len() < max { out.push(item) }
+    }
+    out
+}
+
+/// `/dev/g/{slug}`: the listing editor.
+pub fn dev_listing_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+    let here: str = "/dev/g/${enc(slug)}"
+    if ctx.user is .None { return need_login(here) }
+    let g: Game = dev_game(ctx, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let s: str = "<section class='tray'><form class='card form' action='${here}' method='post'>"
+    s.push("<div class='form__row'><label class='label' for='title'>Title</label><input class='input' id='title' name='title' required maxlength='80' value='${esc(g.title)}'></div>")
+    s.push("<div class='form__row'><span class='label'>Slug</span><span class='mono muted'>/g/${esc(g.slug)}</span></div>")
+    s.push("<div class='form__row'><label class='label' for='description'>Description</label><textarea class='textarea' id='description' name='description' maxlength='4000'>${esc(g.description)}</textarea></div>")
+    s.push("<div class='form__row'><label class='label' for='tags'>Tags</label><input class='input' id='tags' name='tags' value='${esc(join_lines(g.tags, ", "))}'><span class='help'>Up to 8, separated by commas.</span></div>")
+    s.push("<div class='form__row'><label class='label' for='media'>Media</label><textarea class='textarea input--mono' id='media' name='media' placeholder='https://...'>${esc(join_lines(g.media, "\n"))}</textarea><span class='help'>One screenshot address per line. The first is the cover.</span></div>")
+    s.push("<fieldset class='og-fieldset'><legend class='label'>Runs on</legend><label class='check'><input type='checkbox' name='os_windows' value='1'${checked(g.os.contains("windows"))}>Windows</label><label class='check'><input type='checkbox' name='os_macos' value='1'${checked(g.os.contains("macos"))}>macOS</label><label class='check'><input type='checkbox' name='os_linux' value='1'${checked(g.os.contains("linux"))}>Linux</label></fieldset>")
+    s.push("<fieldset class='og-fieldset'><legend class='label'>DRM mode</legend><label class='check'><input type='radio' name='drm_mode' value='DrmFree'${checked(g.drm_mode == "DrmFree")}>DRM-free: files run standalone and owners can download builds directly</label><label class='check'><input type='radio' name='drm_mode' value='PlatformLicense'${checked(g.drm_mode != "DrmFree")}>Platform licence: chunks are encrypted and the launcher checks a signed ticket</label></fieldset>")
+    s.push("<div class='form__row'><label class='label' for='discord_invite'>Discord invite link</label><input class='input input--mono' id='discord_invite' name='discord_invite' type='url' value='${esc(g.discord_invite)}' placeholder='https://discord.gg/...'></div>")
+    s.push("<div class='form__row'><label class='label' for='support_webhook'>Support and bug report webhook</label><input class='input input--mono' id='support_webhook' name='support_webhook' type='url' value='${esc(g.support_webhook)}' placeholder='https://...'><span class='help'>Crash reports that players choose to send from the launcher are posted here.</span></div>")
+    s.push("<div><button class='btn btn--primary' type='submit'>Save listing</button></div></form></section>")
+    dev_shell(ctx, req, g, "", "Listing", "What players see on the game page. Price is set under Payments.", s)
+}
+
+/// `POST /dev/g/{slug}`: `POST /api/games`.
+pub fn dev_listing_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+    let here: str = "/dev/g/${enc(slug)}"
+    if ctx.user is .None { return need_login(here) }
+    let g: Game = dev_game(ctx, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let form: Vec<(str, str)> = form_of(req)
+    let invite: str = field(form, "discord_invite").trim()
+    let support: str = field(form, "support_webhook").trim()
+    if !https_or_empty(invite) || !https_or_empty(support) {
+        return redirect_note(here, "err", "Links must start with https://.")
+    }
+    let os: Vec<str> = []
+    if field(form, "os_windows") == "1" { os.push("windows") }
+    if field(form, "os_macos") == "1" { os.push("macos") }
+    if field(form, "os_linux") == "1" { os.push("linux") }
+    if os.len() == 0 { return redirect_note(here, "err", "Choose at least one operating system.") }
+    g.title = field(form, "title").trim()
+    g.description = field(form, "description")
+    g.tags = split_list(field(form, "tags"), ",", 8)
+    g.media = split_list(field(form, "media").replace("\r", ""), "\n", 12)
+    g.os = os
+    g.drm_mode = if field(form, "drm_mode") == "PlatformLicense" { "PlatformLicense" } else { "DrmFree" }
+    g.discord_invite = invite
+    g.support_webhook = support
+    Backend.dev_save_game(ctx.token, g, false) catch {
+        ApiError { message, .. } => return redirect_note(here, "err", message)
+    }
+    redirect_note(here, "ok", "Listing saved.")
+}
+
+priv fn signature_badge(signature: str) -> str {
+    if signature == "verified" { return badge("active", "Verified") }
+    if signature == "invalid" { return badge("failed", "Invalid") }
+    badge("pending", "Not verified")
+}
+
+priv fn scan_badge(scan: str) -> str {
+    if scan == "clean" { return badge("clean", "Clean") }
+    if scan == "pending" { return badge("pending", "Pending") }
+    if scan == "scanning" { return badge("scanning", "Scanning") }
+    badge("failed", "Flagged")
+}
+
+/// `/dev/g/{slug}/builds`: uploaded builds per channel, with publish and promote.
+pub fn dev_builds_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+    let here: str = "/dev/g/${enc(slug)}/builds"
+    if ctx.user is .None { return need_login(here) }
+    let g: Game = dev_game(ctx, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let builds: Vec<Build> = Backend.dev_builds(ctx.token, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let s: str = ""
+    if g.publisher_key.len() == 0 {
+        s.push(banner("warn", "No publisher key is registered, so pushed manifests cannot be verified and nothing can be published."))
+    }
+    if builds.len() == 0 {
+        s.push("<section class='tray'><div class='card og-empty'><p class='t-title'>No builds yet</p><p class='muted'>Push one with <span class='mono'>og push</span>. It appears here once uploaded.</p></div></section>")
+    }
+    for b in builds {
+        let state: str = if b.published { badge("active", "Live") } else { badge("queued", "Uploaded") }
+        s.push("<section class='tray'><div class='tray__head'><span class='og-pills'><span class='tag'>${esc(b.channel)}</span><span class='mono'>${esc(b.version)}</span></span>${state}</div><div class='card og-kv'>")
+        s.push("<div class='muted'>Uploaded</div><div class='mono'>${esc(b.uploaded)}</div><div class='muted'>Size</div><div class='mono'>${size_h(b.size_bytes)}</div>")
+        s.push("<div class='muted'>Executables (binfmt)</div><div class='mono'>${esc(b.binfmt)}</div><div class='muted'>Manifest signature</div><div>${signature_badge(b.signature)}</div><div class='muted'>Malware scan</div><div>${scan_badge(b.scan)}</div>")
+        if b.changelog.len() > 0 { s.push("<div class='muted'>Changelog</div><div>${esc(b.changelog)}</div>") }
+        s.push("</div>")
+        if !b.published {
+            let ready: bool = b.signature == "verified" && b.scan == "clean"
+            let off: str = if ready { "" } else { " disabled" }
+            let verb: str = if b.channel == "main" { "Publish" } else { "Publish to ${esc(b.channel)}" }
+            s.push("<form class='card form' action='${here}/publish' method='post'><input type='hidden' name='channel' value='${esc(b.channel)}'><input type='hidden' name='version' value='${esc(b.version)}'>")
+            s.push("<div class='form__row'><label class='label'>Changelog<textarea class='textarea' name='changelog' required maxlength='4000'${off}></textarea></label></div>")
+            s.push("<div class='og-split'><button class='btn btn--primary' type='submit'${off}>${verb}</button>")
+            if !ready { s.push("<span class='help'>Publishing unlocks when the manifest signature is verified and the scan is clean.</span>") }
+            s.push("</div></form>")
+        }
+        s.push("</section>")
+    }
+    dev_shell(ctx, req, g, "/builds", "Builds and channels", "Builds uploaded with <span class='mono'>og push</span>, by channel.", s)
+}
+
+pub fn dev_publish_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+    let here: str = "/dev/g/${enc(slug)}/builds"
+    if ctx.user is .None { return need_login(here) }
+    let form: Vec<(str, str)> = form_of(req)
+    Backend.dev_publish(ctx.token, slug, field(form, "channel"), field(form, "version"), field(form, "changelog")) catch {
+        ApiError { message, .. } => return redirect_note(here, "err", message)
+    }
+    redirect_note(here, "ok", "Build published.")
+}
+
+/// `/dev/g/{slug}/key`: register or rotate the ML-DSA-65 public key.
+pub fn dev_key_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+    let here: str = "/dev/g/${enc(slug)}/key"
+    if ctx.user is .None { return need_login(here) }
+    let g: Game = dev_game(ctx, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let has: bool = g.publisher_key.len() > 0
+    let s: str = "<section class='tray'><div class='tray__head'>${eyebrow("info", "Current key")}"
+    if has {
+        s.push("${badge("active", "Registered")}</div><div class='card og-stack'><pre class='og-pre'>${esc(g.publisher_key)}</pre><span class='help'>Public key only. Manifests pushed with <span class='mono'>og push</span> must be signed by the matching private key, which never leaves your machine.</span></div>")
+    } else {
+        s.push("${badge("pending", "Missing")}</div><div class='card og-empty'><p class='t-title'>No publisher key</p><p class='muted'>Register one before pushing builds.</p></div>")
+    }
+    let heading: str = if has { "Rotate key" } else { "Register key" }
+    s.push("</section><section class='tray'><div class='tray__head'>${eyebrow("violet", heading)}</div><form class='card form' action='${here}' method='post'>")
+    s.push("<div class='form__row'><label class='label' for='public_key'>ML-DSA-65 public key</label><textarea class='textarea input--mono' id='public_key' name='public_key' required spellcheck='false'></textarea><span class='help'>Paste the public key only. Never paste a private key here.</span></div>")
+    if has {
+        s.push("<label class='check'><input type='checkbox' name='confirm' value='1' required>I understand that builds signed with the old key will stop verifying</label>")
+    }
+    s.push("<div><button class='btn btn--primary' type='submit'>${heading}</button></div></form></section>")
+    dev_shell(ctx, req, g, "/key", "Publisher key", "The key Open Games uses to verify the manifests you push.", s)
+}
+
+/// `POST /dev/g/{slug}/key`: `POST /api/dev/games/{slug}/keys`.
+pub fn dev_key_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+    let here: str = "/dev/g/${enc(slug)}/key"
+    if ctx.user is .None { return need_login(here) }
+    let form: Vec<(str, str)> = form_of(req)
+    let key: str = field(form, "public_key")
+    if key.contains("PRIVATE") {
+        return redirect_note(here, "err", "That looks like a private key. It was not sent or stored. Paste the public key.")
+    }
+    Backend.dev_set_key(ctx.token, slug, key) catch {
+        ApiError { message, .. } => return redirect_note(here, "err", message)
+    }
+    redirect_note(here, "ok", "Publisher key saved.")
+}
+
+/// `/dev/g/{slug}/payments`: pricing model, external checkout and webhook secret.
+pub fn dev_payments_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+    let here: str = "/dev/g/${enc(slug)}/payments"
+    if ctx.user is .None { return need_login(here) }
+    let g: Game = dev_game(ctx, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let free: bool = g.price_cents == 0 && !g.pwyw
+    let paid: bool = g.price_cents > 0 && !g.pwyw
+    let s: str = "<section class='tray'><div class='tray__head'>${eyebrow("info", "Pricing")}<span class='price'>${money(g.price_cents)}</span></div><form class='card form' action='${here}' method='post'><input type='hidden' name='part' value='pricing'>"
+    s.push("<fieldset class='og-fieldset'><legend class='label'>Model</legend><label class='check'><input type='radio' name='model' value='free'${checked(free)}>Free: players claim it</label><label class='check'><input type='radio' name='model' value='pwyw'${checked(g.pwyw)}>Pay what you want: free to claim, with a suggested price</label><label class='check'><input type='radio' name='model' value='paid'${checked(paid)}>Paid: players buy on your checkout page</label></fieldset>")
+    s.push("<div class='form__row'><label class='label' for='price'>Price in US dollars</label><input class='input input--mono' id='price' name='price' inputmode='decimal' value='${money_field(g.price_cents)}'><span class='help'>Used for Paid, and as the suggestion for Pay what you want.</span></div><div><button class='btn btn--primary' type='submit'>Save pricing</button></div></form></section>")
+    let secret: str = if g.webhook_secret_set { badge("active", "Secret set") } else { badge("pending", "No secret") }
+    s.push("<section class='tray'><div class='tray__head'>${eyebrow("violet", "External checkout")}${secret}</div><form class='card form' action='${here}' method='post'><input type='hidden' name='part' value='checkout'>")
+    s.push("<div class='form__row'><label class='label' for='url_template'>Checkout URL template</label><input class='input input--mono' id='url_template' name='url_template' type='url' value='${esc(g.checkout_url_template)}' placeholder='https://pay.example.com/buy?intent={intent}'><span class='help'>Players are sent here to pay. <span class='mono'>{intent}</span> is replaced with the checkout intent.</span></div>")
+    s.push("<div class='form__row'><label class='label' for='secret'>Webhook signing secret</label><input class='input input--mono' id='secret' name='secret' type='password' autocomplete='off'><span class='help'>Leave empty to keep the current secret. It is never shown again after saving.</span></div><div><button class='btn btn--primary' type='submit'>Save checkout</button></div></form></section>")
+    dev_shell(ctx, req, g, "/payments", "Payments", "Open Games never takes card details. Paid games use your own checkout and a signed webhook.", s)
+}
+
+pub fn dev_payments_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+    let here: str = "/dev/g/${enc(slug)}/payments"
+    if ctx.user is .None { return need_login(here) }
+    let form: Vec<(str, str)> = form_of(req)
+    if field(form, "part") == "checkout" {
+        Backend.dev_set_webhook(ctx.token, slug, field(form, "url_template"), field(form, "secret")) catch {
+            ApiError { message, .. } => return redirect_note(here, "err", message)
+        }
+        return redirect_note(here, "ok", "Checkout settings saved.")
+    }
+    let g: Game = dev_game(ctx, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let model: str = field(form, "model")
+    let .Some(cents) = parse_money(field(form, "price")) else {
+        return redirect_note(here, "err", "Enter the price as a number, such as 12.99.")
+    }
+    if model == "paid" && cents == 0 { return redirect_note(here, "err", "A paid game needs a price above zero.") }
+    g.pwyw = model == "pwyw"
+    g.price_cents = if model == "free" { 0 } else { cents }
+    Backend.dev_save_game(ctx.token, g, false) catch {
+        ApiError { message, .. } => return redirect_note(here, "err", message)
+    }
+    redirect_note(here, "ok", "Pricing saved.")
+}
+
+/// `/dev/g/{slug}/keys`: batches of single-use redeem keys.
+pub fn dev_keys_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+    let here: str = "/dev/g/${enc(slug)}/keys"
+    if ctx.user is .None { return need_login(here) }
+    let g: Game = dev_game(ctx, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let batches: Vec<KeyBatch> = Backend.dev_key_batches(ctx.token, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let s: str = "<section class='tray'><div class='tray__head'>${eyebrow("info", "Batches")}<span class='mono muted'>${batches.len()}</span></div>"
+    if batches.len() == 0 {
+        s.push("<div class='card og-empty'><p class='t-title'>No key batches</p><p class='muted'>Generate a batch to hand out or sell keys elsewhere.</p></div>")
+    }
+    for b in batches {
+        let state: str = if b.revoked { badge("revoked", "Revoked") } else if b.redeemed >= b.count { badge("queued", "All used") } else { badge("active", "Active") }
+        s.push("<div class='row'><div class='row__main'><div class='mono'>Batch ${b.id}</div><div class='mono muted t-caption'>${b.redeemed} of ${b.count} redeemed · ${esc(b.created)}</div></div>${state}<a class='btn' href='${here}/export?batch=${b.id}'>Export CSV</a>")
+        if !b.revoked {
+            s.push("<form class='og-inline' action='${here}/revoke' method='post'><input type='hidden' name='batch' value='${b.id}'><label class='check t-small'><input type='checkbox' name='confirm' value='1' required>Unused keys stop working</label><button class='btn' type='submit'>Revoke</button></form>")
+        }
+        s.push("</div>")
+    }
+    s.push("</section><section class='tray og-narrow'><div class='tray__head'>${eyebrow("violet", "Generate a batch")}</div><form class='card form' action='${here}' method='post'><div class='form__row'><label class='label' for='count'>Number of keys</label><input class='input input--mono' id='count' name='count' type='number' min='1' max='500' value='25' required></div><div><button class='btn btn--primary' type='submit'>Generate</button></div></form></section>")
+    dev_shell(ctx, req, g, "/keys", "Redeem keys", "Single-use keys. Each one adds the game to one player's library.", s)
+}
+
+pub fn dev_keys_create_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+    let here: str = "/dev/g/${enc(slug)}/keys"
+    if ctx.user is .None { return need_login(here) }
+    let form: Vec<(str, str)> = form_of(req)
+    let count: u64 = std.num.parse_u64(field(form, "count").trim()) ?? 0
+    let batch: KeyBatch = Backend.dev_create_keys(ctx.token, slug, count) catch {
+        ApiError { message, .. } => return redirect_note(here, "err", message)
+    }
+    redirect_note(here, "ok", "Generated ${batch.count} keys. Export the batch to see them.")
+}
+
+pub fn dev_keys_revoke_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+    let here: str = "/dev/g/${enc(slug)}/keys"
+    if ctx.user is .None { return need_login(here) }
+    let form: Vec<(str, str)> = form_of(req)
+    if field(form, "confirm") != "1" { return redirect_note(here, "err", "Tick the box to confirm the revoke.") }
+    let batch: u64 = std.num.parse_u64(field(form, "batch")) ?? 0
+    Backend.dev_revoke_batch(ctx.token, slug, batch) catch {
+        ApiError { message, .. } => return redirect_note(here, "err", message)
+    }
+    redirect_note(here, "ok", "Batch revoked.")
+}
+
+/// `GET /dev/g/{slug}/keys/export?batch=N`: the batch's keys as a CSV download.
+pub fn dev_keys_export(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+    if ctx.user is .None { return need_login("/dev/g/${enc(slug)}/keys") }
+    let batch: u64 = std.num.parse_u64(query(req, "batch")) ?? 0
+    let keys: Vec<str> = Backend.dev_export_keys(ctx.token, slug, batch) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let csv: str = "key\r\n"
+    for k in keys {
+        // Keys are generated by the server; anything outside the key alphabet is dropped so a
+        // spreadsheet cannot read a cell as a formula.
+        let clean: str = ""
+        for i in 0..k.len() {
+            let b: u8 = k.byte(i)
+            let ok: bool = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-'
+            if ok { clean.push(k[i..i + 1]) }
+        }
+        csv.push(clean)
+        csv.push("\r\n")
+    }
+    http.Response.text(200, move csv)
+        .with_content_type("text/csv; charset=utf-8")
+        .with_header("Content-Disposition", "attachment; filename=redeem-keys-${batch}.csv")
+        .with_header("Cache-Control", "no-store")
+}
+
+/// `/dev/g/{slug}/webhooks`: the payment webhook delivery log.
+pub fn dev_webhooks_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+    let here: str = "/dev/g/${enc(slug)}/webhooks"
+    if ctx.user is .None { return need_login(here) }
+    let g: Game = dev_game(ctx, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let log: Vec<WebhookDelivery> = Backend.dev_deliveries(ctx.token, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let s: str = "<section class='tray'><div class='tray__head'>${eyebrow("info", "Delivery log")}<span class='mono muted'>${log.len()}</span></div>"
+    if log.len() == 0 {
+        s.push("<div class='card og-empty'><p class='muted'>No webhook deliveries yet.</p></div>")
+    } else {
+        s.push("<div class='card card--flush'><div class='table-wrap'><table class='table'><thead><tr><th>Time</th><th>Event</th><th>Status</th><th>Result</th></tr></thead><tbody>")
+        for w in log {
+            let result: str = if w.status >= 200 && w.status < 300 { badge("active", "Accepted") } else { badge("failed", "Rejected") }
+            s.push("<tr><td class='mono'>${esc(w.at)}</td><td class='mono'>${esc(w.event)}</td><td class='num'>${w.status}</td><td>${result}</td></tr>")
+        }
+        s.push("</tbody></table></div></div>")
+    }
+    s.push("</section>")
+    dev_shell(ctx, req, g, "/webhooks", "Webhooks", "Payment confirmations your checkout sent to Open Games, newest last.", s)
+}
+
+/// `/dev/g/{slug}/discord`: server, owner role and release-notes webhook.
+pub fn dev_discord_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+    let here: str = "/dev/g/${enc(slug)}/discord"
+    if ctx.user is .None { return need_login(here) }
+    let g: Game = dev_game(ctx, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let s: str = "<section class='tray og-narrow'><form class='card form' action='${here}' method='post'>"
+    s.push("<div class='form__row'><label class='label' for='server_id'>Discord server ID</label><input class='input input--mono' id='server_id' name='server_id' inputmode='numeric' pattern='[0-9]{17,20}' value='${esc(g.discord_server_id)}'></div>")
+    s.push("<div class='form__row'><label class='label' for='role_id'>Owner role ID</label><input class='input input--mono' id='role_id' name='role_id' inputmode='numeric' pattern='[0-9]{17,20}' value='${esc(g.discord_owner_role_id)}'><span class='help'>Players who own the game get this role when they sync.</span></div>")
+    s.push("<div class='form__row'><label class='label' for='release_webhook'>Release notes webhook URL</label><input class='input input--mono' id='release_webhook' name='release_webhook' type='url' value='${esc(g.discord_release_webhook)}' placeholder='https://discord.com/api/webhooks/...'><span class='help'>Changelogs are posted here when a build is published.</span></div>")
+    s.push("<div><button class='btn btn--primary' type='submit'>Save Discord settings</button></div></form></section>")
+    dev_shell(ctx, req, g, "/discord", "Discord", "Connect the game to your Discord server.", s)
+}
+
+pub fn dev_discord_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
+    let here: str = "/dev/g/${enc(slug)}/discord"
+    if ctx.user is .None { return need_login(here) }
+    let g: Game = dev_game(ctx, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let form: Vec<(str, str)> = form_of(req)
+    let server: str = field(form, "server_id").trim()
+    let role: str = field(form, "role_id").trim()
+    let hook: str = field(form, "release_webhook").trim()
+    if !valid_discord_id(server) || !valid_discord_id(role) {
+        return redirect_note(here, "err", "Discord IDs are 17 to 20 digits. Copy them with Developer Mode turned on in Discord.")
+    }
+    if !https_or_empty(hook) { return redirect_note(here, "err", "The webhook URL must start with https://.") }
+    g.discord_server_id = server
+    g.discord_owner_role_id = role
+    g.discord_release_webhook = hook
+    Backend.dev_save_game(ctx.token, g, false) catch {
+        ApiError { message, .. } => return redirect_note(here, "err", message)
+    }
+    redirect_note(here, "ok", "Discord settings saved.")
+}
+
+test "parse_money reads dollars and cents" {
+    assert (parse_money("12.99") ?? 0) == 1299
+    assert (parse_money("12") ?? 0) == 1200
+    assert (parse_money("0.5") ?? 0) == 50
+    assert parse_money("12.999").is_none()
+    assert parse_money("abc").is_none()
+    assert parse_money("").is_none()
+}
+
+test "discord ids are digits only" {
+    assert valid_discord_id("")
+    assert valid_discord_id("123456789012345678")
+    assert !valid_discord_id("12345")
+    assert !valid_discord_id("12345678901234567x")
+}
