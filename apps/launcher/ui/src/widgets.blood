@@ -121,10 +121,21 @@ pub fn art(mut v: ui.View<Msg>, key: str, img: ui.ImageId, aspect: f32, ix: u64,
         cover(mut v, key, ix, "", w, h)
     } else {
         let iw: f32 = if est_w > h * aspect { est_w } else { h * aspect }
-        let st = v.style(ui.Style { gradient: .Some(tile_gradient(ix)), radius: 9.0, clip_children: true })
+        let st = v.style(ui.Style { gradient: .Some(tile_gradient(ix)), radius: if h < 36.0 { 6.0 } else { 9.0 }, clip_children: true })
         v.stack(key, ui.Box { w, h: .Fixed(h), style: st }) { mut v =>
             v.image("img", ui.Size { w: iw, h: iw / aspect }, img)
         }
+    }
+}
+
+/// A game's small mark in rows and menus: a thumbnail of its cover `size` high, or the
+/// square gradient tile when it has no cover.
+pub fn game_tile(mut v: ui.View<Msg>, key: str, g: Game, ix: u64, size: f32) {
+    if g.art_plain.is_none() || !(g.art_aspect > 0.0) {
+        tile(mut v, key, ix, size)
+    } else {
+        let w: f32 = size * g.art_aspect
+        art(mut v, key, g.art_plain, g.art_aspect, ix, .Fixed(w), size, w)
     }
 }
 

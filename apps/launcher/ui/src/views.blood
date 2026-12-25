@@ -22,7 +22,7 @@ priv fn game_card(mut v: ui.View<Msg>, i: u64, g: Game, store: bool, offline: bo
     let st = v.style(ui.Style { pad: ui.Insets { left: 6.0, top: 6.0, right: 6.0, bottom: 12.0 }, hover_border: .Some(t.border_strong), ..card_style(t) })
     v.col_ix(i, ui.Box { h: .Fill, gap: 8.0, style: st }) { mut v =>
         v.on_click(Msg.Open(i))
-        art(mut v, "cover", art_wide_of(g, 0), ART_WIDE, i, .Fill, 132.0, content_w(mut v) / 4.0 - 12.0)
+        art(mut v, "cover", g.art_plain, g.art_aspect, i, .Fill, 150.0, content_w(mut v) / 4.0 - 12.0)
         v.col("body", ui.Box { gap: 8.0, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
             txt(mut v, "title", g.title, 14.0, ui.FACE_MEDIUM, t.text)
             txt(mut v, "tags", g.tags, 12.0, ui.FACE_REGULAR, t.text2)
@@ -83,7 +83,7 @@ priv fn lib_tab_of(g: Game) -> u64 {
 priv fn library_row(mut v: ui.View<Msg>, i: u64, g: Game, offline: bool, t: Tok) {
     v.row_ix(i, ui.Box { gap: 12.0, align: .Center, style: v.style(row_style(t)) }) { mut v =>
         v.on_click(Msg.Open(i))
-        tile(mut v, "tile", i, 44.0)
+        game_tile(mut v, "tile", g, i, 44.0)
         v.col("info", ui.Box { gap: 2.0 }) { mut v =>
             txt(mut v, "title", g.title, 14.0, ui.FACE_MEDIUM, t.text)
             txt(mut v, "dev", g.developer, 13.0, ui.FACE_REGULAR, t.text2)
@@ -161,7 +161,7 @@ priv fn active_card(mut v: ui.View<Msg>, i: u64, g: Game, e: Engine, w: f32, t: 
     let done = g.size_mb * g.progress / 1000
     v.col("active", ui.Box { gap: 12.0, style: v.style(card_style(t)) }) { mut v =>
         v.row("top", ui.Box { gap: 12.0, align: .Center }) { mut v =>
-            tile(mut v, "tile", i, 44.0)
+            game_tile(mut v, "tile", g, i, 44.0)
             v.col("info", ui.Box { gap: 2.0 }) { mut v =>
                 txt(mut v, "title", g.title, 16.0, ui.FACE_MEDIUM, t.text)
                 txt(mut v, "sub", if g.paused { "Paused" } else { "Downloading v${g.version} · ${g.channel}" }, 13.0, ui.FACE_REGULAR, t.text2)
@@ -226,7 +226,7 @@ pub fn draw_downloads(s: State, t: Tok, mut v: ui.View<Msg>) {
                 for i in 0..e.games.len() {
                     if e.games[i].owned && e.games[i].state is .Verifying {
                         v.row_ix(i, ui.Box { gap: 10.0, align: .Center, style: v.style(row_style(t)) }) { mut v =>
-                            tile(mut v, "tile", i, 24.0)
+                            game_tile(mut v, "tile", e.games[i], i, 24.0)
                             txt(mut v, "title", e.games[i].title, 14.0, ui.FACE_MEDIUM, t.text)
                             state_badge(mut v, "state", .Verifying, t)
                             v.space()
@@ -248,7 +248,7 @@ pub fn draw_downloads(s: State, t: Tok, mut v: ui.View<Msg>) {
                     let g = e.games[i]
                     v.row_ix(i, ui.Box { gap: 10.0, align: .Center, style: v.style(row_style(t)) }) { mut v =>
                         txt(mut v, "n", "${n + 1}", 13.0, ui.FACE_TABULAR_MONO, t.text3)
-                        tile(mut v, "tile", i, 24.0)
+                        game_tile(mut v, "tile", g, i, 24.0)
                         txt(mut v, "title", g.title, 14.0, ui.FACE_MEDIUM, t.text)
                         if g.paused { tag(mut v, "paused", "Paused", t) }
                         v.space()

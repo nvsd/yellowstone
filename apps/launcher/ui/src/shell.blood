@@ -96,7 +96,7 @@ priv fn action_sheet(s: State, t: Tok, mut v: ui.View<Msg>) {
     let g = s.eng.games[i]
     v.col("sheet", ui.Box { w: .Fixed(300.0), gap: 6.0, style: v.style(ui.Style { shadow_blur: 40.0, shadow_dy: 16.0, shadow_alpha: 0.16, ..tray_style(t) }) }) { mut v =>
         v.row("head", ui.Box { h: .Fixed(40.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { mut v =>
-            tile(mut v, "tile", i, 24.0)
+            game_tile(mut v, "tile", g, i, 24.0)
             txt(mut v, "t", g.title, 14.0, ui.FACE_MEDIUM, t.text)
             v.space()
             icon_button(mut v, "close", .Close, true, t, Msg.CloseLayer)

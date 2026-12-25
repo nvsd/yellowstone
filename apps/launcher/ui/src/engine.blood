@@ -75,10 +75,9 @@ pub struct Game {
     /// The listing's images as https addresses: the cover first, then screenshots.
     media: Vec<str> = []
     /// Uploaded art, none until `load_art` ran: the cover as it is, its width over height,
-    /// the cover cut for the featured card, and the wide cuts of the cover and screenshots.
+    /// and the wide cuts of the cover and screenshots for the screenshot viewer.
     art_plain: ui.ImageId = ui.ImageId.none()
     art_aspect: f32 = 0.0
-    art_tall: ui.ImageId = ui.ImageId.none()
     art_wide: Vec<ui.ImageId> = []
     /// The game's Discord invite, "" when the developer set none.
     discord_invite: str = ""

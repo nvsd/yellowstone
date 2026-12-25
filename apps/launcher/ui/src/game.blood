@@ -41,7 +41,7 @@ priv fn licence(g: Game) -> str { if g.drm_free { "DRM-free" } else { "Platform 
 
 priv fn shot_viewer(mut v: ui.View<Msg>, s: State, i: u64, t: Tok) {
     v.col("shots", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
-        art(mut v, "big", art_wide_of(s.eng.games[i], s.shot), ART_WIDE, i + s.shot * 3, .Fill, 340.0, content_w(mut v) - 352.0)
+        art(mut v, "big", art_wide_of(s.eng.games[i], s.shot), ART_WIDE, i + s.shot * 3, .Fill, 420.0, content_w(mut v) - 352.0)
         v.row("strip", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             for k in 0..SHOTS {
                 let on_now = k == s.shot

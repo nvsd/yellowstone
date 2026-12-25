@@ -16,7 +16,7 @@ priv fn progress_row(mut v: ui.View<Msg>, i: u64, g: Game, e: Engine, w: f32, t:
     let active = g.state is .Downloading
     v.col_ix(i, ui.Box { gap: 10.0, style: v.style(ui.Style { pad: ui.Insets.all(12.0), ..card_style(t) }) }) { mut v =>
         v.row("top", ui.Box { gap: 10.0, align: .Center }) { mut v =>
-            tile(mut v, "tile", i, 24.0)
+            game_tile(mut v, "tile", g, i, 24.0)
             txt(mut v, "title", g.title, 14.0, ui.FACE_MEDIUM, t.text)
             state_badge(mut v, "state", g.state, t)
             v.space()
@@ -230,7 +230,7 @@ pub fn draw_home(s: State, t: Tok, mut v: ui.View<Msg>) {
                     let g = e.games[i]
                     v.row_ix(i, ui.Box { gap: 10.0, align: .Center, style: v.style(row_style(t)) }) { mut v =>
                         v.on_click(Msg.Open(i))
-                        tile(mut v, "tile", i, 24.0)
+                        game_tile(mut v, "tile", g, i, 24.0)
                         v.col("c", ui.Box { gap: 2.0 }) { mut v =>
                             v.row("h", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                                 txt(mut v, "t", g.title, 14.0, ui.FACE_MEDIUM, t.text)

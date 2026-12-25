@@ -4,10 +4,8 @@
 /// gradient cover.
 namespace launcher
 
-/// Width over height of the wide cut, used by grid cards and the screenshot viewer.
-pub const ART_WIDE: f32 = 2.4
-/// Width over height of the featured cut.
-pub const ART_TALL: f32 = 1.25
+/// Width over height of the wide cut, used by the screenshot viewer.
+pub const ART_WIDE: f32 = 2.0
 /// Images read per game: the cover and up to three screenshots.
 priv const ART_PER_GAME: u64 = 4
 /// A window holds 256 images; stop well before that.
@@ -69,7 +67,7 @@ pub fn load_art(mut e: Engine, mut sh: ui.Window, dir: str, online: bool) -> u64
         let media = e.games[gi].media.clone()
         let n_max: u64 = if media.len() < ART_PER_GAME { media.len() } else { ART_PER_GAME }
         for n in 0..n_max {
-            if used + 3 > ART_BUDGET { return used }
+            if used + 2 > ART_BUDGET { return used }
             let bytes = art_bytes(dir, slug, n, media[n], online)
             if bytes.len() == 0 { break }
             let img: image.Image = try { image.decode(bytes.view_of(), image.Caps.default())? } catch { _ => break }
@@ -77,10 +75,9 @@ pub fn load_art(mut e: Engine, mut sh: ui.Window, dir: str, online: bool) -> u64
             if n == 0 {
                 e.games[gi].art_aspect = img.w.to_f32() / img.h.to_f32()
                 e.games[gi].art_plain = sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
-                e.games[gi].art_tall = upload_cut(mut sh, img, 5, 4)
-                used += 2
+                used += 1
             }
-            e.games[gi].art_wide.push(upload_cut(mut sh, img, 12, 5))
+            e.games[gi].art_wide.push(upload_cut(mut sh, img, 2, 1))
             used += 1
         }
     }

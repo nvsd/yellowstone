@@ -134,7 +134,6 @@ pub fn Engine.load(mut e: Engine, base: str, token: str) needs { og_engine.nativ
             if old.slug == games[i].slug && !old.art_plain.is_none() {
                 games[i].art_plain = old.art_plain
                 games[i].art_aspect = old.art_aspect
-                games[i].art_tall = old.art_tall
                 games[i].art_wide = old.art_wide.clone()
             }
         }

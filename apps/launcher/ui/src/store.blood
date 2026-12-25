@@ -114,7 +114,7 @@ priv fn featured_tray(mut v: ui.View<Msg>, s: State, t: Tok) {
             let g = e.games[f]
             v.row("card", ui.Box { h: .Fill, gap: 20.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.all(8.0), ..card_style(t) }) }) { mut v =>
                 v.on_click(Msg.Open(f))
-                art(mut v, "cover", g.art_tall, ART_TALL, f, .Fixed(380.0), 304.0, 380.0)
+                art(mut v, "cover", g.art_plain, g.art_aspect, f, .Fixed(480.0), 275.0, 480.0)
                 v.col("info", ui.Box { gap: 10.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 12.0, bottom: 8.0 } }) { mut v =>
                     txt(mut v, "title", g.title, 28.0, ui.FACE_MEDIUM, t.text)
                     para(mut v, "blurb", g.blurb, 14.0, t.text2)
