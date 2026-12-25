@@ -241,7 +241,7 @@ pub fn run_host_until(cfg: HostRunConfig, running: std.sync.Atomic<bool>) -> u8
         media_streamer_loop(media_sock, shared_state, running, cfg.capture_mode),
         audio_streamer_loop(media_sock, shared_state, running),
         input_and_feedback_loop(input_sock, media_sock, shared_state, running),
-        control_accept_loop(ctrl_listener, identity, trusted_mtx, peers_path, pin, cfg, steam_root, shared_state, running),
+        control_accept_loop(ctrl_listener, identity, trusted_mtx, peers_path, base_dir, pin, cfg, steam_root, shared_state, running),
     }
     let _ = std.sync.Mutex.into_inner(move trusted_mtx)
     let _ = std.sync.Mutex.into_inner(move shared_state)
@@ -327,6 +327,7 @@ priv fn control_accept_loop(
     identity: geyser_core.crypto.DeviceIdentity,
     trusted_mtx: std.sync.Mutex<geyser_core.crypto.TrustedPeerStore>,
     peers_path: str,
+    base_dir: str,
     pin: str,
     cfg: HostRunConfig,
     steam_root: str,
@@ -353,6 +354,7 @@ priv fn control_accept_loop(
                     identity,
                     trusted_mtx,
                     peers_path,
+                    base_dir,
                     pin,
                     cfg,
                     steam_root,
@@ -372,6 +374,7 @@ priv fn handle_client_connection(
     identity: geyser_core.crypto.DeviceIdentity,
     trusted_mtx: std.sync.Mutex<geyser_core.crypto.TrustedPeerStore>,
     peers_path: str,
+    base_dir: str,
     pin: str,
     cfg: HostRunConfig,
     steam_root: str,
@@ -399,7 +402,7 @@ priv fn handle_client_connection(
     try { std.sys.Stdio.write_out("[host] client connected: ${conn.peer_name} (${conn.peer_id})\n")? } catch { std.sys.IoError { .. } => () }
 
     let cache_dir = std.path.join(std.path.join(steam_root, "appcache"), "librarycache")
-    let log_dir = if !cfg.state_dir.is_empty() { std.path.join(cfg.state_dir, "logs") } else { "" }
+    let log_dir = if !base_dir.is_empty() { std.path.join(base_dir, "logs") } else { "" }
     let host_log_path = ""
     let host_latest_path = ""
     let host_live_path = ""
@@ -600,6 +603,16 @@ priv fn handle_client_connection(
                 try { conn.send_msg(cfd, resp)? } catch { _ => break }
             }
         } else if msg.kind == "stop_stream" {
+            flush_host_session_end(
+                host_log_path,
+                host_latest_path,
+                host_live_path,
+                host_sess_start_us,
+                session_id,
+                "client_requested",
+                shared_state,
+            )
+            host_log_path = ""
             stop_active_stream(shared_state)
             let resp = geyser_core.protocol.ControlEnvelope {
                 kind: "stream_stopped"
@@ -628,7 +641,14 @@ priv fn handle_client_connection(
         } else if msg.kind == "resize_window" {
             if msg.display_mode is .Some(dm) {
                 if dm.width >= 320u32 && dm.height >= 240u32 {
-                    let _ = geyser_host.native.HostHal.resize_target_window(dm.width, dm.height)
+                    let rrc = geyser_host.native.HostHal.resize_target_window(dm.width, dm.height)
+                    if !host_log_path.is_empty() {
+                        let now_l = geyser_core.protocol.now_us()
+                        let el_ms = if now_l >= host_sess_start_us { (now_l - host_sess_start_us) / 1000u64 } else { 0u64 }
+                        let rline = "{\"kind\":\"host_resize\",\"elapsed_ms\":${el_ms},\"req_w\":${dm.width},\"req_h\":${dm.height},\"rc\":${rrc}}\n"
+                        geyser_host.native.HostHal.log_write(host_log_path, rline, 0)
+                        geyser_host.native.HostHal.log_write(host_latest_path, rline, 0)
+                    }
                 }
             }
         } else if msg.kind == "request_keyframe" {
@@ -731,9 +751,50 @@ priv fn handle_client_connection(
         }
     }
 
+    flush_host_session_end(
+        host_log_path,
+        host_latest_path,
+        host_live_path,
+        host_sess_start_us,
+        session_id,
+        "client_disconnected",
+        shared_state,
+    )
     stop_active_stream(shared_state)
     geyser_host.native.HostHal.inject_release_all()
     try { std.sys.Stdio.write_out("[host] client disconnected: ${conn.peer_name}\n")? } catch { std.sys.IoError { .. } => () }
+}
+
+priv fn flush_host_session_end(
+    host_log_path: str,
+    host_latest_path: str,
+    host_live_path: str,
+    host_sess_start_us: u64,
+    session_id: u32,
+    reason: str,
+    shared_state: std.sync.Mutex<SharedStreamState>,
+) needs { std.sys.Clock, geyser_host.native.HostHal } {
+    if host_log_path.is_empty() {
+        return
+    }
+    let (f_cnt, br, idr_cli, idr_stat, aud_sent) = shared_state.with { st =>
+        (st.frames_encoded, st.bitrate_kbps, st.idr_client_count, st.idr_static_count, st.audio_pkts_sent)
+    }
+    let wgc_a: [i32; 1] = [0]
+    let proc_a: [i32; 1] = [0]
+    let tpid: [u32; 1] = [0u32]
+    let atrims: [u64; 1] = [0u64]
+    let asilent: [u64; 1] = [0u64]
+    let wfb: [u64; 1] = [0u64]
+    geyser_host.native.HostHal.get_telemetry(mut wgc_a, mut proc_a, mut tpid, mut atrims, mut asilent, mut wfb)
+    let now_l = geyser_core.protocol.now_us()
+    let el_ms = if now_l >= host_sess_start_us { (now_l - host_sess_start_us) / 1000u64 } else { 0u64 }
+    let cap_src = if wgc_a[0] != 0 { "WGC" } else { "DXGI" }
+    let aud_src = if proc_a[0] != 0 { "ProcessTree" } else { "System" }
+    let end_line = "{\"kind\":\"host_session_end\",\"session_id\":${session_id},\"reason\":\"${reason}\",\"duration_ms\":${el_ms},\"frames_encoded\":${f_cnt},\"bitrate_kbps\":${br},\"capture_source\":\"${cap_src}\",\"audio_source\":\"${aud_src}\",\"target_pid\":${tpid[0]},\"idr_client\":${idr_cli},\"idr_static\":${idr_stat},\"audio_pkts_sent\":${aud_sent},\"audio_trims\":${atrims[0]},\"audio_silent_pkts\":${asilent[0]},\"wgc_fallbacks\":${wfb[0]}}\n"
+    geyser_host.native.HostHal.log_write(host_log_path, end_line, 0)
+    geyser_host.native.HostHal.log_write(host_latest_path, end_line, 0)
+    geyser_host.native.HostHal.log_write(host_live_path, end_line, 1)
 }
 
 priv fn stop_active_stream(shared_state: std.sync.Mutex<SharedStreamState>) needs { geyser_host.native.HostHal } {
