@@ -1,0 +1,51 @@
+/// Entry point for the Open Games web client.
+///
+///   OG_WEB_PORT      port to listen on (default 8787, loopback only)
+///   OG_WEB_ASSETS    folder holding tokens.css, icons.css, components.css, site.css (default apps/web/assets)
+///   OG_WEB_SECURE    set to 1 behind HTTPS so the session cookie is marked Secure
+///   OG_API_PUBLIC    public base URL of the API, for direct download links
+///
+/// This build always runs against the MOCK backend (`Backend.Mock`). A backend that
+/// calls the real server over HTTP is the next step; it is not wired here yet.
+namespace og.web
+
+priv fn load_css(dir: str) -> str needs { std.sys.Fs } {
+    let css: str = ""
+    for name in ["tokens.css", "icons.css", "components.css", "site.css"] {
+        css.push(std.sys.Fs.read_text(std.path.join(dir, name)) ?? "")
+        css.push("\n")
+    }
+    css
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let dir: str = std.sys.Env.var("OG_WEB_ASSETS") ?? "apps/web/assets"
+        let port: u64 = std.num.parse_u64(std.sys.Env.var("OG_WEB_PORT") ?? "8787") ?? 8787
+        let cfg: SiteConfig = SiteConfig {
+            css: load_css(dir),
+            secure_cookies: (std.sys.Env.var("OG_WEB_SECURE") ?? "") == "1",
+            mock: true,
+            api_public: std.sys.Env.var("OG_API_PUBLIC") ?? "",
+        }
+        if cfg.css.len() < 100 {
+            std.sys.Stdio.eprintln("warning: no stylesheets found in ${dir}; set OG_WEB_ASSETS")
+        }
+        provide { Backend.Mock, Site(move cfg) } {
+            std.sys.Stdio.eprintln("Open Games web client (MOCK backend) on http://127.0.0.1:${port}")
+            try {
+                http.serve(port.to_u16())?
+                0u8
+            } catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("error: could not serve on port ${port}")
+                    1u8
+                }
+                err => {
+                    std.sys.Stdio.eprintln("error: the route table is invalid")
+                    2u8
+                }
+            }
+        }
+    }
+}

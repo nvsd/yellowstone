@@ -1,0 +1,202 @@
+/// Shared HTML helpers: escaping, formatting, the page shell and small components.
+/// Pages are built as text. Every value that did not come from this source file goes
+/// through `esc` (text and quoted attributes) before it is pushed.
+namespace og.web
+
+pub struct SiteConfig {
+    pub css: str
+    pub secure_cookies: bool = false
+    pub mock: bool = true
+    /// Public base URL of the API for links the browser follows itself (direct downloads).
+    pub api_public: str = ""
+}
+
+/// What a page needs to know about the request's session.
+pub struct Ctx {
+    pub token: str
+    pub user: Option<User>
+    pub mock: bool
+    pub api_public: str
+}
+
+pub fn esc(s: str) -> str {
+    s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace(r#"""#, "&quot;").replace("'", "&#39;")
+}
+
+/// `s` percent-encoded for use as one query value or path segment.
+pub fn enc(s: str) -> str {
+    let out: str = ""
+    std.url.encode_component(mut out, s)
+    out
+}
+
+/// `1299` as `$12.99`; `0` as `Free`.
+pub fn money(cents: u64) -> str {
+    if cents == 0 { return "Free" }
+    let rem: u64 = cents % 100
+    let pad: str = if rem < 10 { "0" } else { "" }
+    "$$${cents / 100}.${pad}${rem}"
+}
+
+/// A byte count as `3.9 GB` or `512 MB`.
+pub fn size_h(bytes: u64) -> str {
+    let mb: u64 = bytes / 1_000_000
+    if mb < 1000 { return "${mb} MB" }
+    "${mb / 1000}.${(mb % 1000) / 100} GB"
+}
+
+/// `s` when it is a plain hex colour, else a neutral fallback. Keeps API text out of CSS.
+pub fn css_hex(s: str) -> str {
+    let n: u64 = s.len()
+    if n != 4 && n != 7 { return "#5B7CF7" }
+    if s.byte(0) != '#' { return "#5B7CF7" }
+    for i in 1..n {
+        let b: u8 = s.byte(i)
+        let ok: bool = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+        if !ok { return "#5B7CF7" }
+    }
+    s.clone()
+}
+
+pub fn art_style(g: Game) -> str {
+    "background:linear-gradient(180deg,${css_hex(g.art_from)},${css_hex(g.art_to)})"
+}
+
+pub fn os_label(os: str) -> str {
+    if os == "windows" { return "Windows" }
+    if os == "macos" { return "macOS" }
+    if os == "linux" { return "Linux" }
+    esc(os)
+}
+
+pub fn drm_label(mode: str) -> str {
+    if mode == "DrmFree" { "DRM-free" } else { "Platform licence" }
+}
+
+pub fn badge(state: str, label: str) -> str {
+    "<span class='badge' data-state='${esc(state)}'><span class='dot'></span>${esc(label)}</span>"
+}
+
+pub fn eyebrow(dot: str, label: str) -> str {
+    "<span class='eyebrow'><span class='dot dot--${dot}'></span>${esc(label)}</span>"
+}
+
+/// An inline status note. `kind` is `ok`, `danger`, `warn` or `info`.
+pub fn banner(kind: str, text: str) -> str {
+    if text.len() == 0 { return "" }
+    "<div class='og-banner' role='status'><span class='dot dot--${kind}'></span><span>${esc(text)}</span></div>"
+}
+
+pub fn html(status: u16, move body: str) -> http.Response {
+    http.Response.text(status, move body)
+        .with_content_type("text/html; charset=utf-8")
+        .with_header("Cache-Control", "no-store")
+        .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("X-Frame-Options", "DENY")
+        .with_header("Referrer-Policy", "same-origin")
+        .with_header("Content-Security-Policy", "default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self' https:; base-uri 'none'; frame-ancestors 'none'")
+}
+
+pub fn redirect(to: str) -> http.Response {
+    http.Response.empty(303).with_header("Location", to).with_header("Cache-Control", "no-store")
+}
+
+/// A redirect to `path` carrying a one-line notice: `kind` is `ok` or `err`.
+pub fn redirect_note(path: str, kind: str, message: str) -> http.Response {
+    let sep: str = if path.contains("?") { "&" } else { "?" }
+    redirect("${path}${sep}${kind}=${enc(message)}")
+}
+
+pub fn query(req: http.Request, key: str) -> str {
+    let q: str = std.bytes.to_str(req.query()) ?? ""
+    try { std.url.query_param(q, key)? } catch {
+        std.NotFound {} => "",
+        std.Malformed { .. } => "",
+    }
+}
+
+pub fn form_of(req: http.Request) -> Vec<(str, str)> {
+    let body: str = std.bytes.to_str(req.body_bytes()) ?? ""
+    http.Form.parse(body)
+}
+
+pub fn field(form: Vec<(str, str)>, key: str) -> str {
+    http.Form.get_cloned(form, key) ?? ""
+}
+
+/// The notice a redirect left in the query string, as a banner.
+pub fn notice(req: http.Request) -> str {
+    let s: str = banner("ok", query(req, "ok"))
+    s.push(banner("danger", query(req, "err")))
+    s
+}
+
+priv fn nav_link(href: str, label: str, current: str) -> str {
+    let on: str = if href == current { " aria-current='page'" } else { "" }
+    "<a class='og-tab' href='${href}'${on}>${label}</a>"
+}
+
+/// The whole document: top bar, then `body` inside the page column.
+/// `section` is `/`, `/library` or `/dev` and marks the current tab. `head` is extra
+/// trusted markup for `<head>` (the checkout page uses it to refresh itself).
+pub fn shell(ctx: Ctx, title: str, section: str, head: str, body: str) -> str {
+    let s: str = "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'>"
+    s.push("<title>${esc(title)} · Open Games</title><link rel='stylesheet' href='/assets/site.css'>${head}</head>")
+    s.push("<body class='ys'><header class='og-top'><a class='og-logo' href='/'><span class='tile'></span>Open Games</a><nav class='og-tabs' aria-label='Sections'>")
+    s.push(nav_link("/", "Store", section))
+    s.push(nav_link("/library", "Library", section))
+    s.push(nav_link("/dev", "Developer", section))
+    s.push("</nav><form class='og-search' action='/' method='get' role='search'><input class='input' type='search' name='q' placeholder='Search games' aria-label='Search games'></form>")
+    s.push("<a class='btn btn--ghost' href='/redeem'>Redeem a key</a>")
+    if ctx.user is .Some(u) {
+        s.push("<a class='btn' href='/settings'>${esc(u.display_name)}</a><form action='/logout' method='post'><button class='btn btn--ghost' type='submit'>Log out</button></form>")
+    } else {
+        s.push("<a class='btn btn--primary' href='/login'>Sign in</a>")
+    }
+    s.push("</header>")
+    if ctx.mock {
+        s.push("<div class='og-mock'>Mock backend: sample data only. Nothing here is purchased, signed or verified.</div>")
+    }
+    s.push("<main class='page'>${body}</main></body></html>")
+    s
+}
+
+pub fn error_page(ctx: Ctx, status: u16, message: str) -> http.Response {
+    let body: str = "<div class='tray og-narrow'><div class='card'><h1 class='t-heading'>Something went wrong</h1><p class='muted'>${esc(message)}</p></div><div class='tray__foot'><span class='mono muted'>${status}</span><a class='btn' href='/'>Back to the store</a></div></div>"
+    html(status, shell(ctx, "Error", "", "", body))
+}
+
+/// Sends signed-out visitors to the sign-in page, remembering where they were going.
+pub fn need_login(next: str) -> http.Response {
+    redirect("/login?next=${enc(next)}")
+}
+
+/// `next` when it is a same-site path, else `/`. Stops sign-in being used as an open redirect.
+pub fn safe_next(next: str) -> str {
+    if next.len() == 0 || next.byte(0) != '/' { return "/" }
+    if next.len() > 1 && (next.byte(1) == '/' || next.byte(1) == '\\') { return "/" }
+    next.clone()
+}
+
+test "esc neutralises markup and quotes" {
+    assert esc(r#"<a href='x'>&""#) == "&lt;a href=&#39;x&#39;&gt;&amp;&quot;"
+}
+
+test "money and sizes read as people expect" {
+    assert money(0) == "Free"
+    assert money(1205) == "$$12.05"
+    assert size_h(512_000_000) == "512 MB"
+    assert size_h(3_900_000_000) == "3.9 GB"
+}
+
+test "css_hex refuses anything that is not a hex colour" {
+    assert css_hex("#1E3A8A") == "#1E3A8A"
+    assert css_hex("red;}body{display:none") == "#5B7CF7"
+}
+
+test "safe_next only allows same-site paths" {
+    assert safe_next("/library") == "/library"
+    assert safe_next("//evil.example") == "/"
+    assert safe_next("https://evil.example") == "/"
+    assert safe_next("") == "/"
+}

@@ -1,0 +1,180 @@
+/// Domain types for the Open Games web client.
+///
+/// STAND-INS: the spec says shared domain types live in `core.blood`, `depot.blood` and
+/// `pqcrypto.blood`. Those files were not available when this was written, so these structs
+/// mirror the fields named in the feature spec. Swap them for the shared types when they land.
+namespace og.web
+
+/// A failed API call: the HTTP status and a message that is safe to show.
+pub struct ApiError {
+    pub status: u16
+    pub message: str
+}
+
+@derive(std.Json)
+pub struct User {
+    pub id: u64
+    pub email: str
+    pub display_name: str
+    pub is_dev: bool
+}
+
+/// A catalogue listing. `drm_mode` is `DrmFree` or `PlatformLicense`.
+@derive(std.Json)
+pub struct Game {
+    pub slug: str
+    pub title: str
+    pub developer: str
+    pub description: str
+    pub tags: Vec<str>
+    pub os: Vec<str>
+    pub drm_mode: str
+    pub price_cents: u64
+    pub pwyw: bool
+    pub download_bytes: u64
+    pub installed_bytes: u64
+    pub latest_version: str
+    pub discord_invite: str
+    pub media: Vec<str>
+    pub art_from: str
+    pub art_to: str
+    pub owner_id: u64
+    pub publisher_key: str
+    pub support_webhook: str
+    pub checkout_url_template: str
+    pub webhook_secret_set: bool
+    pub discord_server_id: str
+    pub discord_owner_role_id: str
+    pub discord_release_webhook: str
+}
+
+@derive(std.Json)
+pub struct Changelog {
+    pub slug: str
+    pub version: str
+    pub channel: str
+    pub date: str
+    pub notes: str
+}
+
+@derive(std.Json)
+pub struct Review {
+    pub slug: str
+    pub user_id: u64
+    pub author: str
+    pub recommend: bool
+    pub body: str
+    pub date: str
+}
+
+/// An owned game. `ticket` is the server-issued ML-DSA-65 signed EntitlementTicket, carried
+/// as opaque text: the web client never verifies or forges it.
+@derive(std.Json)
+pub struct Entitlement {
+    pub slug: str
+    pub title: str
+    pub developer: str
+    pub status: str
+    pub drm_mode: str
+    pub latest_version: str
+    pub ticket: str
+}
+
+/// A Model B checkout intent. `status` is `pending`, `active` or `failed`.
+@derive(std.Json)
+pub struct CheckoutIntent {
+    pub id: str
+    pub slug: str
+    pub status: str
+    pub checkout_url: str
+}
+
+@derive(std.Json)
+pub struct Build {
+    pub slug: str
+    pub channel: str
+    pub version: str
+    pub uploaded: str
+    pub size_bytes: u64
+    pub binfmt: str
+    /// verified, invalid or unchecked, as reported by the server ML-DSA-65 manifest check.
+    pub signature: str
+    pub scan: str
+    pub published: bool
+    pub changelog: str
+}
+
+@derive(std.Json)
+pub struct KeyBatch {
+    pub id: u64
+    pub slug: str
+    pub count: u64
+    pub redeemed: u64
+    pub created: str
+    pub revoked: bool
+}
+
+@derive(std.Json)
+pub struct WebhookDelivery {
+    pub slug: str
+    pub at: str
+    pub event: str
+    pub status: u16
+}
+
+@derive(std.Json)
+pub struct DiscordLink {
+    pub linked: bool
+    pub username: str
+    pub synced: str
+}
+
+/// Storefront filters: `GET /api/games?q=&drm_free=&os=` plus price and tag.
+pub struct GameQuery {
+    pub q: str = ""
+    pub os: str = ""
+    pub drm_free: bool = false
+    pub price: str = ""
+    pub tag: str = ""
+}
+
+/// The API the web client talks to (section 3 of the spec). Every op that acts for a user
+/// takes the session token first.
+pub service Backend {
+    fn health() -> str
+    fn register(email: str, password: str, display_name: str) -> str fails { ApiError }
+    fn login(email: str, password: str) -> str fails { ApiError }
+    fn logout(token: str)
+    fn me(token: str) -> User fails { ApiError }
+    fn games(query: GameQuery) -> Vec<Game> fails { ApiError }
+    fn game(slug: str) -> Game fails { ApiError }
+    fn changelogs(slug: str) -> Vec<Changelog> fails { ApiError }
+    fn reviews(slug: str) -> Vec<Review> fails { ApiError }
+    fn post_review(token: str, slug: str, recommend: bool, body: str) fails { ApiError }
+    fn entitlements(token: str) -> Vec<Entitlement> fails { ApiError }
+    fn claim_free(token: str, slug: str) fails { ApiError }
+    fn redeem(token: str, key: str) -> Entitlement fails { ApiError }
+    fn checkout_intent(token: str, slug: str) -> CheckoutIntent fails { ApiError }
+    fn intent(token: str, id: str) -> CheckoutIntent fails { ApiError }
+    fn discord(token: str) -> DiscordLink fails { ApiError }
+    fn discord_connect_url(token: str) -> str fails { ApiError }
+    fn discord_disconnect(token: str) fails { ApiError }
+    fn discord_sync(token: str) -> str fails { ApiError }
+    fn dev_games(token: str) -> Vec<Game> fails { ApiError }
+    fn dev_save_game(token: str, game: Game, create: bool) fails { ApiError }
+    fn dev_set_key(token: str, slug: str, public_key: str) fails { ApiError }
+    fn dev_set_webhook(token: str, slug: str, url_template: str, secret: str) fails { ApiError }
+    fn dev_builds(token: str, slug: str) -> Vec<Build> fails { ApiError }
+    fn dev_publish(token: str, slug: str, channel: str, version: str, changelog: str) fails { ApiError }
+    fn dev_key_batches(token: str, slug: str) -> Vec<KeyBatch> fails { ApiError }
+    fn dev_create_keys(token: str, slug: str, count: u64) -> KeyBatch fails { ApiError }
+    fn dev_export_keys(token: str, slug: str, batch: u64) -> Vec<str> fails { ApiError }
+    fn dev_revoke_batch(token: str, slug: str, batch: u64) fails { ApiError }
+    fn dev_deliveries(token: str, slug: str) -> Vec<WebhookDelivery> fails { ApiError }
+    /// Mock only: settle a checkout intent the way a developer's payment webhook would.
+    fn mock_settle(id: str, paid: bool) fails { ApiError }
+}
+
+pub fn api_err(status: u16, message: str) -> ApiError {
+    ApiError { status, message: message.clone() }
+}

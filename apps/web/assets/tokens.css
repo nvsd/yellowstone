@@ -1,0 +1,74 @@
+/* Open Games client — design tokens v1 (foundation thread owns this file).
+   Light is default; dark is [data-theme="dark"]. All sizes are px. */
+:root{
+  /* colour: grounds */
+  --bg-canvas:#FAFAFA;      /* window background */
+  --bg-tray:#F6F6F6;        /* outer tray that holds inset cards */
+  --bg-surface:#FFFFFF;     /* cards, popovers, inputs */
+  --bg-sunken:#F1F1F1;      /* segmented track, selected menu row, code strip */
+  --bg-hover:#F5F5F5;       /* row and ghost-button hover */
+  --bg-inverse:#171717;     /* primary button */
+  /* colour: lines */
+  --border-subtle:#EFEFEF;
+  --border:#E8E8E8;
+  --border-strong:#DADADA;
+  /* colour: text (all pass 4.5:1 on canvas, tray and surface) */
+  --text-primary:#141414;
+  --text-secondary:#666666;
+  --text-tertiary:#757575;
+  --text-disabled:#B4B4B4;  /* disabled only, not for readable copy */
+  --text-inverse:#FFFFFF;
+  /* colour: status dots and marks */
+  --ok:#2F7D4F; --warn:#B4531A; --danger:#B42318; --info:#3B6FE0; --violet:#7C5CE0; --idle:#9A9A9A;
+  /* colour: the one vivid action (Play / Stream) */
+  --hero-a:#EE4B9B; --hero-b:#C56BDF;
+  --hero-gradient:linear-gradient(90deg,var(--hero-a),var(--hero-b));
+  --hero-glow:0 8px 18px rgba(0,0,0,.14);
+  /* gradients for avatars and game tiles: pick by hash(id) % 8. Two stops, vertical (180deg) or horizontal (90deg) only: Blood limit */
+  --g1:linear-gradient(180deg,#A77BF3,#FFB36B);
+  --g2:linear-gradient(90deg,#F23DC4,#7FA8F5);
+  --g3:linear-gradient(180deg,#F7B2D9,#D9A0EE);
+  --g4:linear-gradient(90deg,#F5A66B,#8FB4F5);
+  --g5:linear-gradient(180deg,#F8D66B,#8FE0C8);
+  --g6:linear-gradient(180deg,#5B7CF7,#F08BC8);
+  --g7:linear-gradient(90deg,#2FB8A0,#5B9CF7);
+  --g8:linear-gradient(180deg,#F2644B,#F7A64B);
+  /* type */
+  --font-sans:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --font-mono:"Geist Mono","JetBrains Mono",ui-monospace,"Cascadia Mono",Consolas,monospace; /* font-feature-settings:"zero" 1,"tnum" 1 */
+  --fs-label:11px; --lh-label:16px;   /* uppercase, 500, no letter-spacing */
+  --fs-caption:12px; --lh-caption:16px;
+  --fs-small:13px; --lh-small:20px;
+  --fs-body:14px; --lh-body:22px;
+  --fs-title:16px; --lh-title:24px;   /* card titles, 500 */
+  --fs-heading:20px; --lh-heading:28px; /* page section, 500 */
+  --fs-display:28px; --lh-display:36px; /* page title and big numbers */
+  --fw-regular:400; --fw-medium:500;  /* never bolder than 500 */
+  /* space (4-base) */
+  --s-1:2px; --s-2:4px; --s-3:6px; --s-4:8px; --s-5:12px; --s-6:16px; --s-7:20px; --s-8:24px; --s-9:32px; --s-10:40px; --s-11:48px;
+  --tray-pad:6px;           /* gap between tray edge and inset card, and between inset cards */
+  /* radius */
+  --r-chip:6px; --r-control:8px; --r-control-lg:10px; --r-card:12px; --r-tray:16px; --r-pill:999px;
+  /* elevation: one shadow per box (y, blur, alpha), no spread, no colour: Blood limit */
+  --shadow-xs:0 1px 2px rgba(0,0,0,.04);
+  --shadow-sm:0 1px 2px rgba(0,0,0,.06);
+  --shadow-md:0 8px 20px rgba(0,0,0,.5);   /* raised or focused card */
+  --shadow-lg:0 16px 36px rgba(0,0,0,.6); /* popover, dialog */
+  --focus-ring:0 0 0 2px var(--bg-surface),0 0 0 4px #3B6FE0;
+  /* sizes */
+  --h-xs:24px; --h-sm:28px; --h-md:32px; --h-lg:36px; --h-xl:44px;
+  --icon:16px; --icon-stroke:1.5px;
+  --titlebar-h:44px; --sidebar-w:248px; --sidebar-w-collapsed:64px; --friends-w:280px; --content-max:1120px;
+  /* motion */
+  --t-fast:120ms; --t-base:180ms; --ease:cubic-bezier(.2,.8,.2,1);
+}
+[data-theme="dark"]{
+  --bg-canvas:#0E0E0F; --bg-tray:#141415; --bg-surface:#1B1B1D; --bg-sunken:#232326; --bg-hover:#222225; --bg-inverse:#F2F2F2;
+  --border-subtle:#222225; --border:#2A2A2D; --border-strong:#3A3A3E;
+  --text-primary:#F2F2F2; --text-secondary:#A6A6AB; --text-tertiary:#8F8F95; --text-disabled:#55555A; --text-inverse:#141414;
+  --ok:#4CB37A; --warn:#E08A4B; --danger:#EC6A5E; --info:#6F97F2; --violet:#A08BF0; --idle:#6E6E74;
+  --shadow-xs:0 1px 2px rgba(0,0,0,.4); --shadow-sm:0 1px 2px rgba(0,0,0,.5);
+  --shadow-md:0 8px 20px rgba(0,0,0,.5);
+  --shadow-lg:0 16px 36px rgba(0,0,0,.6);
+  --focus-ring:0 0 0 2px var(--bg-surface),0 0 0 4px #6F97F2;
+}
