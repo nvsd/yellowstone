@@ -307,17 +307,20 @@ test "plan manifest shape rejects gaps and unsafe paths" {
     assert !og_engine.plan.manifest_shape_ok(esc)
 }
 
-priv fn store_body(root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+priv fn store_body(root: str) -> bool needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
     {
         // Chunks arrive out of order; the file is built in place.
         og_engine.store.write_chunk(root, "bin/game", 5u64, std.bytes.of_str("WORLD"), true)?
         og_engine.store.write_chunk(root, "bin/game", 0u64, std.bytes.of_str("HELLO"), true)?
         og_engine.store.write_chunk(root, "old.dat", 0u64, std.bytes.of_str("xx"), false)?
         assert std.sys.Fs.read_text("${root}/bin/game")? == "HELLOWORLD"
-        let st = std.sys.Fs.stat("${root}/bin/game")?
-        assert (st.mode & 73u16) != 0u16
-        let st2 = std.sys.Fs.stat("${root}/old.dat")?
-        assert (st2.mode & 73u16) == 0u16
+        if !std.sys.host_is_windows() {
+            // Executable bits only exist on macOS and Linux.
+            let st = std.sys.Fs.stat("${root}/bin/game")?
+            assert (st.mode & 73u16) != 0u16
+            let st2 = std.sys.Fs.stat("${root}/old.dat")?
+            assert (st2.mode & 73u16) == 0u16
+        }
 
         let got = std.bytes.Bytes.new()
         og_engine.store.read_chunk(root, "bin/game", 5u64, 5u64, mut got)?
@@ -355,13 +358,20 @@ test "store streams chunks to disk, resumes state and prunes" {
 }
 
 priv fn test_game(root: str, drm_free: bool) -> og_engine.launch.Game {
-    og_engine.launch.Game { slug: "moss", version: "1.0", install_root: root.clone(), exe: "run.sh", args: [], drm_free, ticket_path: "" }
+    test_game_exe(root, drm_free, "run.sh")
 }
 
-priv fn launch_body(root: str) -> bool needs { std.sys.Fs, std.sys.Process, og_engine.native.Ossl } fails { std.sys.IoError } {
+priv fn test_game_exe(root: str, drm_free: bool, exe: str) -> og_engine.launch.Game {
+    og_engine.launch.Game { slug: "moss", version: "1.0", install_root: root.clone(), exe: exe.clone(), args: [], drm_free, ticket_path: "" }
+}
+
+priv fn launch_body(root: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process, og_engine.native.Ossl } fails { std.sys.IoError } {
     {
-        og_engine.store.write_chunk(root, "run.sh", 0u64, std.bytes.of_str("#!/bin/sh\necho starting\necho bad thing >&2\nexit 7\n"), true)?
-        let ended = try { og_engine.launch.run(test_game(root, true), .None)? } catch {
+        // A tiny game that prints to both streams and exits with code 7.
+        let exe = if std.sys.host_is_windows() { "run.cmd" } else { "run.sh" }
+        let script = if std.sys.host_is_windows() { "@echo off\r\necho starting\r\necho bad thing 1>&2\r\nexit /b 7\r\n" } else { "#!/bin/sh\necho starting\necho bad thing >&2\nexit 7\n" }
+        og_engine.store.write_chunk(root, exe, 0u64, std.bytes.of_str(script), true)?
+        let ended = try { og_engine.launch.run(test_game_exe(root, true, exe), .None)? } catch {
             og_engine.launch.LaunchError.Refused { .. } => { return false }
             og_engine.launch.LaunchError.Spawn { .. } => { return false }
         }
@@ -542,7 +552,9 @@ priv fn e2e_body(tmp: str) -> bool needs { std.sys.Host, og_engine.native.Http, 
     og_engine.queue.enqueue(mut q, "moss", 0u64, 0u64)
     assert try_install(depot, "1.0", pk1, root, data, mut q) == "ok"
     assert std.sys.Fs.read_text("${root}/bin/game")? == "HELLOWORLD"
-    assert (std.sys.Fs.stat("${root}/bin/game")?.mode & 73u16) != 0u16
+    if !std.sys.host_is_windows() {
+        assert (std.sys.Fs.stat("${root}/bin/game")?.mode & 73u16) != 0u16
+    }
     assert q.items[0].state == og_engine.queue.InstallState.Ready
     assert q.items[0].bytes_downloaded == 12u64
     assert !std.sys.Fs.exists("${root}.og-staging")?
