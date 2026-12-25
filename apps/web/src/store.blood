@@ -1,131 +1,6 @@
 /// Storefront pages: browse and search, the game page, redeem and checkout return.
 namespace og.web
 
-priv fn kv(label: str, value: str) -> str {
-    "<div class='muted'>${label}</div><div>${value}</div>"
-}
-
-priv fn entitlement_for(ctx: Ctx, slug: str) -> str needs { Backend } {
-    if ctx.user is .None { return "" }
-    let owned: Vec<Entitlement> = Backend.entitlements(ctx.token) catch {
-        ApiError { .. } => return ""
-    }
-    for e in owned {
-        if e.slug == slug { return e.status.clone() }
-    }
-    ""
-}
-
-/// The purchase tray: Claim, Buy, or Install and Download once owned.
-priv fn purchase_tray(ctx: Ctx, g: Game, status: str) -> str {
-    let slug: str = enc(g.slug)
-    let s: str = "<section class='tray'><div class='tray__head'>"
-    if status == "active" {
-        s.push("${eyebrow("ok", "In your library")}</div><div class='card og-stack'><p class='muted'>You own this game. Install it with the Open Games launcher.</p>")
-        s.push("<a class='btn btn--primary btn--xl btn--block' href='opengames://install/${slug}'>Install</a>")
-        if g.drm_mode == "DrmFree" {
-            if ctx.api_public.len() > 0 {
-                s.push("<a class='btn btn--block' href='${esc(ctx.api_public)}/api/depot/${slug}/main/${enc(g.latest_version)}/manifest'>Download build</a>")
-            } else {
-                s.push("<button class='btn btn--block' disabled title='Direct downloads need a real server'>Download build</button>")
-            }
-        }
-        s.push("</div></section>")
-        return s
-    }
-    if status == "revoked" {
-        s.push("${eyebrow("danger", "Access revoked")}</div><div class='card og-stack'><p class='muted'>Your entitlement for this game was revoked. Contact the developer if you think this is a mistake.</p></div></section>")
-        return s
-    }
-    s.push("${eyebrow("info", "Get this game")}<span class='price'>${money(g.price_cents)}</span></div><div class='card og-stack'>")
-    if g.price_cents == 0 || g.pwyw {
-        s.push("<form action='/g/${slug}/claim' method='post'><button class='btn btn--primary btn--xl btn--block' type='submit'>Claim for free</button></form>")
-        if g.pwyw { s.push("<p class='help'>Pay what you want: claiming is free, and the developer accepts support through their own page.</p>") }
-    }
-    if g.price_cents > 0 {
-        s.push("<form action='/g/${slug}/buy' method='post'><button class='btn btn--primary btn--xl btn--block' type='submit'>Buy for ${money(g.price_cents)}</button></form>")
-        s.push("<p class='help'>Payment happens on the developer's own checkout page. You come back here when it is done.</p>")
-    }
-    if ctx.user is .None { s.push("<p class='help'>You will be asked to sign in first.</p>") }
-    s.push("</div></section>")
-    s
-}
-
-priv fn reviews_block(ctx: Ctx, g: Game, status: str, reviews: Vec<Review>) -> str {
-    let s: str = "<section class='tray'><div class='tray__head'>${eyebrow("violet", "Reviews")}<span class='mono muted'>${reviews.len()}</span></div>"
-    let my_id: u64 = if ctx.user is .Some(u) { u.id } else { 0 }
-    let mine_body: str = ""
-    let mine_recommend: bool = true
-    if reviews.len() == 0 {
-        s.push("<div class='card og-empty'><p class='muted'>No reviews yet.</p></div>")
-    }
-    for r in reviews {
-        if r.user_id == my_id && my_id != 0 {
-            mine_body = r.body.clone()
-            mine_recommend = r.recommend
-        }
-        let verdict: str = if r.recommend { badge("active", "Recommends") } else { badge("failed", "Does not recommend") }
-        s.push("<article class='card og-stack'><div class='og-split'><span class='t-title'>${esc(r.author)}</span>${verdict}</div><p>${esc(r.body)}</p><span class='mono muted t-caption'>${esc(r.date)}</span></article>")
-    }
-    if status == "active" {
-        let heading: str = if mine_body.len() > 0 { "Edit your review" } else { "Write a review" }
-        let yes: str = if mine_recommend { " checked" } else { "" }
-        let no: str = if mine_recommend { "" } else { " checked" }
-        s.push("<form class='card form' action='/g/${enc(g.slug)}/review' method='post'><h2 class='t-title'>${heading}</h2>")
-        s.push("<fieldset class='og-fieldset'><legend class='label'>Would you recommend it?</legend><label class='check'><input type='radio' name='recommend' value='1'${yes}>Recommend</label><label class='check'><input type='radio' name='recommend' value='0'${no}>Don't recommend</label></fieldset>")
-        s.push("<div class='form__row'><label class='label' for='body'>Your review</label><textarea class='textarea' id='body' name='body' required maxlength='4000'>${esc(mine_body)}</textarea></div><div><button class='btn btn--primary' type='submit'>Post review</button></div></form>")
-    } else {
-        s.push("<div class='card'><p class='muted'>Only players who own this game can review it.</p></div>")
-    }
-    s.push("</section>")
-    s
-}
-
-/// `/g/{slug}`.
-pub fn game_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend } {
-    let g: Game = Backend.game(slug) catch {
-        ApiError { status, message } => return error_page(ctx, status, message)
-    }
-    let logs: Vec<Changelog> = Backend.changelogs(slug) catch { ApiError { .. } => [] }
-    let reviews: Vec<Review> = Backend.reviews(slug) catch { ApiError { .. } => [] }
-    let status: str = entitlement_for(ctx, slug)
-    let s: str = notice(req)
-    s.push("<div class='og-two'><div class='og-col'><section class='tray'><div class='card card--flush'><div class='cover og-shot' style='${art_style(g)}'><span class='cover__title'>${esc(g.title)}</span></div></div><div class='og-shots'>")
-    for m in g.media {
-        s.push("<div class='card og-thumb' style='${art_style(g)}'><span>${esc(m)}</span></div>")
-    }
-    s.push("</div></section><section class='tray'><div class='card og-stack'><h1 class='t-display'>${esc(g.title)}</h1><span class='muted'>${esc(g.developer)}</span><div class='og-pills'>")
-    for t in g.tags {
-        s.push("<a class='tag' href='/?tag=${enc(t)}'>${esc(t)}</a>")
-    }
-    s.push("</div><p>${esc(g.description)}</p></div></section>")
-    s.push("<section class='tray'><div class='tray__head'>${eyebrow("info", "Patch notes")}</div>")
-    if logs.len() == 0 { s.push("<div class='card'><p class='muted'>No patch notes yet.</p></div>") }
-    for c in logs {
-        let latest: str = if c.version == g.latest_version && c.channel == "main" { badge("active", "Latest") } else { "" }
-        s.push("<article class='card og-stack'><div class='og-split'><span class='mono'>${esc(c.version)}</span><span class='og-pills'>${latest}<span class='tag'>${esc(c.channel)}</span><span class='mono muted'>${esc(c.date)}</span></span></div><p>${esc(c.notes)}</p></article>")
-    }
-    s.push("</section>${reviews_block(ctx, g, status, reviews)}</div><aside class='og-col'>${purchase_tray(ctx, g, status)}")
-    let os_list: str = ""
-    for os in g.os {
-        if os_list.len() > 0 { os_list.push(", ") }
-        os_list.push(os_label(os))
-    }
-    s.push("<section class='tray'><div class='tray__head'>${eyebrow("violet", "Details")}</div><div class='card og-kv'>")
-    s.push(kv("Developer", esc(g.developer)))
-    s.push(kv("Runs on", os_list))
-    s.push(kv("Download", "<span class='mono'>${size_h(g.download_bytes)}</span>"))
-    s.push(kv("Installed", "<span class='mono'>${size_h(g.installed_bytes)}</span>"))
-    s.push(kv("DRM", drm_label(g.drm_mode)))
-    s.push(kv("Latest build", "<span class='mono'>${esc(g.latest_version)}</span>"))
-    s.push("</div></section>")
-    if g.discord_invite.starts_with("https://") {
-        s.push("<section class='tray'><div class='tray__head'>${eyebrow("info", "Community")}</div><div class='card og-stack'><p class='muted'>Talk to the developer and other players on Discord.</p><a class='btn btn--block' href='${esc(g.discord_invite)}' rel='noopener noreferrer'>Open Discord invite</a></div></section>")
-    }
-    s.push("</aside></div>")
-    html(200, shell(ctx, g.title, "/", "", s))
-}
-
 /// `POST /g/{slug}/claim`: `POST /api/entitlements/claim-free`.
 pub fn claim_action(ctx: Ctx, slug: str) -> http.Response needs { Backend } {
     let back: str = "/g/${enc(slug)}"
@@ -163,7 +38,7 @@ pub fn review_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response ne
     Backend.post_review(ctx.token, slug, field(form, "recommend") != "0", field(form, "body")) catch {
         ApiError { message, .. } => return redirect_note(back, "err", message)
     }
-    redirect_note(back, "ok", "Your review is posted.")
+    redirect_note(back, "ok", "Your review is saved.")
 }
 
 priv fn step(state: str, label: str) -> str {
