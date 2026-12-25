@@ -151,3 +151,5 @@
 .dp-block{display:block}
 .dp-strip__masked{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 span.btn[aria-disabled]{cursor:not-allowed}
+.dp-mb{margin-bottom:14px}
+.dp-actions:empty{display:none}
