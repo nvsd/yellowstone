@@ -34,6 +34,8 @@ pub enum Msg {
     MoveUp(u64)
     MoveDown(u64)
     FocusSearch
+    AccountMenu
+    LogOut
     LibTab(u64)
     Quit
 }
@@ -52,6 +54,7 @@ pub struct State {
     redeem_key: str = ""
     redeem_note: str = ""
     menu_open: bool = false
+    account_open: bool = false
     menu_game: u64 = 0
     crash_open: bool = false
     report_sent: bool = false
@@ -65,6 +68,7 @@ pub fn State.new() -> State { State { eng: Engine.demo() } }
 /// with real install, download, verify and launch calls.
 pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     if !(msg is .Menu(_)) { s.menu_open = false }
+    if msg is .Go(_) || msg is .Open(_) { s.account_open = false }
     match msg {
         .Go(p) => s.page = p
         .Open(i) => {
@@ -116,7 +120,11 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.menu_game = i
             s.menu_open = true
         }
+        .AccountMenu => s.account_open = true
+        // Signing out needs the engine's session; the stand-in only closes the menu.
+        .LogOut => s.account_open = false
         .CloseLayer => {
+            s.account_open = false
             s.menu_open = false
             s.crash_open = false
         }
@@ -133,7 +141,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
             s.roles_synced = false
         }
         .SyncRoles => s.roles_synced = s.eng.discord_linked
-        .FocusSearch => cmds.focus(ui.key("root").child("app").child("main").child("bar").child("search").child("q"))
+        .FocusSearch => cmds.focus(ui.key("root").child("app").child("bar").child("search").child("q"))
         .LibTab(i) => s.lib_filter = i
         .MoveUp(i) => s.eng.move_queue(i, true)
         .MoveDown(i) => s.eng.move_queue(i, false)

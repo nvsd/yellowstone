@@ -1,12 +1,14 @@
 /// Entry point for the Open Games web client.
 ///
-///   OG_WEB_PORT      port to listen on (default 8787, loopback only)
-///   OG_WEB_ASSETS    folder holding tokens.css, icons.css, components.css, site.css (default apps/web/assets)
+///   og-web               the site on the in-memory MOCK backend (development default)
+///   og-web --mock-api    the MOCK API SERVER: section 3 endpoints as JSON, sample data
+///
+///   OG_WEB_PORT      port to listen on (default 8787; 8788 for --mock-api), loopback only
+///   OG_API_URL       base URL of a real API, such as http://127.0.0.1:8788. When set, the
+///                    site calls it instead of the mock. Plain http:// only: see remote.blood.
+///   OG_WEB_ASSETS    folder holding tokens.css, icons.css, components.css, site.css
 ///   OG_WEB_SECURE    set to 1 behind HTTPS so the session cookie is marked Secure
 ///   OG_API_PUBLIC    public base URL of the API, for direct download links
-///
-/// This build always runs against the MOCK backend (`Backend.Mock`). A backend that
-/// calls the real server over HTTP is the next step; it is not wired here yet.
 namespace og.web
 
 priv fn load_css(dir: str) -> str needs { std.sys.Fs } {
@@ -18,34 +20,58 @@ priv fn load_css(dir: str) -> str needs { std.sys.Fs } {
     css
 }
 
+priv fn serve_app(port: u64) -> u8 needs { http.App, std.sys.Host } {
+    try {
+        http.serve(port.to_u16())?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("error: could not serve on port ${port}")
+            1u8
+        }
+        err => {
+            std.sys.Stdio.eprintln("error: the route table is invalid")
+            2u8
+        }
+    }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host } {
+        let args: Vec<str> = std.os.args()
+        if args.len() > 0 && args[0] == "--mock-api" {
+            let api_port: u64 = std.num.parse_u64(std.sys.Env.var("OG_WEB_PORT") ?? "8788") ?? 8788
+            return provide { Backend.Mock, MockApi } {
+                std.sys.Stdio.eprintln("Open Games MOCK API server on http://127.0.0.1:${api_port}")
+                serve_app(api_port)
+            }
+        }
         let dir: str = std.sys.Env.var("OG_WEB_ASSETS") ?? "apps/web/assets"
         let port: u64 = std.num.parse_u64(std.sys.Env.var("OG_WEB_PORT") ?? "8787") ?? 8787
+        let api: str = std.sys.Env.var("OG_API_URL") ?? ""
         let cfg: SiteConfig = SiteConfig {
             css: load_css(dir),
             secure_cookies: (std.sys.Env.var("OG_WEB_SECURE") ?? "") == "1",
-            mock: true,
+            mock: api.len() == 0 || (std.sys.Env.var("OG_API_IS_MOCK") ?? "") == "1",
             api_public: std.sys.Env.var("OG_API_PUBLIC") ?? "",
         }
         if cfg.css.len() < 100 {
             std.sys.Stdio.eprintln("warning: no stylesheets found in ${dir}; set OG_WEB_ASSETS")
         }
-        provide { Backend.Mock, Site(move cfg) } {
-            std.sys.Stdio.eprintln("Open Games web client (MOCK backend) on http://127.0.0.1:${port}")
-            try {
-                http.serve(port.to_u16())?
-                0u8
-            } catch {
-                std.sys.IoError { .. } => {
-                    std.sys.Stdio.eprintln("error: could not serve on port ${port}")
-                    1u8
-                }
-                err => {
-                    std.sys.Stdio.eprintln("error: the route table is invalid")
-                    2u8
-                }
+        if api.len() == 0 {
+            return provide { Backend.Mock, Site(move cfg) } {
+                std.sys.Stdio.eprintln("Open Games web client (MOCK backend) on http://127.0.0.1:${port}")
+                serve_app(port)
             }
+        }
+        if !remote_base_ok(api) {
+            std.sys.Stdio.eprintln("error: OG_API_URL must be a plain http:// address with no trailing slash (loopback or private link). HTTPS is refused because Blood's TLS is unaudited.")
+            return 3u8
+        }
+        let fetch: http.ClientFetchConfig = http.ClientFetchConfig { allow_http: true, allow_private_ips: true }
+        provide { http.DnsLookup, http.ClientFetch(fetch), Backend.Remote(move api), Site(move cfg) } {
+            std.sys.Stdio.eprintln("Open Games web client (API over HTTP) on http://127.0.0.1:${port}")
+            serve_app(port)
         }
     }
 }

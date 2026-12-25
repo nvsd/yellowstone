@@ -1,0 +1,199 @@
+/// `Backend.Remote`: the `Backend` that calls a real Open Games server over HTTP.
+///
+/// The session token is sent as `Authorization: Bearer <token>`. JSON bodies are the
+/// shapes in `wire.blood`, which the spec does not define: see `API-GAPS.md`.
+namespace og.web
+
+const UPSTREAM_DOWN: str = "The Open Games server could not be reached. Try again in a moment."
+const UPSTREAM_ODD: str = "The Open Games server sent an answer this site did not understand."
+
+/// Sends one request. `body` is JSON text, or empty for none. Any transport failure is a 502.
+priv fn send(base: str, post: bool, path: str, token: str, body: str) -> http.ClientResponse needs { http.Client } fails { ApiError } {
+    let url: str = "${base}${path}"
+    let resp: http.ClientResponse = try {
+        let req: http.ClientRequest = if post { http.ClientRequest.post(url) } else { http.ClientRequest.get(url) }
+        req = req.with_header("Accept", "application/json")?
+        if token.len() > 0 { req = req.with_bearer(token)? }
+        if post { req = req.with_json_body(if body.len() > 0 { body.clone() } else { "{}" }) }
+        http.Client.execute(req)?
+    } catch {
+        _ => fail api_err(502, UPSTREAM_DOWN)
+    }
+    if resp.status >= 200 && resp.status < 300 { return resp }
+    let text: str = std.text.from_utf8_slice(resp.body.view_of()) ?? ""
+    let message: str = try { std.json.decode<ErrorRes>(text)?.message } catch {
+        _ => "The Open Games server refused the request (${resp.status})."
+    }
+    fail ApiError { status: resp.status, message }
+}
+
+priv fn decode<T: std.Json>(resp: http.ClientResponse) -> T fails { ApiError } {
+    let text: str = std.text.from_utf8_slice(resp.body.view_of()) ?? ""
+    try { std.json.decode<T>(text)? } catch {
+        _ => fail api_err(502, UPSTREAM_ODD)
+    }
+}
+
+priv fn get<T: std.Json>(base: str, path: str, token: str) -> T needs { http.Client } fails { ApiError } {
+    decode<T>(send(base, false, path, token, "")?)?
+}
+
+priv fn post<T: std.Json>(base: str, path: str, token: str, body: str) -> T needs { http.Client } fails { ApiError } {
+    decode<T>(send(base, true, path, token, body)?)?
+}
+
+/// A token is only ever sent upstream when it looks like one: no spaces or control bytes.
+priv fn sane_token(token: str) -> bool {
+    if token.len() == 0 || token.len() > 512 { return false }
+    for i in 0..token.len() {
+        let b: u8 = token.byte(i)
+        if b <= ' ' || b >= 127 { return false }
+    }
+    true
+}
+
+priv fn authed(token: str) -> str fails { ApiError } {
+    if !sane_token(token) { fail api_err(401, "Sign in to continue.") }
+    token.clone()
+}
+
+priv fn keys_call(base: str, token: str, slug: str, req: KeysReq) -> KeysRes needs { http.Client } fails { ApiError } {
+    post<KeysRes>(base, "/api/dev/games/${enc(slug)}/keys", authed(token)?, std.json.encode(req))?
+}
+
+/// True when `base` may be used: plain `http://` only. This app must not open TLS
+/// connections with Blood's unaudited `pkg/tls`, so HTTPS to the API is refused here;
+/// reach the API over loopback or a private link instead.
+pub fn remote_base_ok(base: str) -> bool {
+    base.starts_with("http://") && base.len() > 7 && !base.ends_with("/")
+}
+
+pub layer Backend.Remote(move base: str): Backend needs { http.Client } {
+    fn health() -> str {
+        let r: http.ClientResponse = send(base, false, "/health", "", "") catch {
+            ApiError { message, .. } => return "unreachable: ${message}"
+        }
+        (std.text.from_utf8_slice(r.body.view_of()) ?? "ok").trim()
+    }
+    fn register(email: str, password: str, display_name: str) -> str fails { ApiError } {
+        let body: str = std.json.encode(RegisterReq { email: email.clone(), password: password.clone(), display_name: display_name.clone() })
+        post<SessionRes>(base, "/api/auth/register", "", body)?.token
+    }
+    fn login(email: str, password: str) -> str fails { ApiError } {
+        let body: str = std.json.encode(LoginReq { email: email.clone(), password: password.clone() })
+        post<SessionRes>(base, "/api/auth/login", "", body)?.token
+    }
+    fn logout(token: str) {
+        if !sane_token(token) { return }
+        let _ = send(base, true, "/api/auth/logout", token, "") catch {
+            ApiError { .. } => return
+        }
+    }
+    fn me(token: str) -> User fails { ApiError } {
+        get<User>(base, "/api/auth/me", authed(token)?)?
+    }
+    fn games(query: GameQuery) -> Vec<Game> fails { ApiError } {
+        let drm: str = if query.drm_free { "1" } else { "" }
+        get<Vec<Game>>(base, "/api/games?q=${enc(query.q)}&os=${enc(query.os)}&drm_free=${drm}&price=${enc(query.price)}&tag=${enc(query.tag)}", "")?
+    }
+    fn game(slug: str) -> Game fails { ApiError } {
+        get<GameDetailRes>(base, "/api/games/${enc(slug)}", "")?.game
+    }
+    fn changelogs(slug: str) -> Vec<Changelog> fails { ApiError } {
+        get<GameDetailRes>(base, "/api/games/${enc(slug)}", "")?.changelogs
+    }
+    fn reviews(slug: str) -> Vec<Review> fails { ApiError } {
+        get<Vec<Review>>(base, "/api/games/${enc(slug)}/reviews", "")?
+    }
+    fn post_review(token: str, slug: str, recommend: bool, body: str) fails { ApiError } {
+        let json: str = std.json.encode(ReviewReq { recommend, body: body.clone() })
+        let _ = send(base, true, "/api/games/${enc(slug)}/reviews", authed(token)?, json)?
+    }
+    fn entitlements(token: str) -> Vec<Entitlement> fails { ApiError } {
+        get<Vec<Entitlement>>(base, "/api/me/entitlements", authed(token)?)?
+    }
+    fn claim_free(token: str, slug: str) fails { ApiError } {
+        let _ = send(base, true, "/api/entitlements/claim-free", authed(token)?, std.json.encode(SlugReq { slug: slug.clone() }))?
+    }
+    fn redeem(token: str, key: str) -> Entitlement fails { ApiError } {
+        post<Entitlement>(base, "/api/entitlements/redeem", authed(token)?, std.json.encode(RedeemReq { key: key.clone() }))?
+    }
+    fn checkout_intent(token: str, slug: str) -> CheckoutIntent fails { ApiError } {
+        post<CheckoutIntent>(base, "/api/checkout/intent", authed(token)?, std.json.encode(SlugReq { slug: slug.clone() }))?
+    }
+    fn intent(token: str, id: str) -> CheckoutIntent fails { ApiError } {
+        get<CheckoutIntent>(base, "/api/checkout/intent/${enc(id)}", authed(token)?)?
+    }
+    fn discord(token: str) -> DiscordLink fails { ApiError } {
+        get<DiscordLink>(base, "/api/discord/status", authed(token)?)?
+    }
+    fn discord_connect_url(token: str) -> str fails { ApiError } {
+        get<UrlRes>(base, "/api/discord/connect", authed(token)?)?.url
+    }
+    fn discord_disconnect(token: str) fails { ApiError } {
+        let _ = send(base, true, "/api/discord/disconnect", authed(token)?, "")?
+    }
+    fn discord_sync(token: str) -> str fails { ApiError } {
+        post<MessageRes>(base, "/api/discord/sync-roles", authed(token)?, "")?.message
+    }
+    fn dev_games(token: str) -> Vec<Game> fails { ApiError } {
+        get<Vec<Game>>(base, "/api/dev/games", authed(token)?)?
+    }
+    fn dev_save_game(token: str, game: Game, create: bool) fails { ApiError } {
+        let _ = send(base, true, "/api/games", authed(token)?, std.json.encode(SaveGameReq { game: game.clone(), create }))?
+    }
+    fn dev_set_key(token: str, slug: str, public_key: str) fails { ApiError } {
+        let _ = keys_call(base, token, slug, KeysReq { action: "set_publisher_key", public_key: public_key.clone(), count: 0, batch: 0 })?
+    }
+    fn dev_set_webhook(token: str, slug: str, url_template: str, secret: str) fails { ApiError } {
+        let body: str = std.json.encode(WebhooksReq { action: "configure", url_template: url_template.clone(), secret: secret.clone() })
+        let _ = send(base, true, "/api/dev/games/${enc(slug)}/webhooks", authed(token)?, body)?
+    }
+    fn dev_builds(token: str, slug: str) -> Vec<Build> fails { ApiError } {
+        get<Vec<Build>>(base, "/api/dev/games/${enc(slug)}/builds", authed(token)?)?
+    }
+    fn dev_publish(token: str, slug: str, channel: str, version: str, changelog: str) fails { ApiError } {
+        let body: str = std.json.encode(PublishReq { channel: channel.clone(), version: version.clone(), changelog: changelog.clone() })
+        let _ = send(base, true, "/api/dev/games/${enc(slug)}/builds/publish", authed(token)?, body)?
+    }
+    fn dev_key_batches(token: str, slug: str) -> Vec<KeyBatch> fails { ApiError } {
+        keys_call(base, token, slug, KeysReq { action: "list_batches", public_key: "", count: 0, batch: 0 })?.batches
+    }
+    fn dev_create_keys(token: str, slug: str, count: u64) -> KeyBatch fails { ApiError } {
+        let res: KeysRes = keys_call(base, token, slug, KeysReq { action: "create_batch", public_key: "", count, batch: 0 })?
+        if res.batches.len() == 0 { fail api_err(502, UPSTREAM_ODD) }
+        res.batches[0].clone()
+    }
+    fn dev_export_keys(token: str, slug: str, batch: u64) -> Vec<str> fails { ApiError } {
+        keys_call(base, token, slug, KeysReq { action: "export_batch", public_key: "", count: 0, batch })?.keys
+    }
+    fn dev_revoke_batch(token: str, slug: str, batch: u64) fails { ApiError } {
+        let _ = keys_call(base, token, slug, KeysReq { action: "revoke_batch", public_key: "", count: 0, batch })?
+    }
+    fn dev_deliveries(token: str, slug: str) -> Vec<WebhookDelivery> fails { ApiError } {
+        let body: str = std.json.encode(WebhooksReq { action: "deliveries", url_template: "", secret: "" })
+        post<WebhooksRes>(base, "/api/dev/games/${enc(slug)}/webhooks", authed(token)?, body)?.deliveries
+    }
+    fn mock_settle(id: str, paid: bool) fails { ApiError } {
+        let _ = send(base, true, "/api/mock/settle", "", std.json.encode(SettleReq { id: id.clone(), paid }))?
+    }
+}
+
+test "remote base must be plain http with no trailing slash" {
+    assert remote_base_ok("http://127.0.0.1:8788")
+    assert !remote_base_ok("https://api.example.com")
+    assert !remote_base_ok("http://127.0.0.1:8788/")
+    assert !remote_base_ok("")
+}
+
+test "remote: catalogue and sign-in decode the server's JSON" {
+    provide { http.Client.Stub(.empty()), Backend.Remote("http://api.test") } {
+        http.ClientStubCtrl.on_get("/api/games/nope", 404, r#"{"message":"That game does not exist."}"#)
+        let missing: str = try { Backend.game("nope")?.title } catch { ApiError { message, .. } => message }
+        assert missing == "That game does not exist."
+        http.ClientStubCtrl.on_get("/api/auth/me", 200, r#"{"id":2,"email":"p@example.com","display_name":"P","is_dev":false}"#)
+        assert Backend.me("tok-1")?.display_name == "P"
+        let blank: bool = try { let _ = Backend.me("")?; true } catch { ApiError { .. } => false }
+        assert !blank
+    }
+}

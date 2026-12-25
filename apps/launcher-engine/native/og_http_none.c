@@ -1,5 +1,5 @@
 // Placeholder for platforms where libcurl is not wired into the build yet
-// (macOS, Windows). Every request fails as "could not start" (-4).
+// (macOS). Every request fails as "could not start" (-4).
 #include <stdint.h>
 #include <stddef.h>
 

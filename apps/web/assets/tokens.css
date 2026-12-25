@@ -58,7 +58,7 @@
   /* sizes */
   --h-xs:24px; --h-sm:28px; --h-md:32px; --h-lg:36px; --h-xl:44px;
   --icon:16px; --icon-stroke:1.5px;
-  --titlebar-h:44px; --sidebar-w:248px; --sidebar-w-collapsed:64px; --friends-w:280px; --content-max:1120px;
+  --titlebar-h:56px; --content-max:1240px;
   /* motion */
   --t-fast:120ms; --t-base:180ms; --ease:cubic-bezier(.2,.8,.2,1);
 }

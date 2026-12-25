@@ -27,7 +27,7 @@ Plain structs and free functions. The launcher UI polls `queue.Queue` each frame
 ## Still stand-ins or missing
 - `depot.blood`, `core.blood`, `pqcrypto.blood`, `pkg/depot`, `pkg/sdk` are not in this repository. So the signed-manifest format (`install.SignedManifestV1`, marked `1-provisional`), the manifest shape (`plan.Manifest`) and the chunk id (SHA-256 hex) are this engine's own and provisional. DRM (PlatformLicense) builds are refused: `trust.unwrap_drm_key` has no envelope format to follow.
 - Installs work end to end from a local depot folder (`install.Source.LocalDir`), which the tests use. The same path runs over HTTPS (`Source.Https`) but has not been run against a real Open Games server.
-- HTTPS uses libcurl with certificate and host checks on, https only, no automatic redirects (`native/og_http.c`). Linux links the system libcurl; macOS and Windows build a placeholder that fails every request. Concurrent downloads are not wired yet: `http.fetch_chunk` fetches one chunk per call and `api.free_slots` says how many may run.
+- HTTPS uses libcurl with certificate and host checks on, https only, no automatic redirects (`native/og_http.c`). Linux links the system libcurl. Windows uses WinHTTP, the operating system's own TLS (`native/og_http_win.c`), with the same rules. macOS builds a placeholder that fails every request. Concurrent downloads are not wired yet: `http.fetch_chunk` fetches one chunk per call and `api.free_slots` says how many may run.
 - Gamepad and keyboard navigation live in the UI package.
 
 ## Test
