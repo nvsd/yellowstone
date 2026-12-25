@@ -1,0 +1,175 @@
+/// Pages: Home, Store, Game, Library, Downloads, Settings.
+namespace launcher
+
+priv fn action_button(mut v: ui.View<Msg>, key: str, i: u64, g: Game, t: Tok) {
+    let label = if !g.owned { if g.price_cents == 0 { "Claim free" } else { "Buy ${price_text(g.price_cents)}" } } else { g.state.action() }
+    let st = if g.owned && g.state is .Ready { v.style(hero_style(t)) } else if g.owned && (g.state is .Queued || g.state is .Downloading) { v.style(secondary_style(t)) } else { v.style(primary_style(t)) }
+    v.button_styled(key, label, st, Msg.Act(i))
+}
+
+priv fn game_card(mut v: ui.View<Msg>, i: u64, g: Game, t: Tok) {
+    v.col_ix(i, ui.Box { style: v.style(tray_style(t)) }) { mut v =>
+        v.col("card", ui.Box { gap: 10.0, style: v.style(ui.Style { pad: ui.Insets.all(8.0), hover_bg: .Some(t.hover), ..card_style(t) }) }) { mut v =>
+            v.on_click(Msg.Open(i))
+            cover(mut v, "cover", i, g.title, .Fill, 120.0, 8.0)
+            txt(mut v, "title", g.title, 14.0, ui.FACE_MEDIUM, t.text)
+            txt(mut v, "dev", g.developer, 12.0, ui.FACE_REGULAR, t.text2)
+            v.row("meta", ui.Box { align: .Center }) { mut v =>
+                txt(mut v, "price", if g.owned { "Owned" } else { price_text(g.price_cents) }, 12.0, ui.FACE_MONO, t.text)
+                v.space()
+                if g.drm_free { badge(mut v, "drm", "DRM-free", t.ok, t) }
+            }
+        }
+    }
+}
+
+priv fn game_grid(mut v: ui.View<Msg>, key: str, s: State, t: Tok, want_owned: bool, filter: u64) {
+    v.grid(key, ui.Box { gap: 12.0 }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
+        for i in 0..s.eng.games.len() {
+            let g = s.eng.games[i]
+            let hit = s.query.len() == 0 || g.title.contains(s.query) || g.tags.contains(s.query)
+            let pass = match filter {
+                1 => g.price_cents == 0
+                2 => g.price_cents > 0
+                3 => g.drm_free
+                _ => true
+            }
+            if hit && pass && (!want_owned || g.owned) { game_card(mut v, i, g, t) }
+        }
+    }
+}
+
+pub fn draw_home(s: State, t: Tok, mut v: ui.View<Msg>) {
+    txt(mut v, "hello", "Good evening, ${s.eng.user}", 20.0, ui.FACE_MEDIUM, t.text)
+    v.col("continue", ui.Box { style: v.style(tray_style(t)) }) { mut v =>
+        v.row("card", ui.Box { gap: 16.0, align: .Center, style: v.style(card_style(t)) }) { mut v =>
+            let g = s.eng.games[0]
+            cover(mut v, "cover", 0, g.title, .Fixed(180.0), 104.0, 10.0)
+            v.col("info", ui.Box { gap: 6.0 }) { mut v =>
+                eyebrow(mut v, "eb", "CONTINUE PLAYING", t.ok, t)
+                txt(mut v, "title", g.title, 20.0, ui.FACE_MEDIUM, t.text)
+                txt(mut v, "blurb", g.blurb, 13.0, ui.FACE_REGULAR, t.text2)
+                txt(mut v, "hours", "${g.hours_tenths / 10}.${g.hours_tenths % 10} h played", 12.0, ui.FACE_MONO, t.text3)
+            }
+            v.button_styled("play", "Play", v.style(hero_style(t)), Msg.Act(0))
+            v.button_styled("details", "Details", v.style(secondary_style(t)), Msg.Open(0))
+        }
+    }
+    heading(mut v, "h-lib", "Your library", "", t)
+    game_grid(mut v, "owned", s, t, true, 0)
+}
+
+pub fn draw_store(s: State, t: Tok, mut v: ui.View<Msg>) {
+    v.row("head", ui.Box { align: .Center }) { mut v =>
+        txt(mut v, "title", "Store", 20.0, ui.FACE_MEDIUM, t.text)
+        v.space()
+        segmented(mut v, "filter", ["All", "Free", "Paid", "DRM-free"], s.store_filter, 0, t)
+    }
+    game_grid(mut v, "catalog", s, t, false, s.store_filter)
+}
+
+pub fn draw_game(s: State, t: Tok, mut v: ui.View<Msg>) {
+    let i = s.game
+    let g = s.eng.games[i]
+    v.button_styled("back", "Back", v.style(secondary_style(t)), Msg.Back)
+    v.row("top", ui.Box { gap: 24.0 }) { mut v =>
+        v.col("left", ui.Box { gap: 12.0 }) { mut v =>
+            cover(mut v, "cover", i, g.title, .Fill, 280.0, 12.0)
+            txt(mut v, "title", g.title, 28.0, ui.FACE_MEDIUM, t.text)
+            txt(mut v, "dev", "${g.developer}  ·  ${g.tags}", 13.0, ui.FACE_REGULAR, t.text2)
+            txt(mut v, "blurb", g.blurb, 14.0, ui.FACE_REGULAR, t.text)
+        }
+        v.col("buy", ui.Box { w: .Fixed(300.0), style: v.style(tray_style(t)) }) { mut v =>
+            v.col("card", ui.Box { gap: 12.0, style: v.style(card_style(t)) }) { mut v =>
+                txt(mut v, "price", if g.owned { "In your library" } else { price_text(g.price_cents) }, 20.0, ui.FACE_MONO, t.text)
+                action_button(mut v, "act", i, g, t)
+                spec_row(mut v, "size", "Install size", size_text(g.size_mb), t)
+                spec_row(mut v, "ver", "Latest build", g.version, t)
+                spec_row(mut v, "drm", "DRM", if g.drm_free { "DRM-free" } else { "Platform license" }, t)
+                spec_row(mut v, "state", "Status", g.state.label(), t)
+            }
+        }
+    }
+}
+
+priv fn spec_row(mut v: ui.View<Msg>, key: str, label: str, value: str, t: Tok) {
+    v.row(key, ui.Box { align: .Center }) { mut v =>
+        txt(mut v, "l", label, 12.0, ui.FACE_REGULAR, t.text2)
+        v.space()
+        txt(mut v, "v", value, 12.0, ui.FACE_MONO, t.text)
+    }
+}
+
+priv fn library_row(mut v: ui.View<Msg>, i: u64, g: Game, t: Tok) {
+    v.row_ix(i, ui.Box { gap: 12.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.all(10.0), ..card_style(t) }) }) { mut v =>
+        cover(mut v, "cover", i, g.title, .Fixed(64.0), 40.0, 8.0)
+        v.col("info", ui.Box { gap: 2.0 }) { mut v =>
+            txt(mut v, "title", g.title, 14.0, ui.FACE_MEDIUM, t.text)
+            txt(mut v, "meta", "v${g.version}  ·  ${size_text(g.size_mb)}", 12.0, ui.FACE_MONO, t.text3)
+        }
+        badge(mut v, "state", g.state.label(), state_color(g.state, t), t)
+        action_button(mut v, "act", i, g, t)
+    }
+}
+
+pub fn draw_library(s: State, t: Tok, mut v: ui.View<Msg>) {
+    v.row("head", ui.Box { align: .Center }) { mut v =>
+        txt(mut v, "title", "Library", 20.0, ui.FACE_MEDIUM, t.text)
+        v.space()
+        segmented(mut v, "filter", ["All", "Installed", "Not installed"], s.lib_filter, 1, t)
+    }
+    v.col("list", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+        for i in 0..s.eng.games.len() {
+            let g = s.eng.games[i]
+            let installed = !(g.state is .NotInstalled)
+            let pass = s.lib_filter == 0 || (s.lib_filter == 1 && installed) || (s.lib_filter == 2 && !installed)
+            if g.owned && pass { library_row(mut v, i, g, t) }
+        }
+    }
+}
+
+pub fn draw_downloads(s: State, t: Tok, mut v: ui.View<Msg>) {
+    heading(mut v, "head", "Downloads", "${s.eng.speed_kbps / 1000}.${(s.eng.speed_kbps % 1000) / 100} MB/s", t)
+    v.col("list", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+        let any = false
+        for i in 0..s.eng.games.len() {
+            let g = s.eng.games[i]
+            if g.state is .Downloading || g.state is .Queued || g.state is .Verifying {
+                any = true
+                v.row_ix(i, ui.Box { gap: 12.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.all(10.0), ..card_style(t) }) }) { mut v =>
+                    cover(mut v, "cover", i, g.title, .Fixed(64.0), 40.0, 8.0)
+                    v.col("info", ui.Box { gap: 6.0 }) { mut v =>
+                        txt(mut v, "title", g.title, 14.0, ui.FACE_MEDIUM, t.text)
+                        progress(mut v, "bar", g.progress, 320.0, t.info, t)
+                    }
+                    txt(mut v, "pct", "${g.progress / 10}%", 12.0, ui.FACE_MONO, t.text2)
+                    badge(mut v, "state", g.state.label(), state_color(g.state, t), t)
+                    action_button(mut v, "act", i, g, t)
+                }
+            }
+        }
+        if !any { txt(mut v, "empty", "Nothing in the queue", 13.0, ui.FACE_REGULAR, t.text3) }
+    }
+}
+
+pub fn draw_settings(s: State, t: Tok, mut v: ui.View<Msg>) {
+    txt(mut v, "title", "Settings", 20.0, ui.FACE_MEDIUM, t.text)
+    v.col("box", ui.Box { style: v.style(tray_style(t)) }) { mut v =>
+        v.col("card", ui.Box { gap: 14.0, style: v.style(card_style(t)) }) { mut v =>
+            spec_row(mut v, "acct", "Signed in as", s.eng.user, t)
+            spec_row(mut v, "path", "Install library", s.eng.library_path, t)
+            spec_row(mut v, "cap", "Bandwidth cap", if s.eng.bandwidth_cap_kbps == 0 { "Unlimited" } else { "${s.eng.bandwidth_cap_kbps} kB/s" }, t)
+            spec_row(mut v, "discord", "Discord", if s.eng.discord_linked { "Linked" } else { "Not linked" }, t)
+            v.row("offline", ui.Box { align: .Center }) { mut v =>
+                txt(mut v, "l", "Offline mode", 12.0, ui.FACE_REGULAR, t.text2)
+                v.space()
+                v.button_styled("b", if s.eng.offline_mode { "On" } else { "Off" }, v.style(secondary_style(t)), Msg.ToggleOffline)
+            }
+            v.row("theme", ui.Box { align: .Center }) { mut v =>
+                txt(mut v, "l", "Appearance", 12.0, ui.FACE_REGULAR, t.text2)
+                v.space()
+                v.button_styled("b", if s.dark { "Dark" } else { "Light" }, v.style(secondary_style(t)), Msg.ToggleDark)
+            }
+        }
+    }
+}

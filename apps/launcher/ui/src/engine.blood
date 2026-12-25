@@ -1,0 +1,92 @@
+/// The interface the views read. The engine thread replaces `Engine.demo()` with live data
+/// (catalog from the server, depot downloads, entitlements). Views never touch the network.
+namespace launcher
+
+/// Install states from the launcher spec.
+@derive(Copy, Eq)
+pub enum InstallState { NotInstalled, Queued, Downloading, Verifying, UpdateAvailable, Ready, Corrupted }
+
+pub fn InstallState.label(s: InstallState) -> str {
+    match s {
+        .NotInstalled => "Not installed"
+        .Queued => "Queued"
+        .Downloading => "Downloading"
+        .Verifying => "Verifying"
+        .UpdateAvailable => "Update available"
+        .Ready => "Ready"
+        .Corrupted => "Needs repair"
+    }
+}
+
+/// The main action a library row offers in this state.
+pub fn InstallState.action(s: InstallState) -> str {
+    match s {
+        .NotInstalled => "Install"
+        .Queued => "Cancel"
+        .Downloading => "Pause"
+        .Verifying => "Verifying"
+        .UpdateAvailable => "Update"
+        .Ready => "Play"
+        .Corrupted => "Repair"
+    }
+}
+
+pub struct Game {
+    slug: str
+    title: str
+    developer: str
+    blurb: str
+    tags: str
+    price_cents: u64
+    drm_free: bool
+    size_mb: u64
+    version: str
+    owned: bool
+    state: InstallState
+    /// Download progress in thousandths, meaningful while Queued, Downloading or Verifying.
+    progress: u64 = 0
+    hours_tenths: u64 = 0
+}
+
+pub struct Engine {
+    games: Vec<Game>
+    user: str
+    online: bool
+    speed_kbps: u64
+    bandwidth_cap_kbps: u64
+    offline_mode: bool
+    discord_linked: bool
+    library_path: str
+}
+
+priv fn game(slug: str, title: str, developer: str, blurb: str, tags: str, price_cents: u64, drm_free: bool, size_mb: u64, owned: bool, state: InstallState, progress: u64, hours_tenths: u64) -> Game {
+    Game { slug: slug.clone(), title: title.clone(), developer: developer.clone(), blurb: blurb.clone(), tags: tags.clone(), price_cents, drm_free, size_mb, version: "1.4.2", owned, state, progress, hours_tenths }
+}
+
+/// Invented sample catalog so the shell runs before the engine exists.
+pub fn Engine.demo() -> Engine {
+    let games: Vec<Game> = []
+    games.push(game("lanternfall", "Lanternfall", "Mosswork", "A quiet climbing game about carrying light up a drowned mountain.", "Adventure · Atmospheric", 1999, true, 8400, true, .Ready, 0, 412))
+    games.push(game("gridrunner-zero", "Gridrunner Zero", "Hex Harbor", "Arcade racing on tracks you fold while you drive.", "Racing · Arcade", 1499, false, 12300, true, .Downloading, 640, 86))
+    games.push(game("saltwind", "Saltwind", "Tidepool Collective", "Sail, trade and chart an ocean that redraws itself each season.", "Strategy · Sailing", 2499, true, 5200, true, .UpdateAvailable, 0, 1203))
+    games.push(game("paper-kingdoms", "Paper Kingdoms", "Fold & Crease", "Turn-based tactics on a tabletop made of paper.", "Tactics · Turn-based", 0, true, 950, true, .NotInstalled, 0, 0))
+    games.push(game("deep-signal", "Deep Signal", "Northlight Lab", "Co-op survival at the bottom of an alien trench.", "Survival · Co-op", 2999, false, 31000, true, .Queued, 0, 37))
+    games.push(game("orchard-tycoon", "Orchard Tycoon", "Pip Studio", "Grow, graft and sell the strangest fruit in the valley.", "Sim · Cozy", 999, true, 1800, false, .NotInstalled, 0, 0))
+    games.push(game("neon-courier", "Neon Courier", "Late Shift", "Deliver parcels across a city that never loads the same way twice.", "Action · Roguelite", 1799, false, 6700, false, .NotInstalled, 0, 0))
+    games.push(game("hollow-choir", "Hollow Choir", "Vesper Games", "A rhythm dungeon crawler sung in four voices.", "Rhythm · Dungeon", 0, true, 2100, false, .NotInstalled, 0, 0))
+    games.push(game("starloom", "Starloom", "Weft Interactive", "Weave constellations into machines in this open-ended builder.", "Builder · Sandbox", 3499, false, 18400, true, .Corrupted, 0, 264))
+    Engine { games: move games, user: "zack", online: true, speed_kbps: 48200, bandwidth_cap_kbps: 0, offline_mode: false, discord_linked: false, library_path: "%LOCALAPPDATA%\\OpenGames\\library" }
+}
+
+/// "$19.99", or "Free".
+pub fn price_text(cents: u64) -> str {
+    if cents == 0 { return "Free" }
+    let c = cents % 100
+    let pad = if c < 10 { "0" } else { "" }
+    "$$${cents / 100}.${pad}${c}"
+}
+
+/// "8.4 GB" or "950 MB".
+pub fn size_text(mb: u64) -> str {
+    if mb >= 1000 { "${mb / 1000}.${(mb % 1000) / 100} GB" } else { "${mb} MB" }
+}

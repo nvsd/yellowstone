@@ -1,0 +1,78 @@
+/// Window frame: sidebar, titlebar and the page switch.
+namespace launcher
+
+priv fn nav_item(mut v: ui.View<Msg>, key: str, label: str, ic: Icon, page: Page, s: State, t: Tok) {
+    let current = s.page == page
+    let st = if current {
+        v.style(ui.Style { bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), radius: 10.0, pad: ui.Insets.xy(10.0, 0.0), shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.05 })
+    } else {
+        v.style(ui.Style { bg: .Some(t.canvas), hover_bg: .Some(t.hover), radius: 10.0, pad: ui.Insets.xy(10.0, 0.0) })
+    }
+    v.row(key, ui.Box { h: .Fixed(36.0), gap: 10.0, align: .Center, style: st }) { mut v =>
+        v.on_click(Msg.Go(page))
+        icon(mut v, "i", ic, 16.0, if current { t.text } else { t.text2 })
+        txt(mut v, "l", label, 13.0, ui.FACE_MEDIUM, if current { t.text } else { t.text2 })
+    }
+}
+
+priv fn sidebar(s: State, t: Tok, mut v: ui.View<Msg>) {
+    let st = v.style(ui.Style { bg: .Some(t.canvas), pad: ui.Insets.all(12.0) })
+    v.col("side", ui.Box { w: .Fixed(248.0), h: .Fill, gap: 4.0, style: st }) { mut v =>
+        v.row("brand", ui.Box { h: .Fixed(44.0), gap: 10.0, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+            v.rect("mark", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style: v.style(ui.Style { gradient: .Some(tile_gradient(5)), radius: 7.0 }) })
+            txt(mut v, "name", "Open Games", 14.0, ui.FACE_MEDIUM, t.text)
+        }
+        nav_item(mut v, "home", "Home", .Home, .Home, s, t)
+        nav_item(mut v, "store", "Store", .Store, .Store, s, t)
+        nav_item(mut v, "library", "Library", .Library, .Library, s, t)
+        nav_item(mut v, "downloads", "Downloads", .Download, .Downloads, s, t)
+        v.space()
+        v.col("acct", ui.Box { style: v.style(tray_style(t)) }) { mut v =>
+            v.row("row", ui.Box { gap: 10.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.all(10.0), ..card_style(t) }) }) { mut v =>
+                v.rect("av", ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style: v.style(ui.Style { gradient: .Some(tile_gradient(1)), corners: .Capsule }) })
+                txt(mut v, "user", s.eng.user, 13.0, ui.FACE_MEDIUM, t.text)
+                v.space()
+                badge(mut v, "net", if s.eng.offline_mode { "Offline" } else { "Online" }, if s.eng.offline_mode { t.idle } else { t.ok }, t)
+            }
+        }
+        nav_item(mut v, "settings", "Settings", .Settings, .Settings, s, t)
+    }
+}
+
+priv fn titlebar(s: State, t: Tok, mut v: ui.View<Msg>) {
+    v.row("bar", ui.Box { h: .Fixed(44.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
+        let field = v.style(ui.Style { bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), radius: 8.0, color: .Some(t.text), pad: ui.Insets.xy(10.0, 0.0) })
+        icon(mut v, "si", .Search, 16.0, t.text3)
+        v.field("search", "Search games", s.query, ui.FieldSpec { w: .Fixed(360.0), h: .Fixed(32.0), font: .Some(ui.Font.sized(13.0, ui.FACE_REGULAR)), style: field }) { move value => Msg.Search { value: move value } }
+        v.space()
+        let ghost = v.style(ui.Style { bg: .Some(t.surface), hover_bg: .Some(t.hover), border_w: 1.0, border: .Some(t.border), radius: 8.0 })
+        v.row("theme", ui.Box { w: .Fixed(32.0), h: .Fixed(32.0), align: .Center, justify: .Center, style: ghost }) { mut v =>
+            v.on_click(Msg.ToggleDark)
+            icon(mut v, "i", .Sun, 16.0, t.text2)
+        }
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = tok(s.dark)
+    v.key(ui.KeyIn.Char { ch: 49u32 }, ui.Mods { cmd: true }, Msg.Go(.Home))
+    v.key(ui.KeyIn.Char { ch: 50u32 }, ui.Mods { cmd: true }, Msg.Go(.Store))
+    v.key(ui.KeyIn.Char { ch: 51u32 }, ui.Mods { cmd: true }, Msg.Go(.Library))
+    v.key(ui.KeyIn.Char { ch: 52u32 }, ui.Mods { cmd: true }, Msg.Go(.Downloads))
+    v.row("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(t.canvas) }) }) { mut v =>
+        sidebar(s, t, mut v)
+        v.col("main", ui.Box { h: .Fill }) { mut v =>
+            titlebar(s, t, mut v)
+            v.scroll("page", ui.Box { h: .Fill, gap: 24.0, pad: ui.Insets.all(24.0) }) { mut v =>
+                match s.page {
+                    .Home => draw_home(s, t, mut v)
+                    .Store => draw_store(s, t, mut v)
+                    .Library => draw_library(s, t, mut v)
+                    .Downloads => draw_downloads(s, t, mut v)
+                    .Settings => draw_settings(s, t, mut v)
+                    .Game => draw_game(s, t, mut v)
+                }
+            }
+        }
+    }
+}

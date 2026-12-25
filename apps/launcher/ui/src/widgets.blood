@@ -1,0 +1,81 @@
+/// Shared pieces: text, badges, buttons, covers, segmented control, progress.
+namespace launcher
+
+pub fn txt(mut v: ui.View<Msg>, key: str, s: str, pt: f32, face: u8, color: ui.Color) {
+    v.text(key, s, v.style(text_style(pt, face, color)))
+}
+
+/// Small uppercase label with a coloured dot.
+pub fn eyebrow(mut v: ui.View<Msg>, key: str, label: str, dot: ui.Color, t: Tok) {
+    v.row(key, ui.Box { w: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: v.style(ui.Style { bg: .Some(dot), corners: .Capsule }) })
+        txt(mut v, "t", label, 11.0, ui.FACE_MEDIUM, t.text3)
+    }
+}
+
+/// Pill badge with a status dot.
+pub fn badge(mut v: ui.View<Msg>, key: str, label: str, dot: ui.Color, t: Tok) {
+    let st = v.style(ui.Style { bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), corners: .Capsule, pad: ui.Insets.xy(8.0, 3.0) })
+    v.row(key, ui.Box { w: .Hug, gap: 6.0, align: .Center, style: st }) { mut v =>
+        v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: v.style(ui.Style { bg: .Some(dot), corners: .Capsule }) })
+        txt(mut v, "t", label, 12.0, ui.FACE_REGULAR, t.text2)
+    }
+}
+
+pub fn state_color(s: InstallState, t: Tok) -> ui.Color {
+    match s {
+        .Ready => t.ok
+        .Downloading => t.info
+        .Verifying => t.info
+        .Queued => t.idle
+        .UpdateAvailable => t.warn
+        .Corrupted => t.danger
+        .NotInstalled => t.idle
+    }
+}
+
+/// Gradient cover with the game's initial, used until real art is loaded.
+pub fn cover(mut v: ui.View<Msg>, key: str, ix: u64, title: str, w: ui.Sizing, h: f32, radius: f32) {
+    let st = v.style(ui.Style { gradient: .Some(tile_gradient(ix)), radius, pad: ui.Insets.all(10.0) })
+    v.col(key, ui.Box { w, h: .Fixed(h), justify: .End, style: st }) { mut v =>
+        txt(mut v, "i", title[0..1], h * 0.28, ui.FACE_SEMIBOLD, ui.Color.from_rgb(0xFFFFFFu32, 0.92))
+    }
+}
+
+/// Segmented control: sunken track, raised white active tab.
+pub fn segmented(mut v: ui.View<Msg>, key: str, labels: [str], active: u64, which: u64, t: Tok) {
+    let track = v.style(ui.Style { bg: .Some(t.sunken), radius: 10.0, pad: ui.Insets.all(3.0) })
+    let on_st = v.style(ui.Style {
+        bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), radius: 7.0, pad: ui.Insets.xy(12.0, 5.0)
+        shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.06, color: .Some(t.text), font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+    })
+    let off_st = v.style(ui.Style {
+        bg: .Some(t.sunken), hover_bg: .Some(t.hover), radius: 7.0, pad: ui.Insets.xy(12.0, 5.0)
+        color: .Some(t.text2), font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+    })
+    v.row(key, ui.Box { w: .Hug, gap: 2.0, style: track }) { mut v =>
+        for i in 0..labels.len() {
+            let st = if i == active { on_st } else { off_st }
+            let msg = if which == 0 { Msg.StoreFilter(i) } else { Msg.LibFilter(i) }
+            v.button_styled(labels[i], labels[i], st, move msg)
+        }
+    }
+}
+
+/// Thin progress bar, `p` in thousandths.
+pub fn progress(mut v: ui.View<Msg>, key: str, p: u64, w: f32, fill: ui.Color, t: Tok) {
+    let track = v.style(ui.Style { bg: .Some(t.sunken), corners: .Capsule, clip_children: true })
+    v.col(key, ui.Box { w: .Fixed(w), h: .Fixed(6.0), style: track }) { mut v =>
+        v.rect("fill", ui.Box { w: .Fixed(w * p.to_f32() / 1000.0), h: .Fill, style: v.style(ui.Style { bg: .Some(fill), corners: .Capsule }) })
+        v.spring_size()
+    }
+}
+
+/// Section heading with an optional trailing note.
+pub fn heading(mut v: ui.View<Msg>, key: str, title: str, note: str, t: Tok) {
+    v.row(key, ui.Box { align: .Center }) { mut v =>
+        txt(mut v, "t", title, 16.0, ui.FACE_MEDIUM, t.text)
+        v.space()
+        if note.len() > 0 { txt(mut v, "n", note, 12.0, ui.FACE_MONO, t.text3) }
+    }
+}

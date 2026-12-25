@@ -1,0 +1,70 @@
+/// App state, messages and the update function.
+namespace launcher
+
+@derive(Copy, Eq)
+pub enum Page { Home, Store, Library, Downloads, Settings, Game }
+
+pub enum Msg {
+    Go(Page)
+    Open(u64)
+    Back
+    ToggleDark
+    StoreFilter(u64)
+    LibFilter(u64)
+    Act(u64)
+    Search { value: str }
+    ToggleOffline
+    Quit
+}
+
+pub struct State {
+    eng: Engine
+    page: Page = .Home
+    prev: Page = .Home
+    game: u64 = 0
+    dark: bool = false
+    store_filter: u64 = 0
+    lib_filter: u64 = 0
+    query: str = ""
+}
+
+pub fn State.new() -> State { State { eng: Engine.demo() } }
+
+/// The primary action for a game in its current state. The engine thread replaces this
+/// with real install, download, verify and launch calls.
+priv fn act(mut g: Game) {
+    g.state = match g.state {
+        .NotInstalled => .Queued
+        .Queued => .NotInstalled
+        .Downloading => .Queued
+        .Verifying => .Verifying
+        .UpdateAvailable => .Downloading
+        .Ready => .Ready
+        .Corrupted => .Verifying
+    }
+}
+
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Go(p) => s.page = p
+        .Open(i) => {
+            s.prev = s.page
+            s.game = i
+            s.page = .Game
+        }
+        .Back => s.page = s.prev
+        .ToggleDark => s.dark = !s.dark
+        .StoreFilter(i) => s.store_filter = i
+        .LibFilter(i) => s.lib_filter = i
+        .Act(i) => {
+            if i < s.eng.games.len() {
+                if !s.eng.games[i].owned && s.eng.games[i].price_cents == 0 { s.eng.games[i].owned = true }
+                if s.eng.games[i].owned { act(mut s.eng.games[i]) }
+            }
+        }
+        .Search { value } => s.query = move value
+        .ToggleOffline => s.eng.offline_mode = !s.eng.offline_mode
+        .Quit => cmds.quit()
+    }
+    move cmds
+}
