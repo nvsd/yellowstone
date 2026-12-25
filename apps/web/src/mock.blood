@@ -106,6 +106,12 @@ pub fn MockDb.seed() -> MockDb {
         seed_game("sundial-protocol", "Sundial Protocol", "Gnomon Works", "RPG", 5999, "#312E81", "#C026D3", 10, ""),
         seed_game("emberwake", "Emberwake", "Brass Meridian", "Action", 2924, "#18181B", "#DC2626", 11, "A ship that burns its own hull for speed. Outrun the fleet, then find something to rebuild with."),
     ]
+    // Sample discounts so the sale states have something to show.
+    games[0].was_cents = 2999
+    games[2].was_cents = 1999
+    games[4].was_cents = 2499
+    games[9].was_cents = 1999
+    games[11].was_cents = 3899
     let changelogs: Vec<Changelog> = []
     let builds: Vec<Build> = []
     for g in games {
@@ -131,6 +137,12 @@ pub fn MockDb.seed() -> MockDb {
         changelogs,
         reviews: [
             Review { slug: "tidewrights", user_id: 2, author: "Sample Player", recommend: true, body: "The tide timer makes every build decision matter.", date: "2026-12-20" },
+            Review { slug: "tidewrights", user_id: 901, author: "quaywatcher", recommend: true, body: "Four of us shared one harbour for a weekend. Losing the low docks hurt in the best way.", date: "2026-12-14" },
+            Review { slug: "tidewrights", user_id: 902, author: "ninefathoms", recommend: false, body: "Lovely to look at, but the storm seasons come too often for a relaxed game.", date: "2026-12-09" },
+            Review { slug: "saltmarsh-run", user_id: 901, author: "quaywatcher", recommend: true, body: "No fixed track means every lobby is a new race.", date: "2026-12-11" },
+            Review { slug: "glasswing", user_id: 902, author: "ninefathoms", recommend: true, body: "Forty quiet minutes. Worth claiming.", date: "2026-11-30" },
+            Review { slug: "hollow-circuit", user_id: 903, author: "solderjoint", recommend: false, body: "Needs a patch for controller support before I can recommend it.", date: "2026-12-02" },
+            Review { slug: "hollow-circuit", user_id: 901, author: "quaywatcher", recommend: true, body: "Hard, fair and fast.", date: "2026-12-05" },
         ],
         ents: [
             MockEnt { user_id: 2, slug: "tidewrights", status: "active" },
@@ -212,6 +224,21 @@ priv fn m_game_index(d: MockDb, slug: str) -> u64 fails { ApiError } {
     fail api_err(404, "That game does not exist.")
 }
 
+/// `g` with its rating filled in from the reviews on record.
+priv fn m_rated(d: MockDb, g: Game) -> Game {
+    let out: Game = g.clone()
+    let yes: u64 = 0
+    let n: u64 = 0
+    for r in d.reviews {
+        if r.slug != g.slug { continue }
+        n += 1
+        if r.recommend { yes += 1 }
+    }
+    out.review_count = n
+    out.rating = if n == 0 { 0 } else { yes * 100 / n }
+    out
+}
+
 priv fn m_games(d: MockDb, query: GameQuery) -> Vec<Game> {
     let out: Vec<Game> = []
     let needle: str = std.text.ascii_lower_str(query.q.trim())
@@ -225,7 +252,7 @@ priv fn m_games(d: MockDb, query: GameQuery) -> Vec<Game> {
         if query.price == "free" && g.price_cents != 0 { continue }
         if query.price == "paid" && g.price_cents == 0 { continue }
         if query.tag.len() > 0 && !g.tags.contains(query.tag) { continue }
-        out.push(g.clone())
+        out.push(m_rated(d, g))
     }
     out
 }
@@ -515,7 +542,7 @@ pub layer Backend.Mock: Backend {
         std.sync.Shared.with_mutex(db, { d => m_games(d, query) })
     }
     fn game(slug: str) -> Game fails { ApiError } {
-        std.sync.Shared.with_mutex(db, { d => d.games[m_game_index(d, slug)?].clone() })
+        std.sync.Shared.with_mutex(db, { d => m_rated(d, d.games[m_game_index(d, slug)?]) })
     }
     fn changelogs(slug: str) -> Vec<Changelog> fails { ApiError } {
         std.sync.Shared.with_mutex(db, { d =>
@@ -666,7 +693,8 @@ test "mock: only owners of a game can review it" {
         let ok: bool = try { Backend.post_review(token, "emberwake", true, "great")?; true } catch { ApiError { .. } => false }
         assert !ok
         Backend.post_review(token, "tidewrights", false, "changed my mind")?
-        assert Backend.reviews("tidewrights")?.len() == 1
+        // Posting again edits the player's review instead of adding a second one.
+        assert Backend.reviews("tidewrights")?.len() == 3
     }
 }
 

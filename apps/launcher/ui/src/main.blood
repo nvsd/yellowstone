@@ -1,6 +1,6 @@
 /// Open Games launcher entry. `blood run launcher.main` from apps/launcher opens the window.
 /// `--shot out.png [--page N] [--dark]` renders one page offscreen to a PNG and exits
-/// (pages: 0 Home, 1 Store, 2 Library, 3 Downloads, 4 Settings, 5 Game).
+/// (pages: 0 Home, 1 Store, 2 Library, 3 Downloads, 4 Settings, 5 Game, 6 Redeem, 7 Sign in).
 namespace launcher
 
 priv fn page_at(n: u64) -> Page {
@@ -10,11 +10,47 @@ priv fn page_at(n: u64) -> Page {
         3 => .Downloads
         4 => .Settings
         5 => .Game
+        6 => .Redeem
+        7 => .SignIn
         _ => .Home
     }
 }
 
-priv fn shot(path: str, page: u64, dark: bool) -> u8 needs { ui.WindowHost } {
+/// Screenshot variants: `--state empty|offline|loading|paid|free|pending|failed|signedout|register|autherror|badkey|redeemed`.
+pub fn apply_variant(mut s: State, variant: str) {
+    if variant == "empty" { for i in 0..s.eng.games.len() { s.eng.games[i].owned = false } }
+    if variant == "offline" { s.eng.offline_mode = true }
+    if variant == "loading" { s.loading = true }
+    if variant == "signedout" || variant == "register" || variant == "autherror" {
+        s.eng.user = ""
+        if variant == "register" { s.auth_tab = 1 }
+        if variant == "autherror" { s.auth_error = auth_problem(s) }
+    }
+    if variant == "badkey" {
+        s.redeem_key = "ABCDE-FG"
+        s.redeem_state = 1
+        s.redeem_note = "That key is too short. Keys have 15 letters and numbers."
+    }
+    if variant == "redeemed" {
+        s.redeem_key = "ABCDE-FGHIJ-KLMNO"
+        s.redeem_state = 2
+        s.redeem_game = 3
+    }
+    // Game page purchase states, on the first paid game the sample user does not own.
+    if variant == "paid" || variant == "pending" || variant == "failed" || variant == "free" {
+        for i in 0..s.eng.games.len() {
+            let g = s.eng.games[i]
+            if !g.owned && (g.price_cents == 0) == (variant == "free") {
+                s.game = i
+                s.eng.games[i].pending = variant == "pending"
+                s.eng.games[i].checkout_failed = variant == "failed"
+                break
+            }
+        }
+    }
+}
+
+priv fn shot(path: str, page: u64, dark: bool, variant: str) -> u8 needs { ui.WindowHost } {
     let theme = if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
     let sh = ui.Window.open(1280.0, 800.0, "Open Games", theme, ui.SurfaceMode.Headless {})
     if !sh.is_open() { return 2u8 }
@@ -24,6 +60,7 @@ priv fn shot(path: str, page: u64, dark: bool) -> u8 needs { ui.WindowHost } {
     let state = State.new()
     state.dark = dark
     state.page = page_at(page)
+    apply_variant(mut state, variant)
     for _ in 0..3u64 {
         scene.invalidate()
         let kind = scene.step_host_with(state, mut sh, draw)
@@ -33,23 +70,40 @@ priv fn shot(path: str, page: u64, dark: bool) -> u8 needs { ui.WindowHost } {
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.SystemEnv } {
+    provide { ui.WindowHost, std.sys.SystemEnv, og_engine.native.Http } {
         let args = std.os.args()
         let out = ""
         let page: u64 = 0
         let dark = false
+        let variant = ""
+        let server = ""
         for i in 0..args.len() {
             if args[i] == "--dark" { dark = true }
+            if args[i] == "--server" && i + 1 < args.len() { server = args[i + 1].clone() }
             if args[i] == "--shot" && i + 1 < args.len() { out = args[i + 1].clone() }
+            if args[i] == "--state" && i + 1 < args.len() { variant = args[i + 1].clone() }
             if args[i] == "--page" && i + 1 < args.len() { page = std.num.parse_u64(args[i + 1]) ?? 0 }
         }
-        if out.len() > 0 { return shot(out, page, dark) }
+        if out.len() > 0 { return shot(out, page, dark, variant) }
         let sh = ui.Window.open(1280.0, 800.0, "Open Games", ui.tokens.Theme.Light, ui.SurfaceMode.Standard {})
         if !sh.is_open() { return 2u8 }
         defer sh.close()
         let _ = sh.set_min_size(1024.0, 640.0)
         let scene = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
         let state = State.new()
+        if server.len() > 0 {
+            // The token comes from the environment until sign-in exists. It is never logged.
+            let token = std.sys.Env.var("OG_TOKEN") ?? ""
+            try { state.eng.load(server, token)? } catch {
+                e => {
+                    state.eng.games = []
+                    state.eng.q = og_engine.queue.new_queue()
+                    state.eng.online = false
+                    state.eng.server = server.clone()
+                    state.load_error = e.text()
+                }
+            }
+        }
         sh.run_with(mut scene, mut state, 16u64, draw, on)
         0u8
     }

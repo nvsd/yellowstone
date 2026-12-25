@@ -8,7 +8,12 @@ priv fn test_cfg() -> SiteConfig {
 test "public pages answer 200" {
     provide { Backend.Mock, DevApi.Mock, Site(test_cfg()) } {
         assert http.call(.Get, "/").status == 200
-        assert http.call(.Get, "/?q=marsh&os=linux&drm_free=1&price=paid").status == 200
+        assert http.call(.Get, "/?tab=sale&tag=Strategy&f=2").status == 200
+        assert http.call(.Get, "/search?q=marsh&os=linux&drm_free=1&price=paid&sort=price-low").status == 200
+        assert http.call(.Get, "/search?q=no-such-game-anywhere").status == 200
+        let old = http.call(.Get, "/?q=marsh&os=linux")
+        assert old.status == 303
+        assert (old.header("Location") ?? "") == "/search?q=marsh&os=linux"
         assert http.call(.Get, "/g/tidewrights").status == 200
         assert http.call(.Get, "/redeem").status == 200
         assert http.call(.Get, "/login").status == 200

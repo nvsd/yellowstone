@@ -34,7 +34,8 @@ Mock accounts: `player@example.com` / `playerpass` and `dev@example.com` / `deve
 
 | Path | What it does | API call behind it |
 |---|---|---|
-| `/` | Browse and search with filters: query, OS, DRM-free, price, tag | `GET /api/games` |
+| `/` | Browse: featured game with pager, sale and redeem cards, collections, tag chips, game grid | `GET /api/games` |
+| `/search` | Search with sort and filters: query, price, tag, OS, DRM-free | `GET /api/games?q=&drm_free=&os=` |
 | `/g/{slug}` | Game page: media, details, patch notes, Discord invite, reviews, Claim / Buy / Install | `GET /api/games/{slug}`, reviews, `claim-free`, `checkout/intent` |
 | `/checkout/return?intent=` | Shows the intent and refreshes every 3 s until it is active or failed | `GET /api/checkout/intent/{id}` |
 | `/redeem` | Redeem a key | `POST /api/entitlements/redeem` |

@@ -89,3 +89,198 @@ test "sheets open and close, queue reorders, tabs and offline draw" {
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     assert s.eng.offline_mode && s.lib_grid
 }
+
+test "account menu opens, toggles offline and closes" {
+    let s = State.new()
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let _ = on(mut s, Msg.AccountMenu, ui.Cmds.new<Msg>())
+    assert s.account_open
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = on(mut s, Msg.ToggleOffline, ui.Cmds.new<Msg>())
+    assert s.eng.offline_mode && s.account_open
+    let _ = on(mut s, Msg.Go(.Settings), ui.Cmds.new<Msg>())
+    assert !s.account_open && s.page == .Settings
+}
+
+test "home draws empty, offline, loading and crashed states" {
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    for variant in ["", "empty", "offline", "loading"] {
+        for dark in [false, true] {
+            let s = State.new()
+            s.dark = dark
+            apply_variant(mut s, variant)
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        }
+    }
+    let s = State.new()
+    assert continue_game(s.eng) is .Some(0)
+    assert s.eng.crash_code != 0
+    apply_variant(mut s, "empty")
+    assert continue_game(s.eng) is .None && s.eng.owned() == 0
+    let _ = on(mut s, Msg.Verify(8), ui.Cmds.new<Msg>())
+}
+
+test "store browse, search, sort, filters and empty results" {
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    let s = State.new()
+    s.page = .Store
+    assert featured(s.eng).len() == 3
+    let _ = on(mut s, Msg.Feat(false), ui.Cmds.new<Msg>())
+    assert s.feat == 2
+    for tab in 0..5 {
+        let _ = on(mut s, Msg.StoreTab(tab), ui.Cmds.new<Msg>())
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+    let _ = on(mut s, Msg.StoreTag(4), ui.Cmds.new<Msg>())
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = on(mut s, Msg.ClearFilters, ui.Cmds.new<Msg>())
+    assert s.store_tab == 0 && s.store_tag == 0
+
+    // Search is case-insensitive and covers developer and tags.
+    let _ = on(mut s, Msg.Search { value: "MOSSWORK" }, ui.Cmds.new<Msg>())
+    assert store_results(s).len() == 1
+    let _ = on(mut s, Msg.Search { value: "a" }, ui.Cmds.new<Msg>())
+    let _ = on(mut s, Msg.StoreSort(1), ui.Cmds.new<Msg>())
+    let r = store_results(s)
+    assert r.len() > 2
+    for k in 1..r.len() { assert s.eng.games[r[k - 1]].now_cents() <= s.eng.games[r[k]].now_cents() }
+    let _ = on(mut s, Msg.StoreFilter(1), ui.Cmds.new<Msg>())
+    for i in store_results(s) { assert s.eng.games[i].price_cents == 0 }
+    for dark in [false, true] {
+        s.dark = dark
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+    let _ = on(mut s, Msg.Search { value: "zzzz" }, ui.Cmds.new<Msg>())
+    assert store_results(s).len() == 0
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    for variant in ["offline", "loading"] {
+        let s2 = State.new()
+        s2.page = .Store
+        apply_variant(mut s2, variant)
+        w.invalidate()
+        let _ = w.step_with(s2, mut sh, ui.OutlineText {}, draw)
+    }
+}
+
+test "server catalog and entitlements decode and map" {
+    let games_json = r#"[{"slug":"tidewrights","title":"Tidewrights","developer":"Low Tide","description":"Build boats.","tags":["Sim","Cozy"],"os":["windows","linux"],"drm_mode":"DrmFree","price_cents":1499,"pwyw":false,"download_bytes":900000000,"installed_bytes":2100000000,"latest_version":"1.2.0","discord_invite":"","media":[],"art_from":"","art_to":"","owner_id":2,"publisher_key":"","support_webhook":"","checkout_url_template":"","webhook_secret_set":false,"discord_server_id":"","discord_owner_role_id":"","discord_release_webhook":""}]"#
+    let games = decode_games(games_json)?
+    assert games.len() == 1 && games[0].slug == "tidewrights" && games[0].tags == "Sim · Cozy"
+    assert games[0].drm_free && games[0].linux && !games[0].macos && games[0].size_mb == 2100
+    assert !games[0].owned && games[0].state is .NotInstalled
+    let ents = decode_entitlements(r#"[{"slug":"tidewrights","title":"Tidewrights","developer":"Low Tide","status":"active","drm_mode":"DrmFree","latest_version":"1.2.0","ticket":""}]"#)?
+    mark_owned(mut games, ents)
+    assert games[0].owned
+    // A revoked or pending entitlement never makes a game owned.
+    let off = decode_entitlements(r#"[{"slug":"tidewrights","title":"Tidewrights","developer":"Low Tide","status":"revoked","drm_mode":"DrmFree","latest_version":"1.2.0","ticket":""}]"#)?
+    mark_owned(mut games, off)
+    assert !games[0].owned
+    assert (try { decode_games("not json")?.len() } catch { _ => 99 }) == 99
+}
+
+test "an empty server catalog draws every page" {
+    let s = State.new()
+    s.eng.games = []
+    s.eng.q = og_engine.queue.new_queue()
+    s.eng.crash_code = 0
+    s.load_error = "The Open Games server could not be reached."
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    for p in [Page.Home, Page.Store, Page.Library, Page.Downloads, Page.Settings] {
+        s.page = p
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    }
+}
+
+test "game page: purchase states, screenshots and reviews" {
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    for variant in ["", "paid", "free", "pending", "failed"] {
+        for dark in [false, true] {
+            let s = State.new()
+            s.dark = dark
+            s.page = .Game
+            apply_variant(mut s, variant)
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        }
+    }
+    let s = State.new()
+    apply_variant(mut s, "failed")
+    let i = s.game
+    assert s.eng.games[i].checkout_failed && !s.eng.games[i].owned
+    let _ = on(mut s, Msg.RetryCheckout(i), ui.Cmds.new<Msg>())
+    assert s.eng.games[i].pending && !s.eng.games[i].checkout_failed && !s.eng.games[i].owned
+
+    let _ = on(mut s, Msg.ShotStep(false), ui.Cmds.new<Msg>())
+    assert s.shot == SHOTS - 1
+    let _ = on(mut s, Msg.Shot(1), ui.Cmds.new<Msg>())
+    assert s.shot == 1
+
+    // A review needs an entitlement: nothing posts for a game the user does not own.
+    let _ = on(mut s, Msg.ReviewText { value: "Great" }, ui.Cmds.new<Msg>())
+    let _ = on(mut s, Msg.PostReview, ui.Cmds.new<Msg>())
+    assert s.review_for == ""
+    let _ = on(mut s, Msg.Open(0), ui.Cmds.new<Msg>())
+    assert s.shot == 0
+    let _ = on(mut s, Msg.PostReview, ui.Cmds.new<Msg>())
+    assert s.review_for == "lanternfall"
+    let _ = on(mut s, Msg.EditReview, ui.Cmds.new<Msg>())
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = on(mut s, Msg.OpenDiscord(0), ui.Cmds.new<Msg>())
+    assert s.pending_url.len() > 0
+}
+
+test "redeem formats keys and never grants; sign-in validates and masks" {
+    assert format_key("abcde fghij-klmno-pqrst") == "ABCDE-FGHIJ-KLMNO"
+    assert format_key("ab_c") == "ABC"
+    assert key_chars("ABCDE-FG") == 7
+    assert mask("hunter2") == "*******"
+    assert unmask("hunter", "******2") == "hunter2"
+    assert unmask("hunter2", "*****") == "hunte"
+    assert unmask("", "p") == "p"
+
+    let s = State.new()
+    let owned = s.eng.owned()
+    let _ = on(mut s, Msg.RedeemKey { value: "abcde-fg" }, ui.Cmds.new<Msg>())
+    assert s.redeem_key == "ABCDE-FG"
+    let _ = on(mut s, Msg.Redeem, ui.Cmds.new<Msg>())
+    assert s.redeem_state == 1
+    let _ = on(mut s, Msg.RedeemKey { value: "abcdefghijklmno" }, ui.Cmds.new<Msg>())
+    let _ = on(mut s, Msg.Redeem, ui.Cmds.new<Msg>())
+    assert s.redeem_state == 0 && s.redeem_note.len() > 0 && s.eng.owned() == owned
+
+    let _ = on(mut s, Msg.AuthTab(1), ui.Cmds.new<Msg>())
+    let _ = on(mut s, Msg.AuthSubmit, ui.Cmds.new<Msg>())
+    assert s.auth_error == "Choose a display name."
+    let _ = on(mut s, Msg.AuthName { value: "Zed" }, ui.Cmds.new<Msg>())
+    let _ = on(mut s, Msg.AuthEmail { value: "zed@example.com" }, ui.Cmds.new<Msg>())
+    let _ = on(mut s, Msg.AuthPass { value: "short" }, ui.Cmds.new<Msg>())
+    assert s.auth_pass == "short"
+    let _ = on(mut s, Msg.AuthSubmit, ui.Cmds.new<Msg>())
+    assert s.auth_error == "Use at least 12 characters for your password."
+
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    for variant in ["", "offline", "signedout", "register", "autherror", "badkey", "redeemed"] {
+        for dark in [false, true] {
+            for p in [Page.Redeem, Page.SignIn] {
+                let s2 = State.new()
+                s2.dark = dark
+                s2.page = p
+                apply_variant(mut s2, variant)
+                w.invalidate()
+                let _ = w.step_with(s2, mut sh, ui.OutlineText {}, draw)
+            }
+        }
+    }
+}

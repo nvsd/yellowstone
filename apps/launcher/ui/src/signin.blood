@@ -1,0 +1,177 @@
+/// Redeem a key and Sign in / Create account. Both are centred single-column pages.
+/// Neither grants anything by itself: the server accepts a key or a login, through the engine.
+namespace launcher
+
+/// Letters and digits in a key, ignoring dashes.
+pub fn key_chars(k: str) -> u64 {
+    let n: u64 = 0
+    for b in std.bytes.of_str(k) { if b != 45u8 { n += 1 } }
+    n
+}
+
+/// Upper-cases, drops everything but letters and digits, keeps 15 and inserts a dash after
+/// every fifth: "abcde fghij" becomes "ABCDE-FGHIJ".
+pub fn format_key(raw: str) -> str {
+    let out = ""
+    let n: u64 = 0
+    for b in std.bytes.of_str(raw) {
+        let c = if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b }
+        let ok = (c >= 65u8 && c <= 90u8) || (c >= 48u8 && c <= 57u8)
+        if ok && n < 15 {
+            if n > 0 && n % 5 == 0 { out.push_byte(45u8) }
+            out.push_byte(c)
+            n += 1
+        }
+    }
+    out
+}
+
+/// What the password field shows: one `*` per byte.
+pub fn mask(pass: str) -> str { std.text.repeat("*", pass.len()) }
+
+/// Rebuilds the password from the field's new text. The field held `mask(old)`, so anything
+/// past that length was typed and anything shorter was deleted from the end.
+pub fn unmask(old: str, shown: str) -> str {
+    let o = std.bytes.of_str(old)
+    let n = std.bytes.of_str(shown)
+    let out: Vec<u8> = []
+    for i in 0..n.len() {
+        if i < o.len() { out.push(o[i]) } else { out.push(n[i]) }
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The first thing wrong with the sign-in form, or the reason nothing was sent.
+pub fn auth_problem(s: State) -> str {
+    if s.auth_tab == 1 && s.auth_name.len() == 0 { return "Choose a display name." }
+    if !s.auth_email.contains("@") { return "Enter the email address for your account." }
+    if s.auth_pass.len() == 0 { return "Enter your password." }
+    if s.auth_tab == 1 && s.auth_pass.len() < 12 { return "Use at least 12 characters for your password." }
+    "Signing in needs the server. Connect the engine to continue."
+}
+
+priv fn input_style(t: Tok, empty: bool, bad: bool) -> ui.Style {
+    ui.Style { bg: .Some(t.surface), border_w: 1.0, border: .Some(if bad { t.danger } else { t.border_strong }), radius: 10.0, color: .Some(if empty { t.text3 } else { t.text }) }
+}
+
+priv fn labelled(mut v: ui.View<Msg>, key: str, label: str, t: Tok) {
+    txt(mut v, key, label, 13.0, ui.FACE_MEDIUM, t.text)
+}
+
+pub fn draw_redeem(s: State, t: Tok, mut v: ui.View<Msg>) {
+    let e = s.eng
+    v.row("center", ui.Box { justify: .Center }) { mut v =>
+        v.col("col", ui.Box { w: .Fixed(560.0), gap: 16.0 }) { mut v =>
+            v.col("head", ui.Box { gap: 6.0 }) { mut v =>
+                txt(mut v, "title", "Redeem a key", 20.0, ui.FACE_MEDIUM, t.text)
+                para(mut v, "sub", "Keys come from a developer, a bundle or a giveaway. Each key works once.", 14.0, t.text2)
+            }
+            if e.offline_mode {
+                v.col("off", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+                    tray_head(mut v, "OFFLINE MODE", t.idle, "", t)
+                    v.col("card", ui.Box { gap: 6.0, style: v.style(card_style(t)) }) { mut v =>
+                        txt(mut v, "t", "Keys can't be redeemed offline", 16.0, ui.FACE_MEDIUM, t.text)
+                        para(mut v, "d", "The server checks every key. Go online and try again.", 14.0, t.text2)
+                    }
+                    v.row("foot", ui.Box {}) { mut v => button(mut v, "online", "Go online", primary_style(t), .Fill, 44.0, Msg.ToggleOffline) }
+                }
+            } else if s.redeem_state == 2 && s.redeem_game < e.games.len() {
+                let g = e.games[s.redeem_game]
+                v.col("done", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+                    tray_head(mut v, "KEY ACCEPTED", t.ok, s.redeem_key, t)
+                    v.row("game", ui.Box { gap: 12.0, align: .Center, style: v.style(card_style(t)) }) { mut v =>
+                        tile(mut v, "tile", s.redeem_game, 44.0)
+                        v.col("info", ui.Box { gap: 2.0 }) { mut v =>
+                            txt(mut v, "title", g.title, 16.0, ui.FACE_MEDIUM, t.text)
+                            txt(mut v, "dev", "${g.developer} · ${if g.drm_free { "DRM-free" } else { "Platform licence" }}", 13.0, ui.FACE_REGULAR, t.text2)
+                        }
+                        badge(mut v, "added", "Added to your library", t.ok, t)
+                    }
+                    v.row("foot", ui.Box { gap: 6.0 }) { mut v =>
+                        button(mut v, "install", "Install", primary_style(t), .Fill, 44.0, Msg.Open(s.redeem_game))
+                        button(mut v, "lib", "Go to library", secondary_style(t), .Fill, 44.0, Msg.Go(.Library))
+                        button(mut v, "again", "Redeem another", secondary_style(t), .Fill, 44.0, Msg.RedeemReset)
+                    }
+                }
+            } else {
+                let bad = s.redeem_state == 1
+                v.col("form", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+                    tray_head(mut v, "GAME KEY", if bad { t.danger } else { t.info }, "${key_chars(s.redeem_key)}/15", t)
+                    v.col("card", ui.Box { gap: 10.0, style: v.style(card_style(t)) }) { mut v =>
+                        let fs = v.style(input_style(t, s.redeem_key.len() == 0, bad))
+                        v.field("key", "XXXXX-XXXXX-XXXXX", s.redeem_key, ui.FieldSpec { h: .Fixed(48.0), font: .Some(ui.Font.sized(20.0, ui.FACE_TABULAR_MONO)), style: fs }) { move value => Msg.RedeemKey { value: move value } }
+                        if s.redeem_note.len() > 0 {
+                            v.row("note", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                                dot(mut v, "dot", 6.0, if bad { t.danger } else { t.warn })
+                                para(mut v, "t", s.redeem_note, 13.0, if bad { t.danger } else { t.text2 })
+                            }
+                        } else {
+                            para(mut v, "hint", "15 letters and numbers. Dashes are added for you.", 13.0, t.text2)
+                        }
+                    }
+                    v.row("foot", ui.Box { gap: 6.0 }) { mut v =>
+                        button(mut v, "go", "Redeem", primary_style(t), .Fill, 44.0, Msg.Redeem)
+                        button(mut v, "back", "Back to store", secondary_style(t), .Fill, 44.0, Msg.Go(.Store))
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn draw_signin(s: State, t: Tok, mut v: ui.View<Msg>) {
+    let e = s.eng
+    v.row("center", ui.Box { justify: .Center }) { mut v =>
+        v.col("col", ui.Box { w: .Fixed(480.0), gap: 16.0 }) { mut v =>
+            if e.user.len() > 0 {
+                v.col("in", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+                    tray_head(mut v, "ACCOUNT", t.ok, "", t)
+                    v.row("card", ui.Box { gap: 12.0, align: .Center, style: v.style(card_style(t)) }) { mut v =>
+                        tile(mut v, "av", 5, 44.0)
+                        v.col("info", ui.Box { gap: 2.0 }) { mut v =>
+                            txt(mut v, "t", "You're signed in", 16.0, ui.FACE_MEDIUM, t.text)
+                            txt(mut v, "u", e.user, 13.0, ui.FACE_REGULAR, t.text2)
+                        }
+                        badge(mut v, "dev", if e.offline_mode { "Offline" } else { "Online" }, if e.offline_mode { t.idle } else { t.ok }, t)
+                    }
+                    v.row("foot", ui.Box { gap: 6.0 }) { mut v =>
+                        button(mut v, "lib", "Open library", primary_style(t), .Fill, 44.0, Msg.Go(.Library))
+                        button(mut v, "out", "Log out", secondary_style(t), .Fill, 44.0, Msg.LogOut)
+                    }
+                }
+                return
+            }
+            let reg = s.auth_tab == 1
+            v.col("head", ui.Box { gap: 6.0 }) { mut v =>
+                txt(mut v, "title", if reg { "Create your account" } else { "Sign in to Open Games" }, 20.0, ui.FACE_MEDIUM, t.text)
+                para(mut v, "sub", if reg { "One account for the store, your library and this launcher." } else { "Your library and downloads follow your account." }, 14.0, t.text2)
+            }
+            v.col("form", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+                v.row("tabs", ui.Box { pad: ui.Insets.all(4.0) }) { mut v =>
+                    chip(mut v, "in", "Sign in", !reg, t, Msg.AuthTab(0))
+                    v.rect("gap", ui.Box { w: .Fixed(6.0), h: .Fixed(1.0) })
+                    chip(mut v, "new", "Create account", reg, t, Msg.AuthTab(1))
+                }
+                v.col("card", ui.Box { gap: 8.0, style: v.style(card_style(t)) }) { mut v =>
+                    if reg {
+                        labelled(mut v, "ln", "Display name", t)
+                        v.field("name", "Shown on your reviews", s.auth_name, ui.FieldSpec { h: .Fixed(36.0), font: .Some(ui.Font.sized(14.0, ui.FACE_REGULAR)), style: v.style(input_style(t, s.auth_name.len() == 0, false)) }) { move value => Msg.AuthName { value: move value } }
+                    }
+                    labelled(mut v, "le", "Email", t)
+                    v.field("email", "you@example.com", s.auth_email, ui.FieldSpec { h: .Fixed(36.0), font: .Some(ui.Font.sized(14.0, ui.FACE_REGULAR)), style: v.style(input_style(t, s.auth_email.len() == 0, false)) }) { move value => Msg.AuthEmail { value: move value } }
+                    labelled(mut v, "lp", "Password", t)
+                    v.field("pass", "Password", mask(s.auth_pass), ui.FieldSpec { h: .Fixed(36.0), font: .Some(ui.Font.sized(14.0, ui.FACE_TABULAR_MONO)), style: v.style(input_style(t, s.auth_pass.len() == 0, false)) }) { move value => Msg.AuthPass { value: move value } }
+                    if reg { txt(mut v, "hint", "At least 12 characters.", 12.0, ui.FACE_REGULAR, t.text3) }
+                    if s.auth_error.len() > 0 {
+                        v.row("err", ui.Box { gap: 8.0, align: .Center, style: v.style(ui.Style { bg: .Some(t.sunken), radius: 8.0, pad: ui.Insets.xy(10.0, 8.0) }) }) { mut v =>
+                            dot(mut v, "dot", 6.0, t.danger)
+                            para(mut v, "t", s.auth_error, 13.0, t.text)
+                        }
+                    }
+                }
+                v.row("foot", ui.Box {}) { mut v => button(mut v, "go", if reg { "Create account" } else { "Sign in" }, primary_style(t), .Fill, 44.0, Msg.AuthSubmit) }
+            }
+            para(mut v, "note", "This device gets its own key when you sign in, so DRM builds you own can be unlocked here.", 13.0, t.text3)
+        }
+    }
+}
