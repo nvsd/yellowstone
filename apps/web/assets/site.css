@@ -13,7 +13,8 @@ body{margin:0;min-height:100vh}
 .mono{font-family:var(--font-mono);font-feature-settings:"zero" 1,"tnum" 1}
 .og-top form{margin:0}
 .og-top a{text-decoration:none}
-.og-search{flex:0 1 320px;min-width:120px;margin-left:auto;height:36px}
+.og-top .og-search{flex:1 1 120px;max-width:320px;min-width:120px;margin-left:auto;height:36px}
+.og-searchbtn{display:none;margin-left:auto}
 .og-mockbadge{white-space:nowrap}
 .og-menu{position:relative}
 .og-menu>summary{list-style:none;cursor:pointer;max-width:200px}
@@ -21,7 +22,7 @@ body{margin:0;min-height:100vh}
 .og-menu__pop{position:absolute;right:0;top:calc(100% + 8px);z-index:20}
 .og-menu button.menu__item{cursor:pointer;font-family:inherit}
 .og-foot{padding:14px 24px 28px;text-align:center;font-size:var(--fs-caption);color:var(--text-tertiary)}
-@media (max-width:900px){.og-navlabel,.og-acct,.og-mockbadge{display:none}.topnav__item{padding:0 10px}.titlebar.og-top{padding:8px 14px;gap:8px}}
+@media (max-width:900px){.og-navlabel,.og-acct,.og-mockbadge,.og-top .og-search{display:none}.og-searchbtn{display:inline-flex}.topnav__item{padding:0 10px}.titlebar.og-top{padding:8px 14px;gap:8px}}
 @media (max-width:520px){.og-brandname{display:none}}
 .og-banner{display:flex;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--border);border-radius:12px;background:var(--bg-surface);font-size:var(--fs-small);color:var(--text-primary)}
 .og-narrow{width:100%;max-width:520px;margin-left:auto;margin-right:auto}
