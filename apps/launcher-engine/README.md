@@ -14,7 +14,7 @@ Plain structs and free functions. The launcher UI polls `queue.Queue` each frame
 | `og_engine.launch` | Runs a game, captures exit code and output; DRM games need a verified ticket |
 | `og_engine.crash` | Crash report with the tail of the output; https-only report endpoints |
 | `og_engine.trust` | ML-DSA-65 verify, X25519MLKEM768 device keys and decapsulation, AES-256-GCM chunk open, SHA-256, all through OpenSSL |
-| `og_engine.install` | End to end: fetch manifest, verify signature, stage, hash-check every chunk, swap in, prune; verify and repair |
+| `og_engine.install` | End to end: fetch manifest, verify signature, stage, hash-check every chunk, swap in, prune; verify and repair. `begin` + `step` do one chunk per call with pause and cancel; `publish_sample` writes a signed demo depot |
 | `og_engine.http` | HTTPS GET over libcurl, chunk and manifest fetch with retry, backoff and presigned redirects |
 | `og_engine.native` | FFI binding to `native/og_crypto.c`, a thin shim over OpenSSL's EVP API |
 

@@ -622,6 +622,71 @@ test "install end to end: verify, install, refuse forgeries, delta update, repai
     }
 }
 
+priv fn stepwise_body(tmp: str) -> bool needs { std.sys.Host, og_engine.native.Http, og_engine.native.Ossl } fails { og_engine.install.InstallError, std.sys.IoError, std.Malformed } {
+    let depot = "${tmp}/depot"
+    let root = "${tmp}/games/moss"
+    let data = "${tmp}/data"
+    let files: Vec<og_engine.install.SampleFile> = [
+        og_engine.install.SampleFile { path: "bin/game", executable: true, parts: ["AAAA", "BBBB", "CCCC"] },
+    ]
+    if !og_engine.trust.pq_ready() {
+        let made = try { og_engine.install.publish_sample(depot, "moss", "main", "1.0", files)?; true } catch { _ => false }
+        assert !made
+        return true
+    }
+    let pk = og_engine.install.publish_sample(depot, "moss", "main", "1.0", files)?
+    let src = og_engine.install.Source.LocalDir { dir: depot.clone() }
+
+    // Pause after the first chunk, then resume with a brand new job (as after a restart).
+    let q = og_engine.queue.new_queue()
+    og_engine.queue.enqueue(mut q, "moss", 0u64, 0u64)
+    let job = og_engine.install.begin(src, "moss", "main", "1.0", pk, root, data, mut q)?
+    assert q.items[0].chunks_total == 3u64
+    assert og_engine.install.step(mut job, mut q, true)? == og_engine.install.Progress.More
+    og_engine.queue.set_paused(mut q, "moss", true)
+    assert og_engine.install.step(mut job, mut q, true)? == og_engine.install.Progress.Stopped
+    assert q.items[0].chunks_done == 1u64
+    assert !std.sys.Fs.exists(root)?
+    og_engine.queue.set_paused(mut q, "moss", false)
+    let job2 = og_engine.install.begin(src, "moss", "main", "1.0", pk, root, data, mut q)?
+    assert job2.todo.len() == 2u64
+    let steps: u64 = 0u64
+    loop {
+        let p = og_engine.install.step(mut job2, mut q, true)?
+        steps += 1u64
+        if p == og_engine.install.Progress.Done { break }
+        assert p == og_engine.install.Progress.More
+    }
+    assert steps == 3u64
+    assert std.sys.Fs.read_text("${root}/bin/game")? == "AAAABBBBCCCC"
+    assert q.items[0].state == og_engine.queue.InstallState.Ready
+
+    // Cancel mid-download: staged files and saved state are removed, nothing is installed.
+    let root_b = "${tmp}/games/other"
+    let data_b = "${tmp}/data-b"
+    let qb = og_engine.queue.new_queue()
+    og_engine.queue.enqueue(mut qb, "moss", 0u64, 0u64)
+    let jb = og_engine.install.begin(src, "moss", "main", "1.0", pk, root_b, data_b, mut qb)?
+    assert og_engine.install.step(mut jb, mut qb, true)? == og_engine.install.Progress.More
+    assert std.sys.Fs.exists("${root_b}.og-staging")?
+    og_engine.queue.cancel(mut qb, "moss")
+    assert og_engine.install.step(mut jb, mut qb, true)? == og_engine.install.Progress.Stopped
+    assert !std.sys.Fs.exists("${root_b}.og-staging")?
+    assert !std.sys.Fs.exists(root_b)?
+    assert og_engine.store.load_partial(data_b, "moss").is_none()
+    true
+}
+
+test "install stepwise: pause, resume after restart, cancel" {
+    provide { std.sys.Host, og_engine.native.Http, og_engine.native.Ossl } {
+        let tmp = std.r#test.TempDir.with_prefix("og-step")?
+        let dir = tmp.path()
+        let ok = try { stepwise_body(dir)? } catch { _ => false }
+        tmp.close_quiet()
+        assert ok
+    }
+}
+
 priv fn net_get(url: str) -> str needs { og_engine.native.Http } {
     try { let r = og_engine.http.get(url, "", 4194304u64, 0u64)?; if r.status == 200u64 && r.body.len() > 1000u64 { "ok" } else { "status" } } catch {
         og_engine.http.HttpError.Network => "network"
@@ -631,19 +696,43 @@ priv fn net_get(url: str) -> str needs { og_engine.native.Http } {
 }
 
 // Live network checks. They only run when OG_NET_TESTS=1 (set in CI), so the
-// normal test run needs no internet.
-test "http live: real download works and bad certificates are refused" {
+// normal test run needs no internet. One host per test, so a slow host cannot
+// push the others past the test time limit.
+priv fn net_on() -> bool needs { std.sys.Env } {
+    (std.sys.Env.var("OG_NET_TESTS") ?? "") == "1"
+}
+
+test "http live: real download works and the size cap holds" {
     provide { std.sys.Host, og_engine.native.Http } {
-        let on = (std.sys.Env.var("OG_NET_TESTS") ?? "") == "1"
-        if on {
+        if net_on() {
             let good = "https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh"
             assert net_get(good) == "ok"
             let small = try { og_engine.http.get(good, "", 10u64, 0u64)?; "fit" } catch { og_engine.http.HttpError.TooLarge => "toolarge", _ => "other" }
             assert small == "toolarge"
-            assert net_get("https://self-signed.badssl.com/") == "network"
-            assert net_get("https://expired.badssl.com/") == "network"
-            assert net_get("https://wrong.host.badssl.com/") == "network"
-            assert net_get("https://untrusted-root.badssl.com/") == "network"
         }
+    }
+}
+
+test "http live: self-signed certificate is refused" {
+    provide { std.sys.Host, og_engine.native.Http } {
+        if net_on() { assert net_get("https://self-signed.badssl.com/") == "network" }
+    }
+}
+
+test "http live: expired certificate is refused" {
+    provide { std.sys.Host, og_engine.native.Http } {
+        if net_on() { assert net_get("https://expired.badssl.com/") == "network" }
+    }
+}
+
+test "http live: certificate for the wrong host is refused" {
+    provide { std.sys.Host, og_engine.native.Http } {
+        if net_on() { assert net_get("https://wrong.host.badssl.com/") == "network" }
+    }
+}
+
+test "http live: untrusted root certificate is refused" {
+    provide { std.sys.Host, og_engine.native.Http } {
+        if net_on() { assert net_get("https://untrusted-root.badssl.com/") == "network" }
     }
 }
