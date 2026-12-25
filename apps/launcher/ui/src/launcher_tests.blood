@@ -428,3 +428,11 @@ test "e2e: sign in, claim, redeem and checkout against the mock server over http
         }
     }
 }
+
+test "publisher key hex round trip and bad input" {
+    let k: Vec<u8> = [0u8, 1u8, 0xABu8, 0xFFu8]
+    assert to_hex(k) == "0001abff"
+    assert from_hex("0001abff\n") == k
+    // Odd length, upper case or junk gives no key at all, never a partial one.
+    assert from_hex("abc").len() == 0 && from_hex("zz").len() == 0 && from_hex("AB").len() == 0
+}
