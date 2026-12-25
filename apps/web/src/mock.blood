@@ -1,0 +1,678 @@
+/// MOCK BACKEND. In-memory stand-in for the Open Games server so the web client can be
+/// developed and tested with no server. Nothing here is real: sessions are counters,
+/// passwords are compared as plain text and never leave memory, tickets are the literal
+/// text `MOCK-UNSIGNED-TICKET`, and no signature is created or checked. Never deploy it.
+namespace og.web
+
+const MOCK_DATE: str = "2026-12-25"
+const MOCK_TICKET: str = "MOCK-UNSIGNED-TICKET"
+
+pub struct MockUser {
+    pub user: User
+    pub password: str
+    pub discord: DiscordLink
+}
+
+pub struct MockSession {
+    pub token: str
+    pub user_id: u64
+}
+
+pub struct MockEnt {
+    pub user_id: u64
+    pub slug: str
+    pub status: str
+}
+
+pub struct MockIntent {
+    pub intent: CheckoutIntent
+    pub user_id: u64
+}
+
+pub struct MockKey {
+    pub code: str
+    pub slug: str
+    pub batch: u64
+    pub used: bool
+}
+
+pub struct MockDb {
+    pub users: Vec<MockUser>
+    pub sessions: Vec<MockSession>
+    pub games: Vec<Game>
+    pub changelogs: Vec<Changelog>
+    pub reviews: Vec<Review>
+    pub ents: Vec<MockEnt>
+    pub intents: Vec<MockIntent>
+    pub builds: Vec<Build>
+    pub batches: Vec<KeyBatch>
+    pub keys: Vec<MockKey>
+    pub deliveries: Vec<WebhookDelivery>
+    pub counter: u64
+}
+
+priv fn seed_game(slug: str, title: str, developer: str, tag: str, price_cents: u64, from: str, to: str, i: u64, blurb: str) -> Game {
+    let os: Vec<str> = if i % 4 == 0 {
+        ["windows", "macos", "linux"]
+    } else if i % 4 == 1 {
+        ["windows"]
+    } else if i % 4 == 2 {
+        ["windows", "linux"]
+    } else {
+        ["windows", "macos"]
+    }
+    let drm: str = if i % 3 == 1 { "PlatformLicense" } else { "DrmFree" }
+    let second: str = if price_cents == 0 { "Free to play" } else if i % 2 == 0 { "Singleplayer" } else { "Multiplayer" }
+    Game {
+        slug: slug.clone(),
+        title: title.clone(),
+        developer: developer.clone(),
+        description: if blurb.len() > 0 { blurb.clone() } else { "An invented game used as sample data for the Open Games mock catalogue." },
+        tags: [tag.clone(), second],
+        os,
+        drm_mode: drm,
+        price_cents,
+        pwyw: false,
+        download_bytes: (i + 2) * 1_300_000_000,
+        installed_bytes: (i + 2) * 2_900_000_000,
+        latest_version: "1.${i % 5}.${i}",
+        discord_invite: if i % 2 == 0 { "https://discord.gg/mock-${slug}" } else { "" },
+        media: ["Screenshot 1", "Screenshot 2", "Screenshot 3"],
+        art_from: from.clone(),
+        art_to: to.clone(),
+        owner_id: if i < 3 { 1 } else { 0 },
+        publisher_key: "",
+        support_webhook: "",
+        checkout_url_template: "",
+        webhook_secret_set: false,
+        discord_server_id: "",
+        discord_owner_role_id: "",
+        discord_release_webhook: "",
+    }
+}
+
+pub fn MockDb.seed() -> MockDb {
+    let games: Vec<Game> = [
+        seed_game("tidewrights", "Tidewrights", "Kelp & Lantern", "Strategy", 1799, "#1E3A8A", "#0EA5E9", 0, "Raise a harbour city between two tides. Every twelve minutes the sea takes back what you built too low."),
+        seed_game("hollow-circuit", "Hollow Circuit", "Kelp & Lantern", "Action", 3999, "#111827", "#7C3AED", 1, ""),
+        seed_game("paper-kingdoms", "Paper Kingdoms", "Kelp & Lantern", "Strategy", 1499, "#F59E0B", "#F97316", 2, ""),
+        seed_game("low-orbit-diner", "Low Orbit Diner", "Second Shift", "Simulation", 1499, "#0F172A", "#F43F5E", 3, ""),
+        seed_game("saltmarsh-run", "Saltmarsh Run", "Reedbed Games", "Racing", 1249, "#065F46", "#84CC16", 4, "Airboat racing through a marsh that floods and drains as you drive. Eight-player lobbies, no fixed track."),
+        seed_game("nightline-express", "Nightline Express", "Platform Nine", "Adventure", 3499, "#0B1026", "#1D4ED8", 5, ""),
+        seed_game("glasswing", "Glasswing", "Thin Air Studio", "Adventure", 0, "#A5B4FC", "#F0ABFC", 6, "A short flying game about crossing one valley on borrowed wings."),
+        seed_game("orchard-and-iron", "Orchard & Iron", "Mossgate", "RPG", 3999, "#7F1D1D", "#B45309", 7, "A slow RPG about inheriting a failing orchard and the forge under it. Sixty hours, one valley, four seasons."),
+        seed_game("driftcourt", "Driftcourt", "Halfvolley", "Sports", 0, "#0891B2", "#22D3EE", 8, ""),
+        seed_game("kilnfire", "Kilnfire", "Wet Clay Collective", "Puzzle", 999, "#7C2D12", "#EA580C", 9, ""),
+        seed_game("sundial-protocol", "Sundial Protocol", "Gnomon Works", "RPG", 5999, "#312E81", "#C026D3", 10, ""),
+        seed_game("emberwake", "Emberwake", "Brass Meridian", "Action", 2924, "#18181B", "#DC2626", 11, "A ship that burns its own hull for speed. Outrun the fleet, then find something to rebuild with."),
+    ]
+    let changelogs: Vec<Changelog> = []
+    let builds: Vec<Build> = []
+    for g in games {
+        changelogs.push(Changelog { slug: g.slug.clone(), version: g.latest_version.clone(), channel: "main", date: "2026-12-18", notes: "Fixed a crash on first launch and shortened load times." })
+        changelogs.push(Changelog { slug: g.slug.clone(), version: "1.0.0", channel: "main", date: "2026-10-02", notes: "First public release." })
+        builds.push(Build { slug: g.slug.clone(), channel: "main", version: g.latest_version.clone(), uploaded: "2026-12-18", size_bytes: g.download_bytes, binfmt: "PE32+ x86-64, 1 executable", scan: "clean", published: true, changelog: "Fixed a crash on first launch and shortened load times." })
+        builds.push(Build { slug: g.slug.clone(), channel: "beta", version: "${g.latest_version}-beta.1", uploaded: "2026-12-22", size_bytes: g.download_bytes, binfmt: "PE32+ x86-64, 1 executable; ELF x86-64, 1 executable", scan: "pending", published: false, changelog: "" })
+    }
+    let dev: MockUser = MockUser {
+        user: User { id: 1, email: "dev@example.com", display_name: "Kelp & Lantern", is_dev: true },
+        password: "devpass",
+        discord: DiscordLink { linked: false, username: "", synced: "" },
+    }
+    let player: MockUser = MockUser {
+        user: User { id: 2, email: "player@example.com", display_name: "Sample Player", is_dev: false },
+        password: "playerpass",
+        discord: DiscordLink { linked: false, username: "", synced: "" },
+    }
+    MockDb {
+        users: [dev, player],
+        sessions: [],
+        games,
+        changelogs,
+        reviews: [
+            Review { slug: "tidewrights", user_id: 2, author: "Sample Player", recommend: true, body: "The tide timer makes every build decision matter.", date: "2026-12-20" },
+        ],
+        ents: [
+            MockEnt { user_id: 2, slug: "tidewrights", status: "active" },
+            MockEnt { user_id: 2, slug: "kilnfire", status: "revoked" },
+        ],
+        intents: [],
+        builds,
+        batches: [],
+        keys: [MockKey { code: "MOCK-KILN-0001", slug: "kilnfire", batch: 0, used: false }],
+        deliveries: [
+            WebhookDelivery { slug: "tidewrights", at: "2026-12-24 18:02", event: "checkout.completed", status: 200 },
+            WebhookDelivery { slug: "tidewrights", at: "2026-12-24 18:40", event: "checkout.completed", status: 401 },
+        ],
+        counter: 100,
+    }
+}
+
+priv fn m_uid(d: MockDb, token: str) -> u64 fails { ApiError } {
+    if token.len() > 0 {
+        for s in d.sessions {
+            if s.token == token { return s.user_id }
+        }
+    }
+    fail api_err(401, "Sign in to continue.")
+}
+
+priv fn m_user(d: MockDb, id: u64) -> User fails { ApiError } {
+    for u in d.users {
+        if u.user.id == id { return u.user.clone() }
+    }
+    fail api_err(401, "Sign in to continue.")
+}
+
+priv fn m_session(mut d: MockDb, user_id: u64) -> str {
+    d.counter += 1
+    let token: str = "mock-session-${d.counter}"
+    d.sessions.push(MockSession { token: token.clone(), user_id })
+    token
+}
+
+priv fn m_register(mut d: MockDb, email: str, password: str, display_name: str) -> str fails { ApiError } {
+    if !email.contains("@") { fail api_err(400, "Enter a valid email address.") }
+    if password.len() < 8 { fail api_err(400, "Use a password of at least 8 characters.") }
+    for u in d.users {
+        if u.user.email == email { fail api_err(409, "An account with that email already exists.") }
+    }
+    d.counter += 1
+    let id: u64 = d.counter
+    let name: str = if display_name.len() > 0 { display_name.clone() } else { email.clone() }
+    d.users.push(MockUser {
+        user: User { id, email: email.clone(), display_name: name, is_dev: true },
+        password: password.clone(),
+        discord: DiscordLink { linked: false, username: "", synced: "" },
+    })
+    m_session(mut d, id)
+}
+
+priv fn m_login(mut d: MockDb, email: str, password: str) -> str fails { ApiError } {
+    let found: u64 = 0
+    for u in d.users {
+        if u.user.email == email && u.password == password { found = u.user.id }
+    }
+    if found == 0 { fail api_err(401, "Email or password is wrong.") }
+    m_session(mut d, found)
+}
+
+priv fn m_logout(mut d: MockDb, token: str) {
+    let kept: Vec<MockSession> = []
+    for s in d.sessions {
+        if s.token != token { kept.push(MockSession { token: s.token.clone(), user_id: s.user_id }) }
+    }
+    d.sessions = kept
+}
+
+priv fn m_game_index(d: MockDb, slug: str) -> u64 fails { ApiError } {
+    for i in 0..d.games.len() {
+        if d.games[i].slug == slug { return i }
+    }
+    fail api_err(404, "That game does not exist.")
+}
+
+priv fn m_games(d: MockDb, query: GameQuery) -> Vec<Game> {
+    let out: Vec<Game> = []
+    let needle: str = std.text.ascii_lower_str(query.q.trim())
+    for g in d.games {
+        if needle.len() > 0 {
+            let hay: str = std.text.ascii_lower_str("${g.title} ${g.developer} ${g.description}")
+            if !hay.contains(needle) { continue }
+        }
+        if query.os.len() > 0 && !g.os.contains(query.os) { continue }
+        if query.drm_free && g.drm_mode != "DrmFree" { continue }
+        if query.price == "free" && g.price_cents != 0 { continue }
+        if query.price == "paid" && g.price_cents == 0 { continue }
+        if query.tag.len() > 0 && !g.tags.contains(query.tag) { continue }
+        out.push(g.clone())
+    }
+    out
+}
+
+priv fn m_has(d: MockDb, user_id: u64, slug: str) -> bool {
+    for e in d.ents {
+        if e.user_id == user_id && e.slug == slug && e.status == "active" { return true }
+    }
+    false
+}
+
+priv fn m_grant(mut d: MockDb, user_id: u64, slug: str) {
+    for i in 0..d.ents.len() {
+        if d.ents[i].user_id == user_id && d.ents[i].slug == slug {
+            d.ents[i].status = "active"
+            return
+        }
+    }
+    d.ents.push(MockEnt { user_id, slug: slug.clone(), status: "active" })
+}
+
+priv fn m_ent(d: MockDb, slug: str, status: str) -> Entitlement fails { ApiError } {
+    let g: Game = d.games[m_game_index(d, slug)?].clone()
+    Entitlement {
+        slug: g.slug,
+        title: g.title,
+        developer: g.developer,
+        status: status.clone(),
+        drm_mode: g.drm_mode,
+        latest_version: g.latest_version,
+        ticket: MOCK_TICKET,
+    }
+}
+
+priv fn m_entitlements(d: MockDb, token: str) -> Vec<Entitlement> fails { ApiError } {
+    let uid: u64 = m_uid(d, token)?
+    let out: Vec<Entitlement> = []
+    for e in d.ents {
+        if e.user_id == uid { out.push(m_ent(d, e.slug, e.status)?) }
+    }
+    out
+}
+
+priv fn m_claim(mut d: MockDb, token: str, slug: str) fails { ApiError } {
+    let uid: u64 = m_uid(d, token)?
+    let i: u64 = m_game_index(d, slug)?
+    if d.games[i].price_cents != 0 && !d.games[i].pwyw { fail api_err(402, "This game is not free.") }
+    m_grant(mut d, uid, slug)
+}
+
+priv fn m_redeem(mut d: MockDb, token: str, key: str) -> Entitlement fails { ApiError } {
+    let uid: u64 = m_uid(d, token)?
+    let code: str = key.trim()
+    for i in 0..d.keys.len() {
+        if d.keys[i].code == code {
+            if d.keys[i].used { fail api_err(409, "That key has already been redeemed.") }
+            let batch: u64 = d.keys[i].batch
+            for b in d.batches {
+                if b.id == batch && b.revoked { fail api_err(410, "That key was revoked by the developer.") }
+            }
+            let slug: str = d.keys[i].slug.clone()
+            d.keys[i].used = true
+            for j in 0..d.batches.len() {
+                if d.batches[j].id == batch { d.batches[j].redeemed += 1 }
+            }
+            m_grant(mut d, uid, slug)
+            return m_ent(d, slug, "active")?
+        }
+    }
+    fail api_err(404, "That key is not valid. Check it and try again.")
+}
+
+priv fn m_checkout(mut d: MockDb, token: str, slug: str) -> CheckoutIntent fails { ApiError } {
+    let uid: u64 = m_uid(d, token)?
+    let i: u64 = m_game_index(d, slug)?
+    if d.games[i].price_cents == 0 { fail api_err(400, "This game is free. Claim it instead.") }
+    if m_has(d, uid, slug) { fail api_err(409, "You already own this game.") }
+    d.counter += 1
+    let id: str = "mock-intent-${d.counter}"
+    let intent: CheckoutIntent = CheckoutIntent {
+        id: id.clone(),
+        slug: slug.clone(),
+        status: "pending",
+        checkout_url: "/mock/checkout?intent=${id}",
+    }
+    d.intents.push(MockIntent { intent: intent.clone(), user_id: uid })
+    intent
+}
+
+priv fn m_intent(d: MockDb, token: str, id: str) -> CheckoutIntent fails { ApiError } {
+    let uid: u64 = m_uid(d, token)?
+    for it in d.intents {
+        if it.intent.id == id && it.user_id == uid { return it.intent.clone() }
+    }
+    fail api_err(404, "That checkout was not found.")
+}
+
+priv fn m_settle(mut d: MockDb, id: str, paid: bool) fails { ApiError } {
+    for i in 0..d.intents.len() {
+        if d.intents[i].intent.id == id {
+            if d.intents[i].intent.status != "pending" { return }
+            let slug: str = d.intents[i].intent.slug.clone()
+            let uid: u64 = d.intents[i].user_id
+            if paid {
+                d.intents[i].intent.status = "active"
+                m_grant(mut d, uid, slug)
+                d.deliveries.push(WebhookDelivery { slug, at: MOCK_DATE, event: "checkout.completed", status: 200 })
+            } else {
+                d.intents[i].intent.status = "failed"
+            }
+            return
+        }
+    }
+    fail api_err(404, "That checkout was not found.")
+}
+
+priv fn m_review(mut d: MockDb, token: str, slug: str, recommend: bool, body: str) fails { ApiError } {
+    let uid: u64 = m_uid(d, token)?
+    if !m_has(d, uid, slug) { fail api_err(403, "Only players who own this game can review it.") }
+    let text: str = body.trim()
+    if text.len() == 0 { fail api_err(400, "Write a few words before posting.") }
+    let author: str = m_user(d, uid)?.display_name
+    for i in 0..d.reviews.len() {
+        if d.reviews[i].slug == slug && d.reviews[i].user_id == uid {
+            d.reviews[i].recommend = recommend
+            d.reviews[i].body = text
+            d.reviews[i].date = MOCK_DATE
+            return
+        }
+    }
+    d.reviews.push(Review { slug: slug.clone(), user_id: uid, author, recommend, body: text, date: MOCK_DATE })
+}
+
+priv fn m_user_index(d: MockDb, token: str) -> u64 fails { ApiError } {
+    let uid: u64 = m_uid(d, token)?
+    for i in 0..d.users.len() {
+        if d.users[i].user.id == uid { return i }
+    }
+    fail api_err(401, "Sign in to continue.")
+}
+
+/// The index of `slug` when the signed-in user owns the listing.
+priv fn m_owned(d: MockDb, token: str, slug: str) -> u64 fails { ApiError } {
+    let uid: u64 = m_uid(d, token)?
+    let i: u64 = m_game_index(d, slug)?
+    if d.games[i].owner_id != uid { fail api_err(403, "You do not manage this game.") }
+    i
+}
+
+priv fn valid_slug(slug: str) -> bool {
+    if slug.len() < 2 || slug.len() > 48 { return false }
+    for i in 0..slug.len() {
+        let b: u8 = slug.byte(i)
+        let ok: bool = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn m_save_game(mut d: MockDb, token: str, game: Game, create: bool) fails { ApiError } {
+    let uid: u64 = m_uid(d, token)?
+    if game.title.trim().len() == 0 { fail api_err(400, "Give the game a title.") }
+    if create {
+        if !valid_slug(game.slug) { fail api_err(400, "Use 2 to 48 lowercase letters, digits or hyphens for the slug.") }
+        for g in d.games {
+            if g.slug == game.slug { fail api_err(409, "That slug is taken.") }
+        }
+        let fresh: Game = game.clone()
+        fresh.owner_id = uid
+        fresh.publisher_key = ""
+        fresh.webhook_secret_set = false
+        d.games.push(fresh)
+        return
+    }
+    let i: u64 = m_owned(d, token, game.slug)?
+    let next: Game = game.clone()
+    next.owner_id = uid
+    next.publisher_key = d.games[i].publisher_key.clone()
+    next.checkout_url_template = d.games[i].checkout_url_template.clone()
+    next.webhook_secret_set = d.games[i].webhook_secret_set
+    next.latest_version = d.games[i].latest_version.clone()
+    next.download_bytes = d.games[i].download_bytes
+    next.installed_bytes = d.games[i].installed_bytes
+    d.games[i] = next
+}
+
+priv fn m_set_key(mut d: MockDb, token: str, slug: str, public_key: str) fails { ApiError } {
+    let i: u64 = m_owned(d, token, slug)?
+    let key: str = public_key.trim()
+    if key.len() < 32 { fail api_err(400, "Paste the full ML-DSA-65 public key.") }
+    d.games[i].publisher_key = key
+}
+
+priv fn m_set_webhook(mut d: MockDb, token: str, slug: str, url_template: str, secret: str) fails { ApiError } {
+    let i: u64 = m_owned(d, token, slug)?
+    let url: str = url_template.trim()
+    if url.len() > 0 && !url.starts_with("https://") { fail api_err(400, "The checkout URL must start with https://.") }
+    d.games[i].checkout_url_template = url
+    if secret.len() > 0 { d.games[i].webhook_secret_set = true }
+}
+
+priv fn m_builds(d: MockDb, token: str, slug: str) -> Vec<Build> fails { ApiError } {
+    let _ = m_owned(d, token, slug)?
+    let out: Vec<Build> = []
+    for b in d.builds {
+        if b.slug == slug { out.push(b.clone()) }
+    }
+    out
+}
+
+priv fn m_publish(mut d: MockDb, token: str, slug: str, channel: str, version: str, changelog: str) fails { ApiError } {
+    let gi: u64 = m_owned(d, token, slug)?
+    for i in 0..d.builds.len() {
+        if d.builds[i].slug == slug && d.builds[i].channel == channel && d.builds[i].version == version {
+            if d.builds[i].scan == "flagged" { fail api_err(409, "This build was flagged by the malware scan and cannot be published.") }
+            d.builds[i].published = true
+            d.builds[i].changelog = changelog.clone()
+            d.changelogs.push(Changelog { slug: slug.clone(), version: version.clone(), channel: channel.clone(), date: MOCK_DATE, notes: changelog.clone() })
+            if channel == "main" { d.games[gi].latest_version = version.clone() }
+            return
+        }
+    }
+    fail api_err(404, "That build was not found.")
+}
+
+priv fn m_batches(d: MockDb, token: str, slug: str) -> Vec<KeyBatch> fails { ApiError } {
+    let _ = m_owned(d, token, slug)?
+    let out: Vec<KeyBatch> = []
+    for b in d.batches {
+        if b.slug == slug { out.push(b.clone()) }
+    }
+    out
+}
+
+priv fn m_create_keys(mut d: MockDb, token: str, slug: str, count: u64) -> KeyBatch fails { ApiError } {
+    let _ = m_owned(d, token, slug)?
+    if count == 0 || count > 500 { fail api_err(400, "Generate between 1 and 500 keys at a time.") }
+    d.counter += 1
+    let id: u64 = d.counter
+    for n in 0..count {
+        d.keys.push(MockKey { code: "MOCK-${id}-${n + 1}", slug: slug.clone(), batch: id, used: false })
+    }
+    let batch: KeyBatch = KeyBatch { id, slug: slug.clone(), count, redeemed: 0, created: MOCK_DATE, revoked: false }
+    d.batches.push(batch.clone())
+    batch
+}
+
+priv fn m_export_keys(d: MockDb, token: str, slug: str, batch: u64) -> Vec<str> fails { ApiError } {
+    let _ = m_owned(d, token, slug)?
+    let out: Vec<str> = []
+    for k in d.keys {
+        if k.slug == slug && k.batch == batch { out.push(k.code.clone()) }
+    }
+    out
+}
+
+priv fn m_revoke_batch(mut d: MockDb, token: str, slug: str, batch: u64) fails { ApiError } {
+    let _ = m_owned(d, token, slug)?
+    for i in 0..d.batches.len() {
+        if d.batches[i].id == batch && d.batches[i].slug == slug {
+            d.batches[i].revoked = true
+            return
+        }
+    }
+    fail api_err(404, "That batch was not found.")
+}
+
+/// The mock `Backend`: every op runs against one in-memory `MockDb`.
+pub layer Backend.Mock: Backend {
+    let db: std.sync.Shared<std.sync.Mutex<MockDb>> = std.sync.Shared.new_mutex<MockDb>(MockDb.seed())
+
+    fn health() -> str { "mock backend: ok (no PQ self-check is run)" }
+    fn register(email: str, password: str, display_name: str) -> str fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { mut d => m_register(mut d, email, password, display_name)? })
+    }
+    fn login(email: str, password: str) -> str fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { mut d => m_login(mut d, email, password)? })
+    }
+    fn logout(token: str) {
+        std.sync.Shared.with_mutex(db, { mut d => m_logout(mut d, token) })
+    }
+    fn me(token: str) -> User fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { d => m_user(d, m_uid(d, token)?)? })
+    }
+    fn games(query: GameQuery) -> Vec<Game> fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { d => m_games(d, query) })
+    }
+    fn game(slug: str) -> Game fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { d => d.games[m_game_index(d, slug)?].clone() })
+    }
+    fn changelogs(slug: str) -> Vec<Changelog> fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { d =>
+            let out: Vec<Changelog> = []
+            for c in d.changelogs {
+                if c.slug == slug { out.push(c.clone()) }
+            }
+            out
+        })
+    }
+    fn reviews(slug: str) -> Vec<Review> fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { d =>
+            let out: Vec<Review> = []
+            for r in d.reviews {
+                if r.slug == slug { out.push(r.clone()) }
+            }
+            out
+        })
+    }
+    fn post_review(token: str, slug: str, recommend: bool, body: str) fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { mut d => m_review(mut d, token, slug, recommend, body)? })
+    }
+    fn entitlements(token: str) -> Vec<Entitlement> fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { d => m_entitlements(d, token)? })
+    }
+    fn claim_free(token: str, slug: str) fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { mut d => m_claim(mut d, token, slug)? })
+    }
+    fn redeem(token: str, key: str) -> Entitlement fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { mut d => m_redeem(mut d, token, key)? })
+    }
+    fn checkout_intent(token: str, slug: str) -> CheckoutIntent fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { mut d => m_checkout(mut d, token, slug)? })
+    }
+    fn intent(token: str, id: str) -> CheckoutIntent fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { d => m_intent(d, token, id)? })
+    }
+    fn discord(token: str) -> DiscordLink fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { d => d.users[m_user_index(d, token)?].discord.clone() })
+    }
+    fn discord_connect_url(token: str) -> str fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { mut d =>
+            let i: u64 = m_user_index(d, token)?
+            d.users[i].discord = DiscordLink { linked: true, username: "mock-discord-user", synced: "" }
+            "/settings?discord=linked"
+        })
+    }
+    fn discord_disconnect(token: str) fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { mut d =>
+            let i: u64 = m_user_index(d, token)?
+            d.users[i].discord = DiscordLink { linked: false, username: "", synced: "" }
+        })
+    }
+    fn discord_sync(token: str) -> str fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { mut d =>
+            let i: u64 = m_user_index(d, token)?
+            if !d.users[i].discord.linked { fail api_err(409, "Connect Discord first.") }
+            d.users[i].discord.synced = MOCK_DATE
+            "Owner roles synced."
+        })
+    }
+    fn dev_games(token: str) -> Vec<Game> fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { d =>
+            let uid: u64 = m_uid(d, token)?
+            let out: Vec<Game> = []
+            for g in d.games {
+                if g.owner_id == uid { out.push(g.clone()) }
+            }
+            out
+        })
+    }
+    fn dev_save_game(token: str, game: Game, create: bool) fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { mut d => m_save_game(mut d, token, game, create)? })
+    }
+    fn dev_set_key(token: str, slug: str, public_key: str) fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { mut d => m_set_key(mut d, token, slug, public_key)? })
+    }
+    fn dev_set_webhook(token: str, slug: str, url_template: str, secret: str) fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { mut d => m_set_webhook(mut d, token, slug, url_template, secret)? })
+    }
+    fn dev_builds(token: str, slug: str) -> Vec<Build> fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { d => m_builds(d, token, slug)? })
+    }
+    fn dev_publish(token: str, slug: str, channel: str, version: str, changelog: str) fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { mut d => m_publish(mut d, token, slug, channel, version, changelog)? })
+    }
+    fn dev_key_batches(token: str, slug: str) -> Vec<KeyBatch> fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { d => m_batches(d, token, slug)? })
+    }
+    fn dev_create_keys(token: str, slug: str, count: u64) -> KeyBatch fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { mut d => m_create_keys(mut d, token, slug, count)? })
+    }
+    fn dev_export_keys(token: str, slug: str, batch: u64) -> Vec<str> fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { d => m_export_keys(d, token, slug, batch)? })
+    }
+    fn dev_revoke_batch(token: str, slug: str, batch: u64) fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { mut d => m_revoke_batch(mut d, token, slug, batch)? })
+    }
+    fn dev_deliveries(token: str, slug: str) -> Vec<WebhookDelivery> fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { d =>
+            let _ = m_owned(d, token, slug)?
+            let out: Vec<WebhookDelivery> = []
+            for w in d.deliveries {
+                if w.slug == slug { out.push(w.clone()) }
+            }
+            out
+        })
+    }
+    fn mock_settle(id: str, paid: bool) fails { ApiError } {
+        std.sync.Shared.with_mutex(db, { mut d => m_settle(mut d, id, paid)? })
+    }
+}
+
+test "mock: a free game can be claimed and then shows in the library" {
+    provide { Backend.Mock } {
+        let token = Backend.login("player@example.com", "playerpass")?
+        Backend.claim_free(token, "glasswing")?
+        let owned = Backend.entitlements(token)?
+        assert owned.len() == 3
+    }
+}
+
+test "mock: a paid checkout becomes an entitlement only after it is settled" {
+    provide { Backend.Mock } {
+        let token = Backend.login("player@example.com", "playerpass")?
+        let intent = Backend.checkout_intent(token, "emberwake")?
+        assert Backend.intent(token, intent.id)?.status == "pending"
+        assert Backend.entitlements(token)?.len() == 2
+        Backend.mock_settle(intent.id, true)?
+        assert Backend.intent(token, intent.id)?.status == "active"
+        assert Backend.entitlements(token)?.len() == 3
+    }
+}
+
+test "mock: a redeem key works once" {
+    provide { Backend.Mock } {
+        let token = Backend.login("dev@example.com", "devpass")?
+        let got = Backend.redeem(token, " MOCK-KILN-0001 ")?
+        assert got.slug == "kilnfire"
+        let again: bool = try { let _ = Backend.redeem(token, "MOCK-KILN-0001")?; true } catch { ApiError { .. } => false }
+        assert !again
+    }
+}
+
+test "mock: only owners of a game can review it" {
+    provide { Backend.Mock } {
+        let token = Backend.login("player@example.com", "playerpass")?
+        let ok: bool = try { Backend.post_review(token, "emberwake", true, "great")?; true } catch { ApiError { .. } => false }
+        assert !ok
+        Backend.post_review(token, "tidewrights", false, "changed my mind")?
+        assert Backend.reviews("tidewrights")?.len() == 1
+    }
+}
+
+test "mock: a developer cannot edit someone else's game" {
+    provide { Backend.Mock } {
+        let token = Backend.login("player@example.com", "playerpass")?
+        let ok: bool = try { let _ = Backend.dev_builds(token, "tidewrights")?; true } catch { ApiError { .. } => false }
+        assert !ok
+    }
+}
