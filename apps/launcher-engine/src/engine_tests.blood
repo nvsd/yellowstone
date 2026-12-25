@@ -103,11 +103,120 @@ test "eta, bandwidth cap and backoff" {
     assert og_engine.queue.backoff_ms(50u64) == 30000u64
 }
 
-test "trust stand-ins fail closed" {
-    let k: Vec<u8> = [1u8, 2u8]
-    assert !og_engine.trust.may_write_files(k, k, k)
-    let opened = try { og_engine.trust.unwrap_drm_key(k, k)?; true } catch { og_engine.trust.TrustError.NotVerified { .. } => false }
-    assert !opened
+priv fn refused_sig(pk: [u8], msg: [u8], sig: [u8]) -> bool needs { og_engine.native.Ossl } {
+    !og_engine.trust.may_write_files(pk, msg, sig)
+}
+
+test "trust rejects junk keys and signatures" {
+    provide { og_engine.native.Ossl } {
+        let k: Vec<u8> = [1u8, 2u8]
+        assert refused_sig(k, k, k)
+        let pk = std.Vec.zeroed_u8(1952u64)
+        let sig = std.Vec.zeroed_u8(3309u64)
+        assert refused_sig(pk, k, sig)
+        let opened = try { og_engine.trust.unwrap_drm_key(k, k)?; true } catch { og_engine.trust.TrustError.NotVerified { .. } => false }
+        assert !opened
+    }
+}
+
+test "trust ml-dsa-65 accepts a real signature and rejects tampering" {
+    provide { og_engine.native.Ossl } {
+        let msg = std.bytes.of_str("manifest moss 1.0")
+        let pk = std.Vec.zeroed_u8(1952u64)
+        let sig = std.Vec.zeroed_u8(3309u64)
+        let made = og_engine.native.Ossl.mldsa65_keygen_sign(msg, mut pk, mut sig)
+        if !og_engine.trust.pq_ready() {
+            // Old OpenSSL: nothing can be signed or verified, and that must refuse.
+            assert made != 1
+            assert refused_sig(pk, msg, sig)
+        } else {
+            assert made == 1
+            assert og_engine.trust.may_write_files(pk, msg, sig)
+            let other = std.bytes.of_str("manifest moss 1.1")
+            assert refused_sig(pk, other, sig)
+            sig[100] = sig[100] ^ 1u8
+            assert refused_sig(pk, msg, sig)
+            sig[100] = sig[100] ^ 1u8
+            pk[7] = pk[7] ^ 1u8
+            assert refused_sig(pk, msg, sig)
+        }
+    }
+}
+
+priv fn kem_roundtrip() -> bool needs { og_engine.native.Ossl } fails { og_engine.trust.TrustError } {
+    let keys = og_engine.trust.device_keygen()?
+    let ct = std.Vec.zeroed_u8(1120u64)
+    let ss = std.Vec.zeroed_u8(64u64)
+    assert og_engine.native.Ossl.kem_encap(keys.public, mut ct, mut ss) == 1
+    let got = og_engine.trust.kem_decapsulate(keys.secret, ct)?
+    assert got == ss
+    // A tampered ciphertext must not yield the same secret.
+    ct[5] = ct[5] ^ 1u8
+    let same = try { og_engine.trust.kem_decapsulate(keys.secret, ct)? == ss } catch { og_engine.trust.TrustError.NotVerified { .. } => false }
+    assert !same
+    true
+}
+
+test "trust x25519mlkem768 device key roundtrip" {
+    provide { og_engine.native.Ossl } {
+        let ok = try { kem_roundtrip()? } catch { og_engine.trust.TrustError.NotVerified { .. } => false }
+        assert ok == og_engine.trust.pq_ready()
+    }
+}
+
+priv fn gcm_body() -> bool needs { og_engine.native.Ossl } fails { og_engine.trust.TrustError } {
+    let key = std.Vec.filled<u8>(32u64, 7u8)
+    let nonce = std.Vec.filled<u8>(12u64, 9u8)
+    let aad = std.bytes.of_str("chunk-id")
+    let plain = std.bytes.of_str("game bytes go here")
+    let sealed = std.Vec.zeroed_u8(plain.len() + 16u64)
+    assert og_engine.native.Ossl.aes256gcm_seal(key, nonce, aad, plain, mut sealed) == 1
+    assert og_engine.trust.open_chunk(key, nonce, aad, sealed)? == plain
+    let wrong_aad = std.bytes.of_str("chunk-xx")
+    let a = try { og_engine.trust.open_chunk(key, nonce, wrong_aad, sealed)?; true } catch { og_engine.trust.TrustError.NotVerified { .. } => false }
+    assert !a
+    sealed[3] = sealed[3] ^ 1u8
+    let b = try { og_engine.trust.open_chunk(key, nonce, aad, sealed)?; true } catch { og_engine.trust.TrustError.NotVerified { .. } => false }
+    assert !b
+    true
+}
+
+test "trust aes-256-gcm opens sealed chunks and rejects tampering" {
+    provide { og_engine.native.Ossl } {
+        if og_engine.native.Ossl.openssl_version() == 0u64 {
+            // Placeholder build (no OpenSSL linked): everything must refuse.
+            let k = std.Vec.zeroed_u8(32u64)
+            let n = std.Vec.zeroed_u8(12u64)
+            let opened = try { og_engine.trust.open_chunk(k, n, n, k)?; true } catch { og_engine.trust.TrustError.NotVerified { .. } => false }
+            assert !opened
+        } else {
+            let ok = try { gcm_body()? } catch { og_engine.trust.TrustError.NotVerified { .. } => false }
+            assert ok
+        }
+    }
+}
+
+test "trust aes-256-gcm matches the NIST all-zero test vector" {
+    provide { og_engine.native.Ossl } {
+        // GCM spec test case 13: zero key, zero nonce, empty message.
+        let key = std.Vec.zeroed_u8(32u64)
+        let nonce = std.Vec.zeroed_u8(12u64)
+        let empty: Vec<u8> = []
+        let tag: Vec<u8> = [0x53u8, 0x0Fu8, 0x8Au8, 0xFBu8, 0xC7u8, 0x45u8, 0x36u8, 0xB9u8, 0xA9u8, 0x63u8, 0xB4u8, 0xF1u8, 0xC4u8, 0xCBu8, 0x73u8, 0x8Bu8]
+        let ok = try { og_engine.trust.open_chunk(key, nonce, empty, tag)?.is_empty() } catch { og_engine.trust.TrustError.NotVerified { .. } => false }
+        assert ok == (og_engine.native.Ossl.openssl_version() != 0u64)
+    }
+}
+
+test "trust sha256 matches the known abc digest" {
+    provide { og_engine.native.Ossl } {
+        let h = try { og_engine.trust.sha256_hex(std.bytes.of_str("abc"))? } catch { og_engine.trust.TrustError.NotVerified { .. } => "" }
+        if og_engine.native.Ossl.openssl_version() == 0u64 {
+            assert h == ""
+        } else {
+            assert h == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        }
+    }
 }
 
 test "crash report only for non-zero exit" {
@@ -249,7 +358,7 @@ priv fn test_game(root: str, drm_free: bool) -> og_engine.launch.Game {
     og_engine.launch.Game { slug: "moss", version: "1.0", install_root: root.clone(), exe: "run.sh", args: [], drm_free, ticket_path: "" }
 }
 
-priv fn launch_body(root: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn launch_body(root: str) -> bool needs { std.sys.Fs, std.sys.Process, og_engine.native.Ossl } fails { std.sys.IoError } {
     {
         og_engine.store.write_chunk(root, "run.sh", 0u64, std.bytes.of_str("#!/bin/sh\necho starting\necho bad thing >&2\nexit 7\n"), true)?
         let ended = try { og_engine.launch.run(test_game(root, true), .None)? } catch {
@@ -265,7 +374,7 @@ priv fn launch_body(root: str) -> bool needs { std.sys.Fs, std.sys.Process } fai
 }
 
 test "launch captures exit code and output of a crashing game" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, og_engine.native.Ossl } {
         let tmp = std.r#test.TempDir.with_prefix("og-launch")?
         let root = tmp.path()
         let ok = try { launch_body(root)? } catch { _ => false }
@@ -274,19 +383,20 @@ test "launch captures exit code and output of a crashing game" {
     }
 }
 
+priv fn start_refused(g: og_engine.launch.Game, t: Option<og_engine.launch.Ticket>) -> bool needs { og_engine.native.Ossl } {
+    try { og_engine.launch.check_may_start(g, t)?; false } catch {
+        og_engine.launch.LaunchError.Refused { .. } => true
+        og_engine.launch.LaunchError.Spawn { .. } => false
+    }
+}
+
 test "launch refuses a DRM game without a verified ticket" {
-    let g = test_game("/nowhere", false)
-    let no_ticket = try { og_engine.launch.check_may_start(g, .None)?; true } catch {
-        og_engine.launch.LaunchError.Refused { .. } => false
-        og_engine.launch.LaunchError.Spawn { .. } => true
+    provide { og_engine.native.Ossl } {
+        assert start_refused(test_game("/nowhere", false), .None)
+        let t = og_engine.launch.Ticket { public_key: std.Vec.zeroed_u8(1952u64), body: [2u8], signature: std.Vec.zeroed_u8(3309u64) }
+        assert start_refused(test_game("/nowhere", false), .Some(t))
+        assert !start_refused(test_game("/nowhere", true), .None)
     }
-    assert !no_ticket
-    let t = og_engine.launch.Ticket { public_key: [1u8], body: [2u8], signature: [3u8] }
-    let forged = try { og_engine.launch.check_may_start(g, .Some(t))?; true } catch {
-        og_engine.launch.LaunchError.Refused { .. } => false
-        og_engine.launch.LaunchError.Spawn { .. } => true
-    }
-    assert !forged
 }
 
 priv fn url_bad(base: str, slug: str, ch: str, v: str) -> bool {

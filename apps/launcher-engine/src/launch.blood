@@ -37,9 +37,8 @@ pub struct Ended {
 pub const TICKET_ENV: str = "OPENGAMES_TICKET_PATH"
 
 /// DRM-free games may always start. DRM games start only with a cached ticket
-/// whose ML-DSA-65 signature verifies; this works offline. With the stand-in
-/// verifier this always refuses.
-pub fn check_may_start(g: Game, ticket: Option<Ticket>) fails { LaunchError } {
+/// whose ML-DSA-65 signature verifies; this works offline.
+pub fn check_may_start(g: Game, ticket: Option<Ticket>) needs { og_engine.native.Ossl } fails { LaunchError } {
     if g.drm_free {
         return
     }
@@ -50,7 +49,7 @@ pub fn check_may_start(g: Game, ticket: Option<Ticket>) fails { LaunchError } {
 }
 
 /// Runs the game and waits for it to exit, capturing stdout and stderr.
-pub fn run(g: Game, ticket: Option<Ticket>) -> Ended needs { std.sys.Process } fails { LaunchError } {
+pub fn run(g: Game, ticket: Option<Ticket>) -> Ended needs { std.sys.Process, og_engine.native.Ossl } fails { LaunchError } {
     check_may_start(g, ticket)?
     let exe = try { og_engine.paths.safe_join(g.install_root, g.exe)? } catch {
         og_engine.paths.PathError.Missing { .. } => fail LaunchError.Spawn { why: "unsafe executable path" }

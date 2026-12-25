@@ -13,13 +13,19 @@ Plain structs and free functions. The launcher UI polls `queue.Queue` each frame
 | `og_engine.api` | Depot URLs, chunk response handling (retry, redirect, deny), catalog view, UI actions |
 | `og_engine.launch` | Runs a game, captures exit code and output; DRM games need a verified ticket |
 | `og_engine.crash` | Crash report with the tail of the output; https-only report endpoints |
-| `og_engine.trust` | STAND-IN for pqcrypto.Crypto: every signature and decrypt check fails closed |
+| `og_engine.trust` | ML-DSA-65 verify, X25519MLKEM768 device keys and decapsulation, AES-256-GCM chunk open, SHA-256, all through OpenSSL |
+| `og_engine.native` | FFI binding to `native/og_crypto.c`, a thin shim over OpenSSL's EVP API |
 
-## Stand-ins and what is missing
-- `pqcrypto.blood`, `depot.blood`, `core.blood`, `pkg/depot`, `pkg/sdk` are not in this repository. `plan.Manifest` mirrors the expected depot types; `trust` refuses everything until the audited OpenSSL binding is linked. So today no build can be installed and no DRM game can start. That is intended.
-- No network code: the spec forbids Blood's `pkg/tls`, so the app supplies an audited HTTPS transport and `api` decides what to do with each response.
-- Chunk hash checking, device keypair generation, DRM envelope unwrap and AES-256-GCM all belong to pqcrypto and are not implemented.
+## Crypto
+- Only OpenSSL is used (never Blood's `std.crypto`, `pkg/tls` or `pkg/jwt`). `og_engine.trust` stands where `pqcrypto.Crypto` will go and can be swapped for it.
+- A check passes only when OpenSSL returns exactly 1. ML-DSA-65 and X25519MLKEM768 need OpenSSL 3.5 or newer; on an older libcrypto they refuse.
+- Linux links the system `libcrypto`. macOS and Windows currently build `native/og_crypto_none.c`, a placeholder that refuses everything, because OpenSSL is not wired into those builds yet.
+- Tested on Linux against OpenSSL 3.5.10 (real signature accepted; changed message, signature or key rejected; KEM roundtrip; GCM tamper rejection; NIST GCM and SHA-256 vectors) and against 3.0.13 (post-quantum checks refuse). ML-DSA and ML-KEM were checked by roundtrip and tampering, not against published NIST vectors.
+
+## Still stand-ins or missing
+- `depot.blood`, `core.blood`, `pqcrypto.blood`, `pkg/depot`, `pkg/sdk` are not in this repository. `plan.Manifest` mirrors the expected depot types. The SignedManifest and EntitlementTicket byte layouts, the chunk id hash, and the DrmEnvelope format are unknown, so `trust.unwrap_drm_key` refuses.
+- No network code yet: the spec forbids Blood's `pkg/tls`, so an audited HTTPS transport (for example libcurl) still has to be bound. `api` already decides what to do with each response.
 - Gamepad and keyboard navigation live in the UI package.
 
 ## Test
-`blood test -k uri` (also `paths`, `safe_join`, `queue`, `eta`, `trust`, `crash`, `plan`, `store`, `launch`, `api`, `osreg`). Whole-workspace `blood test` on Linux fails to link the host package's native tests, which is unrelated.
+`blood test -k og_engine`. To exercise the post-quantum path, run with an OpenSSL 3.5+ `libcrypto.so.3` first on `LD_LIBRARY_PATH`. Whole-workspace `blood test` on Linux fails to link the host package's native tests, which is unrelated.
