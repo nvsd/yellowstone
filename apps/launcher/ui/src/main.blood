@@ -81,16 +81,33 @@ pub fn main() -> u8 {
         let server = ""
         let depot = ""
         let library = "og-library"
+        let make_depot = ""
+        let install = ""
         for i in 0..args.len() {
             if args[i] == "--dark" { dark = true }
             if args[i] == "--server" && i + 1 < args.len() { server = args[i + 1].clone() }
             if args[i] == "--depot" && i + 1 < args.len() { depot = args[i + 1].clone() }
             if args[i] == "--library" && i + 1 < args.len() { library = args[i + 1].clone() }
+            if args[i] == "--make-sample-depot" && i + 1 < args.len() { make_depot = args[i + 1].clone() }
+            if args[i] == "--install" && i + 1 < args.len() { install = args[i + 1].clone() }
             if args[i] == "--shot" && i + 1 < args.len() { out = args[i + 1].clone() }
             if args[i] == "--state" && i + 1 < args.len() { variant = args[i + 1].clone() }
             if args[i] == "--page" && i + 1 < args.len() { page = std.num.parse_u64(args[i + 1]) ?? 0 }
         }
         if out.len() > 0 { return shot(out, page, dark, variant) }
+        if make_depot.len() > 0 {
+            // Paper Kingdoms is owned and not installed in the sample library.
+            let demo = State.new()
+            let ok = make_sample_depot(make_depot, demo.eng.games[3].slug, demo.eng.games[3].version)
+            std.sys.Stdio.eprintln(if ok { "sample depot written to ${make_depot} for ${demo.eng.games[3].slug}" } else { "sample depot not written: this build cannot sign (needs OpenSSL 3.5 or newer) or the folder is not writable" })
+            return if ok { 0u8 } else { 8u8 }
+        }
+        if install.len() > 0 {
+            let st = State.new()
+            if depot.len() > 0 { load_depot_keys(mut st.eng, depot) }
+            st.src = Sources { depot: move depot, library: move library }
+            return install_headless(mut st, install)
+        }
         let sh = ui.Window.open(1280.0, 800.0, "Open Games", ui.tokens.Theme.Light, ui.SurfaceMode.Standard {})
         if !sh.is_open() { return 2u8 }
         defer sh.close()
@@ -110,6 +127,7 @@ pub fn main() -> u8 {
                 }
             }
         }
+        if depot.len() > 0 { load_depot_keys(mut state.eng, depot) }
         state.src = Sources { depot: move depot, library: move library, token: std.sys.Env.var("OG_TOKEN") ?? "" }
         sh.run_with(mut scene, mut state, 16u64, draw, on_live)
         0u8
