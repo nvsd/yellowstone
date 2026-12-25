@@ -279,17 +279,19 @@ priv fn serve(mut s: State, ask: Ask, mut out: ui.Cmds<Msg>) needs { og_engine.n
     }
 }
 
-/// Opens a URL the views asked for (checkout page, Discord invite) in the system browser.
-priv fn open_pending(mut s: State) needs { ui.desktop.Host } {
+/// Hands a URL the views asked for (checkout page, Discord invite) to the system browser.
+/// Blood's ui.desktop does not build on Windows in 0.0.22, so until the engine offers an
+/// https-only opener the address is shown for the user to open themselves.
+priv fn open_pending(mut s: State) {
     if s.pending_url.len() == 0 { return }
     let url = std.mem.take(mut s.pending_url)
     if !checkout_url_ok(url) { return }
-    try { ui.desktop.open_url(url)? } catch { _ => s.work_note = "The page could not be opened in your browser." }
+    s.work_note = "Open this address in your browser to continue: ${url}"
 }
 
 /// The live message handler: the plain `on`, then the server and the download worker. Ticks
 /// keep coming only while there is work.
-pub fn on_live(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Clock, og_engine.native.Http, og_engine.native.Ossl, ui.desktop.Host } {
+pub fn on_live(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Clock, og_engine.native.Http, og_engine.native.Ossl } {
     let tick = msg is .Tick
     let ask = if s.eng.server.len() > 0 { ask_of(s, msg) } else { Ask.Nothing }
     let out = on(mut s, move msg, move cmds)
