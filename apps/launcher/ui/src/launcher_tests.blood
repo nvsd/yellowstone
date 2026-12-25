@@ -199,3 +199,43 @@ test "an empty server catalog draws every page" {
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
     }
 }
+
+test "game page: purchase states, screenshots and reviews" {
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    for variant in ["", "paid", "free", "pending", "failed"] {
+        for dark in [false, true] {
+            let s = State.new()
+            s.dark = dark
+            s.page = .Game
+            apply_variant(mut s, variant)
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        }
+    }
+    let s = State.new()
+    apply_variant(mut s, "failed")
+    let i = s.game
+    assert s.eng.games[i].checkout_failed && !s.eng.games[i].owned
+    let _ = on(mut s, Msg.RetryCheckout(i), ui.Cmds.new<Msg>())
+    assert s.eng.games[i].pending && !s.eng.games[i].checkout_failed && !s.eng.games[i].owned
+
+    let _ = on(mut s, Msg.ShotStep(false), ui.Cmds.new<Msg>())
+    assert s.shot == SHOTS - 1
+    let _ = on(mut s, Msg.Shot(1), ui.Cmds.new<Msg>())
+    assert s.shot == 1
+
+    // A review needs an entitlement: nothing posts for a game the user does not own.
+    let _ = on(mut s, Msg.ReviewText { value: "Great" }, ui.Cmds.new<Msg>())
+    let _ = on(mut s, Msg.PostReview, ui.Cmds.new<Msg>())
+    assert s.review_for == ""
+    let _ = on(mut s, Msg.Open(0), ui.Cmds.new<Msg>())
+    assert s.shot == 0
+    let _ = on(mut s, Msg.PostReview, ui.Cmds.new<Msg>())
+    assert s.review_for == "lanternfall"
+    let _ = on(mut s, Msg.EditReview, ui.Cmds.new<Msg>())
+    w.invalidate()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let _ = on(mut s, Msg.OpenDiscord(0), ui.Cmds.new<Msg>())
+    assert s.pending_url.len() > 0
+}

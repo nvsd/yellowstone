@@ -66,6 +66,12 @@ pub struct Game {
     updated: str = "Dec 22"
     /// Share of positive reviews in percent, 0 when there are no reviews yet.
     rating: u64 = 0
+    /// Compressed download size, 0 when unknown.
+    download_mb: u64 = 0
+    /// The developer's checkout was cancelled or expired.
+    checkout_failed: bool = false
+    /// The game's Discord invite, "" when the developer set none.
+    discord_invite: str = ""
 }
 
 /// Price after any discount.
@@ -133,7 +139,7 @@ pub struct Engine {
 }
 
 priv fn game(slug: str, title: str, developer: str, blurb: str, tags: str, price_cents: u64, drm_free: bool, size_mb: u64, owned: bool, state: InstallState, progress: u64, hours_tenths: u64) -> Game {
-    Game { slug: slug.clone(), title: title.clone(), developer: developer.clone(), blurb: blurb.clone(), tags: tags.clone(), price_cents, drm_free, size_mb, version: "1.4.2", owned, state, progress, hours_tenths, last_played: "Yesterday", note: "Fixes save sync and adds controller remapping.", macos: drm_free, linux: drm_free, off_pct: if price_cents == 1799 { 40 } else if price_cents == 999 { 25 } else { 0 }, chunks_total: size_mb / 4, chunks_done: size_mb / 4 * progress / 1000, reused_mb: if progress > 0 { size_mb / 5 } else { 0 }, rating: 80 + size_mb % 17 }
+    Game { slug: slug.clone(), title: title.clone(), developer: developer.clone(), blurb: blurb.clone(), tags: tags.clone(), price_cents, drm_free, size_mb, version: "1.4.2", owned, state, progress, hours_tenths, last_played: "Yesterday", note: "Fixes save sync and adds controller remapping.", macos: drm_free, linux: drm_free, off_pct: if price_cents == 1799 { 40 } else if price_cents == 999 { 25 } else { 0 }, chunks_total: size_mb / 4, chunks_done: size_mb / 4 * progress / 1000, reused_mb: if progress > 0 { size_mb / 5 } else { 0 }, rating: 80 + size_mb % 17, download_mb: size_mb * 43 / 100, discord_invite: if drm_free { "https://discord.gg/${slug}" } else { "" } }
 }
 
 /// Invented sample catalog so the shell runs before the engine exists.
