@@ -50,7 +50,10 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Check and test the launcher engine
         working-directory: apps/launcher-engine
+        env:
+          OG_NET_TESTS: "1"
         run: |
+          blood pkg fetch
           blood check --all-errors
           blood test -k og_engine
 
@@ -72,7 +75,10 @@ jobs:
       - name: Check and test the launcher engine
         shell: pwsh
         working-directory: apps/launcher-engine
+        env:
+          OG_NET_TESTS: "1"
         run: |
           blood --version
+          blood pkg fetch
           blood check --all-errors
           blood test -k og_engine --show-output
