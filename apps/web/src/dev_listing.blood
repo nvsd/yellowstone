@@ -1,0 +1,283 @@
+/// Developer portal: the listing editor (`/dev/g/{slug}`).
+namespace og.web
+
+/// Field errors for the listing form. An empty string means the field is fine.
+pub struct ListingErrors {
+    pub title: str = ""
+    pub tags: str = ""
+    pub media: str = ""
+    pub os: str = ""
+    pub price: str = ""
+    pub discord: str = ""
+    pub support: str = ""
+}
+
+pub fn ListingErrors.any(e: ListingErrors) -> bool {
+    e.title.len() + e.tags.len() + e.media.len() + e.os.len() + e.price.len() + e.discord.len() + e.support.len() > 0
+}
+
+/// A public https address: `https://host...`, with no spaces and not a loopback or
+/// single-label host. This is a shape check for the form, not a reachability check.
+pub fn public_https(url: str) -> bool {
+    if !url.starts_with("https://") || url.len() < 12 { return false }
+    let rest: str = url[8..url.len()].clone()
+    let end: u64 = rest.len()
+    for i in 0..rest.len() {
+        let b: u8 = rest.byte(i)
+        if b == ' ' { return false }
+        if (b == '/' || b == '?' || b == ':') && i < end { end = i }
+    }
+    let host: str = rest[0..end].clone()
+    if host == "localhost" || host.starts_with("127.") || host.starts_with("[") { return false }
+    host.contains(".") && !host.starts_with(".") && !host.ends_with(".")
+}
+
+priv fn err_attr(e: str) -> str {
+    if e.len() > 0 { " aria-invalid='true'" } else { "" }
+}
+
+/// The help line under a field: the error when there is one, else `help` (trusted markup).
+priv fn help_or(e: str, help: str) -> str {
+    if e.len() > 0 { return "<span class='help help--error'>${esc(e)}</span>" }
+    if help.len() > 0 { "<span class='help'>${help}</span>" } else { "" }
+}
+
+priv fn os_check(g: Game, os: str) -> str {
+    let on: str = if g.os.contains(os) { " checked" } else { "" }
+    "<label class='check'><input type='checkbox' name='os_${os}' value='1'${on}>${os_label(os)}</label>"
+}
+
+/// The listing form. `g` holds what to show (the saved game, or what was just posted
+/// when `e` has errors).
+pub fn listing_form(g: Game, e: ListingErrors) -> str {
+    let here: str = "/dev/g/${enc(g.slug)}"
+    // The hidden first button makes Enter in any field mean Save, not "remove the first tag".
+    let s: str = "<form id='listing' class='dp-col' action='${here}' method='post'><button class='sr-only' type='submit' tabindex='-1' aria-hidden='true'>Save listing</button><div class='dp-grid dp-g2'><div class='dp-col'>"
+    let details: str = "<div class='card'><div class='form'>"
+    details.push("<div class='form__row'><label class='label' for='f-title'>Title</label><input class='input' id='f-title' name='title' required maxlength='80' value='${esc(g.title)}'${err_attr(e.title)}>${help_or(e.title, "")}</div>")
+    details.push("<div class='form__row'><label class='label' for='f-slug'>Slug</label><div class='dp-affix'><span>/g/</span><input id='f-slug' value='${esc(g.slug)}' readonly aria-describedby='f-slug-help'></div><span class='help' id='f-slug-help'>Fixed once the listing exists, so store links and <span class='mono'>opengames://install/${esc(g.slug)}</span> keep working.</span></div>")
+    details.push("<div class='form__row'><label class='label' for='f-desc'>Description</label><textarea class='textarea' id='f-desc' name='description' rows='5' maxlength='4000'>${esc(g.description)}</textarea><span class='help mono'>${g.description.len()} / 4000 when last saved</span></div>")
+    details.push("<div class='form__row'><label class='label' for='f-tag'>Tags</label><div class='dp-chips'>")
+    for t in g.tags {
+        details.push("<span class='tag dp-chip'><input type='hidden' name='tag' value='${esc(t)}'>${esc(t)}<button type='submit' name='rm_tag' value='${esc(t)}' aria-label='Remove ${esc(t)}'>&times;</button></span>")
+    }
+    if g.tags.len() < 8 {
+        details.push("<input id='f-tag' name='add_tag' maxlength='24' placeholder='Add a tag and press Enter' aria-label='Add tag'>")
+    }
+    details.push("</div>${help_or(e.tags, "Up to 8. Used by store filters. Adding or removing a tag saves the listing.")}</div></div></div>")
+    s.push(dp_tray("Details", "info", "", details, ""))
+
+    let media: str = "<div class='card'><div class='dp-media'>"
+    for i in 0..g.media.len() {
+        let cover: str = if i == 0 { "<span class='badge'>Cover</span>" } else { "" }
+        let first: str = if i == 0 { "" } else { "<button type='submit' name='cover_media' value='${i}'>Make cover</button>" }
+        media.push("<div class='dp-shot' style='${art_style(g)}'><input type='hidden' name='media' value='${esc(g.media[i])}'><span class='dp-shot__name'>${esc(g.media[i])}</span>${cover}<span class='dp-shot__tools'>${first}<button type='submit' name='rm_media' value='${i}' aria-label='Remove ${esc(g.media[i])}'>Remove</button></span></div>")
+    }
+    media.push("</div>")
+    if g.media.len() == 0 { media.push("<div class='dp-empty dp-empty--sm'>No images yet. The store shows the game's colours until you add one.</div>") }
+    if g.media.len() < 12 {
+        media.push("<div class='form__row dp-addmedia'><label class='label' for='f-media'>Add image</label><input class='input input--mono' id='f-media' name='add_media' placeholder='https://cdn.example.com/shot-4.png'${err_attr(e.media)}>${help_or(e.media, "An https address of a PNG or JPEG, 16:10. The first image is the cover. Static images only.")}</div>")
+    }
+    media.push("</div>")
+    s.push(dp_tray("Media", "violet", "<span class='mono muted dp-sm'>${g.media.len()} / 12</span>", media, ""))
+    s.push("</div><div class='dp-col'>")
+
+    let drm: str = "<div class='card'><fieldset class='dp-opts'><legend class='sr-only'>DRM mode</legend>"
+    drm.push(dp_opt("drm_mode", "DrmFree", g.drm_mode, "DRM free", "Players get a direct download and the game runs standalone."))
+    drm.push(dp_opt("drm_mode", "PlatformLicense", g.drm_mode, "Platform license", "Chunks are encrypted per device. The launcher passes a signed ticket to the SDK at launch."))
+    drm.push("</fieldset></div>")
+    s.push(dp_tray("DRM mode", "ok", "", drm, ""))
+
+    let shown: str = if g.pwyw { "Pay what you want" } else { money(g.price_cents) }
+    let bad_price: str = if e.price.len() > 0 { " data-invalid='1'" } else { "" }
+    let price: str = "<div class='card'><div class='form'><div class='form__row'><label class='label' for='f-price'>Price in cents (price_cents)</label><div class='dp-affix'${bad_price}><span>USD</span><input id='f-price' name='price_cents' inputmode='numeric' value='${g.price_cents}'></div>${help_or(e.price, "Shown to players as <span class='mono'>${shown}</span>. Set the pricing model under Payments.")}</div></div></div>"
+    s.push(dp_tray("Price", "warn", "", price, ""))
+
+    let plat: str = "<div class='card'><fieldset class='og-fieldset'><legend class='sr-only'>Runs on</legend>${os_check(g, "windows")}${os_check(g, "macos")}${os_check(g, "linux")}${help_or(e.os, "Shown on the store page and used by the OS filter.")}</fieldset></div>"
+    s.push(dp_tray("Runs on", "idle", "", plat, ""))
+
+    let links: str = "<div class='card'><div class='form'>"
+    links.push("<div class='form__row'><label class='label' for='f-discord'>Discord invite</label><input class='input input--mono' id='f-discord' name='discord_invite' value='${esc(g.discord_invite)}' placeholder='https://discord.gg/...'${err_attr(e.discord)}>${help_or(e.discord, "")}</div>")
+    links.push("<div class='form__row'><label class='label' for='f-support'>Support and bug report webhook URL</label><input class='input input--mono' id='f-support' name='support_webhook' value='${esc(g.support_webhook)}' placeholder='https://...'${err_attr(e.support)}>${help_or(e.support, "Crash and bug reports that players submit from the launcher are posted here.")}</div>")
+    links.push("<div><button class='btn btn--sm' type='submit' form='support-test'>Send test report</button></div></div></div>")
+    s.push(dp_tray("Links", "info", "", links, ""))
+    s.push("</div></div>")
+    let state: str = if e.any() { "<span class='dot dot--danger'></span><span>Not saved. Fix the marked fields.</span>" } else { "<span class='dot dot--warn'></span><span>Changes are kept only when you save.</span>" }
+    s.push("<div class='dp-save'>${state}<span class='dp-sp'></span><a class='btn' href='${here}'>Discard</a><button class='btn btn--primary' type='submit'>Save listing</button></div></form>")
+    s.push("<form id='support-test' action='${here}/support-test' method='post'></form>")
+    s
+}
+
+priv fn listing_view(ctx: Ctx, req: http.Request, p: DevPage, g: Game, e: ListingErrors, status: u16) -> http.Response {
+    let actions: str = "<a class='btn' href='/g/${enc(g.slug)}'>View store page</a>"
+    let intro: str = "What players see on the store page at <span class='mono'>/g/${esc(g.slug)}</span>."
+    let s: str = "<div class='dp-page'>${dev_header(p, "", "Listing", intro, actions)}${notice(req)}${listing_form(g, e)}</div>"
+    html(status, shell(ctx, "Listing: ${p.g.title}", "/dev", "", s))
+}
+
+/// `/dev/g/{slug}`: the listing editor.
+pub fn dev_listing_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
+    let here: str = "/dev/g/${enc(slug)}"
+    if ctx.user is .None { return need_login(here) }
+    let p: DevPage = dev_load(ctx, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    listing_view(ctx, req, p, p.g.clone(), ListingErrors {}, 200)
+}
+
+/// Every value posted under `key`, trimmed, without empties.
+priv fn fields(form: Vec<(str, str)>, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for kv in form {
+        if kv.0 == key {
+            let v: str = kv.1.trim()
+            if v.len() > 0 { out.push(v) }
+        }
+    }
+    out
+}
+
+/// The game a posted listing form describes, on top of the saved `base`, with the errors
+/// found. Tag and media buttons (remove, make cover, add) are applied here too.
+pub fn listing_from_form(base: Game, form: Vec<(str, str)>) -> (Game, ListingErrors) {
+    let g: Game = base.clone()
+    let e: ListingErrors = ListingErrors {}
+    g.title = field(form, "title").trim()
+    if g.title.len() == 0 { e.title = "Give the game a title." }
+    g.description = field(form, "description")
+    if g.description.len() > 4000 { g.description = g.description[0..4000].clone() }
+
+    let rm_tag: str = field(form, "rm_tag")
+    let tags: Vec<str> = []
+    for t in fields(form, "tag") {
+        if t != rm_tag && !tags.contains(t) { tags.push(t.clone()) }
+    }
+    let add_tag: str = field(form, "add_tag").trim()
+    if add_tag.len() > 0 && !tags.contains(add_tag) {
+        if tags.len() >= 8 {
+            e.tags = "A listing can have up to 8 tags. Remove one first."
+        } else if add_tag.len() > 24 {
+            e.tags = "Keep a tag to 24 characters."
+        } else {
+            tags.push(add_tag)
+        }
+    }
+    g.tags = tags
+
+    let media: Vec<str> = fields(form, "media")
+    let rm: str = field(form, "rm_media")
+    if rm.len() > 0 {
+        let i: u64 = std.num.parse_u64(rm) ?? media.len()
+        if i < media.len() { let _ = std.Vec.try_remove(mut media, i) }
+    }
+    let cover: str = field(form, "cover_media")
+    if cover.len() > 0 {
+        let i: u64 = std.num.parse_u64(cover) ?? media.len()
+        if i < media.len() && i > 0 { std.Vec.swap(mut media, 0, i) }
+    }
+    let add_media: str = field(form, "add_media").trim()
+    if add_media.len() > 0 {
+        if media.len() >= 12 {
+            e.media = "A listing can have up to 12 images."
+        } else if !public_https(add_media) {
+            e.media = "Must be a public https URL."
+        } else {
+            media.push(add_media)
+        }
+    }
+    g.media = media
+
+    let os: Vec<str> = []
+    if field(form, "os_windows") == "1" { os.push("windows") }
+    if field(form, "os_macos") == "1" { os.push("macos") }
+    if field(form, "os_linux") == "1" { os.push("linux") }
+    if os.len() == 0 { e.os = "Choose at least one operating system." }
+    g.os = os
+    g.drm_mode = if field(form, "drm_mode") == "PlatformLicense" { "PlatformLicense" } else { "DrmFree" }
+
+    let price_text: str = field(form, "price_cents").trim()
+    if price_text.len() > 7 {
+        e.price = "Enter the price in whole cents, such as 1499."
+    } else {
+        try {
+            g.price_cents = std.num.parse_u64(price_text)?
+        } catch {
+            _ => { e.price = "Enter the price in whole cents, such as 1499." }
+        }
+    }
+
+    g.discord_invite = field(form, "discord_invite").trim()
+    if g.discord_invite.len() > 0 && !public_https(g.discord_invite) { e.discord = "Must be a public https URL." }
+    g.support_webhook = field(form, "support_webhook").trim()
+    if g.support_webhook.len() > 0 && !public_https(g.support_webhook) { e.support = "Must be a public https URL." }
+    (g, e)
+}
+
+/// `POST /dev/g/{slug}`: `POST /api/games`. On a field error the form comes back as
+/// posted, with the errors, and nothing is saved.
+pub fn dev_listing_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
+    let here: str = "/dev/g/${enc(slug)}"
+    if ctx.user is .None { return need_login(here) }
+    let p: DevPage = dev_load(ctx, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let parsed: (Game, ListingErrors) = listing_from_form(p.g, form_of(req))
+    let g: Game = parsed.0.clone()
+    let e: ListingErrors = parsed.1.clone()
+    if e.any() { return listing_view(ctx, req, p, g, e, 422) }
+    Backend.dev_save_game(ctx.token, g, false) catch {
+        ApiError { message, .. } => return redirect_note(here, "err", message)
+    }
+    redirect_note(here, "ok", "Listing saved.")
+}
+
+/// `POST /dev/g/{slug}/support-test`: asks the server to post a sample bug report.
+pub fn dev_support_test_action(ctx: Ctx, slug: str) -> http.Response needs { DevApi } {
+    let here: str = "/dev/g/${enc(slug)}"
+    if ctx.user is .None { return need_login(here) }
+    let said: str = DevApi.support_test(ctx.token, slug) catch {
+        ApiError { message, .. } => return redirect_note(here, "err", message)
+    }
+    redirect_note(here, "ok", said)
+}
+
+test "public_https wants https and a real host" {
+    assert public_https("https://hooks.example.com/og/bugs")
+    assert public_https("https://discord.gg/abc")
+    assert !public_https("http://hooks.example.com/og")
+    assert !public_https("https://localhost:3000")
+    assert !public_https("https://127.0.0.1/x")
+    assert !public_https("https://intranet/hook")
+    assert !public_https("https://a b.example.com")
+}
+
+priv fn blank_game() -> Game {
+    Game { slug: "g", title: "G", developer: "D", description: "", tags: ["One", "Two"], os: ["windows"], drm_mode: "DrmFree", price_cents: 500, pwyw: false, download_bytes: 0, installed_bytes: 0, latest_version: "", discord_invite: "", media: ["a", "b", "c"], art_from: "#000", art_to: "#fff", owner_id: 1, publisher_key: "", support_webhook: "", checkout_url_template: "", webhook_secret_set: false, discord_server_id: "", discord_owner_role_id: "", discord_release_webhook: "" }
+}
+
+test "listing form: tags and media buttons are applied" {
+    let form: Vec<(str, str)> = [("title", "G"), ("tag", "One"), ("tag", "Two"), ("rm_tag", "One"), ("add_tag", "Three"), ("media", "a"), ("media", "b"), ("media", "c"), ("cover_media", "2"), ("os_linux", "1"), ("price_cents", "1499"), ("drm_mode", "PlatformLicense")]
+    let out = listing_from_form(blank_game(), form)
+    assert !out.1.any()
+    assert out.0.tags.len() == 2
+    assert out.0.tags[0] == "Two"
+    assert out.0.tags[1] == "Three"
+    assert out.0.media[0] == "c"
+    assert out.0.price_cents == 1499
+    assert out.0.drm_mode == "PlatformLicense"
+    assert out.0.os.len() == 1
+}
+
+test "listing form: bad fields are reported and shown on the field" {
+    let form: Vec<(str, str)> = [("title", " "), ("price_cents", "12.99"), ("support_webhook", "http://localhost:3000"), ("discord_invite", "discord.gg/x")]
+    let out = listing_from_form(blank_game(), form)
+    assert out.1.title.len() > 0
+    assert out.1.price.len() > 0
+    assert out.1.os.len() > 0
+    assert out.1.support == "Must be a public https URL."
+    assert out.1.discord.len() > 0
+    let html: str = listing_form(out.0, out.1)
+    assert html.contains("aria-invalid='true'")
+    assert html.contains("Must be a public https URL.")
+    assert html.contains("http://localhost:3000")
+}
