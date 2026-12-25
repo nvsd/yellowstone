@@ -40,9 +40,19 @@ typedef struct {
     uint32_t queue_depth;
 } GeyserInputStats;
 
+typedef struct {
+    int32_t  awdl_up;
+    int32_t  awdl_running;
+    int32_t  policy_enabled;
+    int32_t  suppressed;
+    int32_t  sudo_unavailable;
+    uint64_t re_down_count;
+} GeyserAwdlStats;
+
 void geyser_cli_audio_get_stats(GeyserAudioStats *out);
 void geyser_cli_video_get_stats(GeyserVideoStats *out);
 void geyser_cli_input_get_stats(GeyserInputStats *out);
+void geyser_cli_awdl_get_stats(GeyserAwdlStats *out);
 
 #ifdef __cplusplus
 }

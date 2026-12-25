@@ -1198,8 +1198,38 @@ static _Atomic int32_t g_awdl_policy_enabled = 1;
 static _Atomic int32_t g_awdl_suppress_wanted = 0;
 static _Atomic int32_t g_awdl_we_took_down = 0;
 static _Atomic int32_t g_awdl_sudo_unavailable = 0;
+static _Atomic uint64_t g_awdl_re_down_count = 0;
 static dispatch_queue_t g_awdl_queue = nil;
 static dispatch_source_t g_awdl_timer = nil;
+
+static void probe_awdl0_flags(int32_t *out_up, int32_t *out_running) {
+    int32_t up = 0, running = 0;
+    struct ifaddrs *ifap = NULL;
+    if (getifaddrs(&ifap) == 0 && ifap) {
+        for (struct ifaddrs *ifa = ifap; ifa != NULL; ifa = ifa->ifa_next) {
+            if (ifa->ifa_name && strcmp(ifa->ifa_name, "awdl0") == 0) {
+                if (ifa->ifa_flags & IFF_UP) up = 1;
+                if ((ifa->ifa_flags & IFF_UP) && (ifa->ifa_flags & IFF_RUNNING)) running = 1;
+                break;
+            }
+        }
+        freeifaddrs(ifap);
+    }
+    if (out_up) *out_up = up;
+    if (out_running) *out_running = running;
+}
+
+void geyser_cli_awdl_get_stats(GeyserAwdlStats *out) {
+    if (!out) return;
+    int32_t up = 0, running = 0;
+    probe_awdl0_flags(&up, &running);
+    out->awdl_up = up;
+    out->awdl_running = running;
+    out->policy_enabled = atomic_load_explicit(&g_awdl_policy_enabled, memory_order_relaxed);
+    out->suppressed = atomic_load_explicit(&g_awdl_we_took_down, memory_order_relaxed);
+    out->sudo_unavailable = atomic_load_explicit(&g_awdl_sudo_unavailable, memory_order_relaxed);
+    out->re_down_count = atomic_load_explicit(&g_awdl_re_down_count, memory_order_relaxed);
+}
 
 static BOOL is_awdl0_up(void) {
     BOOL up = NO;
@@ -1280,7 +1310,9 @@ void geyser_cli_set_awdl_suppressed(int32_t suppress) {
                 dispatch_source_set_event_handler(g_awdl_timer, ^{
                     if (!atomic_load(&g_awdl_suppress_wanted) || !atomic_load(&g_awdl_policy_enabled)) return;
                     if (is_awdl0_up()) {
-                        if (run_sudo_ifconfig_awdl("down") != 0) {
+                        if (run_sudo_ifconfig_awdl("down") == 0) {
+                            atomic_fetch_add_explicit(&g_awdl_re_down_count, 1, memory_order_relaxed);
+                        } else {
                             atomic_store(&g_awdl_sudo_unavailable, 1);
                         }
                     }

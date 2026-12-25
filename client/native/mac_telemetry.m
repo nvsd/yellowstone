@@ -115,16 +115,22 @@ void geyser_cli_telemetry_start(const uint8_t *host_utf8, size_t host_len,
                 memcpy(codecBuf, codec_utf8, n);
                 codecBuf[n] = '\0';
             }
+            GeyserAwdlStats aw;
+            geyser_cli_awdl_get_stats(&aw);
             NSOperatingSystemVersion osv = [[NSProcessInfo processInfo] operatingSystemVersion];
             fprintf(g_jsonl,
                 "{\"kind\":\"session_start\",\"ts_ms\":%llu,\"host\":\"%s\",\"width\":%u,\"height\":%u,"
                 "\"target_fps\":%u,\"codec\":\"%s\",\"hdr\":%s,\"macos\":\"%ld.%ld.%ld\","
-                "\"metalfx_enabled\":%s,\"ane_fg_enabled\":%s}\n",
+                "\"metalfx_enabled\":%s,\"ane_fg_enabled\":%s,"
+                "\"awdl_policy\":%s,\"awdl_up\":%s,\"awdl_running\":%s}\n",
                 (unsigned long long)g_session_start_ms, hostBuf, width, height, fps, codecBuf,
                 hdr_active ? "true" : "false",
                 (long)osv.majorVersion, (long)osv.minorVersion, (long)osv.patchVersion,
                 geyser_cli_ai_get_upscale() ? "true" : "false",
-                geyser_cli_ai_get_framegen() ? "true" : "false");
+                geyser_cli_ai_get_framegen() ? "true" : "false",
+                aw.policy_enabled ? "true" : "false",
+                aw.awdl_up ? "true" : "false",
+                aw.awdl_running ? "true" : "false");
             fflush(g_jsonl);
         }
     }
@@ -168,15 +174,17 @@ void geyser_cli_telemetry_tick(float fps, float host_encode_ms, float rtt_ms,
     GeyserAudioStats as;
     GeyserVideoStats vs;
     GeyserInputStats is;
+    GeyserAwdlStats aw;
     geyser_cli_audio_get_stats(&as);
     geyser_cli_video_get_stats(&vs);
     geyser_cli_input_get_stats(&is);
+    geyser_cli_awdl_get_stats(&aw);
 
     uint64_t now_ms = now_epoch_ms();
     uint64_t elapsed_ms = now_ms >= g_session_start_ms ? (now_ms - g_session_start_ms) : 0;
     int32_t thermal = current_thermal_state();
 
-    char line[1536];
+    char line[1792];
     int n = snprintf(line, sizeof(line),
         "{\"kind\":\"tick\",\"ts_ms\":%llu,\"elapsed_ms\":%llu,"
         "\"fps\":%.2f,\"ft_p50_ms\":%.2f,\"ft_p95_ms\":%.2f,\"ft_p99_ms\":%.2f,\"ft_max_ms\":%.2f,"
@@ -190,6 +198,7 @@ void geyser_cli_telemetry_tick(float fps, float host_encode_ms, float rtt_ms,
         "\"audio_pkts\":%llu,\"audio_buf_ms\":%.1f,\"audio_cb_frames\":%u,"
         "\"audio_underruns\":%llu,\"audio_overruns\":%llu,\"audio_priming\":%llu,\"audio_ppm\":%d,"
         "\"in_pushed\":%llu,\"in_coalesced\":%llu,\"in_dropped\":%llu,\"in_q_depth\":%u,\"cursor_changes\":%llu,"
+        "\"awdl_up\":%s,\"awdl_running\":%s,\"awdl_suppressed\":%s,\"awdl_sudo_err\":%s,\"awdl_redowns\":%llu,"
         "\"thermal\":%d}\n",
         (unsigned long long)now_ms, (unsigned long long)elapsed_ms,
         fps, ft_p50, ft_p95, ft_p99, ft_max,
@@ -207,6 +216,9 @@ void geyser_cli_telemetry_tick(float fps, float host_encode_ms, float rtt_ms,
         (unsigned long long)as.priming_cycles, as.resample_ppm,
         (unsigned long long)is.events_pushed, (unsigned long long)is.events_coalesced,
         (unsigned long long)is.events_dropped, is.queue_depth, (unsigned long long)is.cursor_changes,
+        aw.awdl_up ? "true" : "false", aw.awdl_running ? "true" : "false",
+        aw.suppressed ? "true" : "false", aw.sudo_unavailable ? "true" : "false",
+        (unsigned long long)aw.re_down_count,
         thermal);
 
     if (n > 0 && (size_t)n < sizeof(line)) {
@@ -233,9 +245,11 @@ void geyser_cli_telemetry_stop(uint64_t frames_decoded, uint64_t frames_dropped,
         GeyserAudioStats as;
         GeyserVideoStats vs;
         GeyserInputStats is;
+        GeyserAwdlStats aw;
         geyser_cli_audio_get_stats(&as);
         geyser_cli_video_get_stats(&vs);
         geyser_cli_input_get_stats(&is);
+        geyser_cli_awdl_get_stats(&aw);
         uint64_t now_ms = now_epoch_ms();
         uint64_t dur_ms = now_ms >= g_session_start_ms ? (now_ms - g_session_start_ms) : 0;
         fprintf(g_jsonl,
@@ -244,7 +258,8 @@ void geyser_cli_telemetry_stop(uint64_t frames_decoded, uint64_t frames_dropped,
             "\"present_count\":%llu,\"present_skips\":%llu,\"decode_errors\":%llu,"
             "\"ane_fg_interp\":%llu,\"ane_fg_bypass\":%llu,\"ane_fg_errors\":%llu,"
             "\"audio_pkts\":%llu,\"audio_underruns\":%llu,\"audio_overruns\":%llu,\"audio_priming\":%llu,"
-            "\"in_pushed\":%llu,\"in_dropped\":%llu}\n",
+            "\"in_pushed\":%llu,\"in_dropped\":%llu,"
+            "\"awdl_up\":%s,\"awdl_suppressed\":%s,\"awdl_sudo_err\":%s,\"awdl_redowns\":%llu}\n",
             (unsigned long long)now_ms, (unsigned long long)dur_ms,
             (unsigned long long)frames_decoded, (unsigned long long)frames_dropped,
             fec_recovered, idr_requests,
@@ -254,7 +269,9 @@ void geyser_cli_telemetry_stop(uint64_t frames_decoded, uint64_t frames_dropped,
             (unsigned long long)vs.ane_fg_errors,
             (unsigned long long)as.packets_in, (unsigned long long)as.underruns,
             (unsigned long long)as.overruns, (unsigned long long)as.priming_cycles,
-            (unsigned long long)is.events_pushed, (unsigned long long)is.events_dropped);
+            (unsigned long long)is.events_pushed, (unsigned long long)is.events_dropped,
+            aw.awdl_up ? "true" : "false", aw.suppressed ? "true" : "false",
+            aw.sudo_unavailable ? "true" : "false", (unsigned long long)aw.re_down_count);
         fclose(g_jsonl);
         g_jsonl = NULL;
     }

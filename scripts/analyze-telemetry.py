@@ -122,6 +122,12 @@ def summarize(path):
         "underrun_with_decode": underrun_with_decode,
         "in_pushed": int(last.get("in_pushed", 0)),
         "in_dropped": int(last.get("in_dropped", 0)),
+        "awdl_up_pct": (100.0 * sum(1 for t in ticks if t.get("awdl_up")) / len(ticks)) if ticks else 0.0,
+        "awdl_running_pct": (100.0 * sum(1 for t in ticks if t.get("awdl_running")) / len(ticks)) if ticks else 0.0,
+        "awdl_suppressed": bool(last.get("awdl_suppressed", False)),
+        "awdl_sudo_err": any(bool(t.get("awdl_sudo_err", False)) for t in ticks),
+        "awdl_redowns": int(last.get("awdl_redowns", 0)),
+        "awdl_tracked": any("awdl_up" in t for t in ticks),
         "thermal_max": max([int(t.get("thermal", 0)) for t in ticks] or [0]),
     }
 
@@ -164,6 +170,10 @@ def print_report(s):
         s["host_enc_p50_ms"], s["bitrate_p50_mbps"], s["fec_recovered"]))
     print("  RTT / Jitter:    RTT p50=%.2fms  p99=%.2fms | Jitter p95=%.2fms" % (
         s["rtt_p50_ms"], s["rtt_p99_ms"], s["jitter_p95_ms"]))
+    if s["awdl_tracked"]:
+        print("  AWDL (awdl0):    UP=%.0f%% (RUNNING=%.0f%%) | suppressed=%s | re-downs=%d | sudo_err=%s" % (
+            s["awdl_up_pct"], s["awdl_running_pct"], s["awdl_suppressed"],
+            s["awdl_redowns"], s["awdl_sudo_err"]))
     print("\nAudio & Input & Thermals:")
     print("  Audio Buffer:    p50=%.1fms  min=%.1fms | cb=%d frames | underruns=%d  overruns=%d" % (
         s["audio_buf_p50_ms"], s["audio_buf_min_ms"], s["audio_cb_frames"],
@@ -181,6 +191,12 @@ def print_report(s):
     if s["rtt_p99_ms"] > 20.0 or s["jitter_p95_ms"] > 5.0:
         findings.append("NETWORK: High tail latency (RTT p99=%.1fms, jitter p95=%.1fms) — check Wi-Fi/AWDL or AP channel." % (
             s["rtt_p99_ms"], s["jitter_p95_ms"]))
+    if s["awdl_tracked"] and s["awdl_up_pct"] > 5.0:
+        if s["awdl_sudo_err"]:
+            findings.append("AWDL: awdl0 was UP for %.0f%% of session (passwordless sudo not configured for /sbin/ifconfig awdl0)." % s["awdl_up_pct"])
+        else:
+            findings.append("AWDL: awdl0 was UP for %.0f%% of session (re-downs=%d) — AirDrop/AirPlay radio-hops may cause spikes." % (
+                s["awdl_up_pct"], s["awdl_redowns"]))
     if s["frames_dropped"] > 0:
         findings.append("VIDEO: %d dropped frames (%d IDR requests)." % (s["frames_dropped"], s["idr_requests"]))
     if s["ane_errors"] > 0:
