@@ -16,6 +16,7 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Check, test, and benchmark Blood workspace
         run: |
+          blood pkg fetch
           blood check --all-errors
           blood test --show-output
           blood bench --samples 5
