@@ -1,0 +1,109 @@
+namespace og_engine.http
+
+// HttpChunkStore: fetches manifests and chunks over HTTPS (libcurl), with
+// retry/backoff and presigned-redirect handling decided by og_engine.api.
+// Fetched bytes are untrusted until og_engine.trust has verified them.
+
+pub enum HttpError {
+    /// Network or TLS failure (includes certificate errors).
+    Network
+    /// The response did not fit in `max_len`.
+    TooLarge
+    /// The URL was not https or was malformed.
+    BadUrl
+    /// Not signed in or not entitled.
+    Denied
+    /// Still failing after all retries, or the server said it is gone.
+    GaveUp { status: u64 }
+}
+
+pub struct Response {
+    pub status: u64
+    pub body: Vec<u8>
+    /// Redirect target, empty when there is none.
+    pub location: str
+}
+
+priv fn cstr_of(buf: [u8]) -> str {
+    let n: u64 = 0u64
+    while n < buf.len() && buf[n] != 0u8 {
+        n += 1u64
+    }
+    try { std.text.from_utf8_slice(buf[0u64..n])? } catch { _ => "" }
+}
+
+/// One HTTPS GET. `token` may be empty. `cap_bps` 0 means no bandwidth cap.
+pub fn get(url: str, token: str, max_len: u64, cap_bps: u64) -> Response needs { og_engine.native.Http } fails { HttpError } {
+    if !url.starts_with("https://") {
+        fail HttpError.BadUrl
+    }
+    let body = std.Vec.zeroed_u8(max_len)
+    let loc = std.Vec.zeroed_u8(4097u64)
+    let status: Vec<u32> = [0u32]
+    let n = og_engine.native.Http.get(url, token, cap_bps, mut body, mut status, mut loc)
+    if n == -2 {
+        fail HttpError.TooLarge
+    }
+    if n == -3 {
+        fail HttpError.BadUrl
+    }
+    if n < 0 {
+        fail HttpError.Network
+    }
+    std.Vec.resize_u8(mut body, n.to_u64(), 0u8)
+    Response { status: status[0].to_u64(), body, location: cstr_of(loc) }
+}
+
+priv fn get_or_zero(url: str, token: str, max_len: u64, cap_bps: u64) -> Response needs { og_engine.native.Http } fails { HttpError } {
+    try { get(url, token, max_len, cap_bps)? } catch {
+        HttpError.Network => Response { status: 0u64, body: [], location: "" }
+        HttpError.TooLarge => fail HttpError.TooLarge
+        HttpError.BadUrl => fail HttpError.BadUrl
+        HttpError.Denied => fail HttpError.Denied
+        HttpError.GaveUp { status } => fail HttpError.GaveUp { status }
+    }
+}
+
+/// Fetches one chunk by its stored id, retrying with backoff and following
+/// one presigned redirect (https only, without the session token).
+/// `want_len` 0 skips the length check (used for manifests).
+pub fn fetch(url: str, token: str, want_len: u64, max_len: u64, cap_bps: u64) -> Vec<u8> needs { og_engine.native.Http, std.sys.Clock } fails { HttpError } {
+    let attempt: u64 = 0u64
+    loop {
+        let r = get_or_zero(url, token, max_len, cap_bps)?
+        let next = og_engine.api.on_chunk_response(r.status, attempt, r.body.len(), want_len)
+        match next {
+            og_engine.api.Next.Accept => { return r.body }
+            og_engine.api.Next.Denied => { fail HttpError.Denied }
+            og_engine.api.Next.GiveUp => { fail HttpError.GaveUp { status: r.status } }
+            og_engine.api.Next.Follow => {
+                if !og_engine.api.redirect_ok(r.location) {
+                    fail HttpError.BadUrl
+                }
+                let r2 = get_or_zero(r.location, "", max_len, cap_bps)?
+                if og_engine.api.on_chunk_response(r2.status, attempt, r2.body.len(), want_len) == og_engine.api.Next.Accept {
+                    return r2.body
+                }
+                if attempt + 1u64 >= og_engine.api.MAX_ATTEMPTS {
+                    fail HttpError.GaveUp { status: r2.status }
+                }
+                std.sys.Clock.sleep(std.time.millis(og_engine.queue.backoff_ms(attempt).to_i64()))
+            }
+            og_engine.api.Next.Retry { after_ms } => {
+                std.sys.Clock.sleep(std.time.millis(after_ms.to_i64()))
+            }
+        }
+        attempt += 1u64
+    }
+}
+
+pub fn fetch_chunk(base: str, stored_id: str, token: str, want_len: u64, cap_bps: u64) -> Vec<u8> needs { og_engine.native.Http, std.sys.Clock } fails { HttpError } {
+    let url = try { og_engine.api.chunk_url(base, stored_id)? } catch { og_engine.api.ApiError.BadInput { .. } => fail HttpError.BadUrl }
+    fetch(url, token, want_len, want_len + 64u64, cap_bps)?
+}
+
+/// Manifests are capped at 64 MiB.
+pub fn fetch_manifest(base: str, slug: str, channel: str, version: str, token: str) -> Vec<u8> needs { og_engine.native.Http, std.sys.Clock } fails { HttpError } {
+    let url = try { og_engine.api.manifest_url(base, slug, channel, version)? } catch { og_engine.api.ApiError.BadInput { .. } => fail HttpError.BadUrl }
+    fetch(url, token, 0u64, 67108864u64, 0u64)?
+}

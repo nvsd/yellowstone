@@ -1,0 +1,111 @@
+namespace og_engine.trust
+
+// Signature, key-exchange and decryption checks, all delegated to OpenSSL
+// through og_engine.native.Ossl. This stands where pqcrypto.Crypto will go:
+// same operations, so Zack's audited binding can replace it.
+//
+// Everything fails closed. A check passes only when OpenSSL returns exactly 1.
+// On an OpenSSL older than 3.5 (no ML-DSA-65 / X25519MLKEM768) every
+// post-quantum check refuses. Blood's std.crypto is never used.
+
+pub enum TrustError {
+    NotVerified { why: str }
+}
+
+pub const MLDSA65_PK_LEN: u64 = 1952u64
+pub const MLDSA65_SIG_LEN: u64 = 3309u64
+pub const KEM_PUB_LEN: u64 = 1216u64
+pub const KEM_PRIV_LEN: u64 = 2432u64
+pub const KEM_CT_LEN: u64 = 1120u64
+pub const KEM_SECRET_LEN: u64 = 64u64
+
+/// True when this machine's OpenSSL can do the post-quantum checks.
+pub fn pq_ready() -> bool needs { og_engine.native.Ossl } {
+    og_engine.native.Ossl.pq_ready() == 1
+}
+
+/// ML-DSA-65 verification of a SignedManifest or EntitlementTicket.
+pub fn verify_mldsa65(public_key: [u8], message: [u8], signature: [u8]) needs { og_engine.native.Ossl } fails { TrustError } {
+    if public_key.len() != MLDSA65_PK_LEN || signature.len() != MLDSA65_SIG_LEN {
+        fail TrustError.NotVerified { why: "wrong ML-DSA-65 key or signature size" }
+    }
+    let r = og_engine.native.Ossl.mldsa65_verify(public_key, message, signature)
+    if r == 1 {
+        return
+    }
+    if r < 0 {
+        fail TrustError.NotVerified { why: "this OpenSSL has no ML-DSA-65 (needs 3.5 or newer); refusing" }
+    }
+    fail TrustError.NotVerified { why: "signature does not match" }
+}
+
+/// Gate used before any file is written: no verified manifest, no install.
+pub fn may_write_files(public_key: [u8], manifest: [u8], signature: [u8]) -> bool needs { og_engine.native.Ossl } {
+    try { verify_mldsa65(public_key, manifest, signature)?; true } catch { TrustError.NotVerified { .. } => false }
+}
+
+pub struct DeviceKeys {
+    /// Registered with the server on login.
+    pub public: Vec<u8>
+    /// Stays on this device. Store with owner-only permissions.
+    pub secret: Vec<u8>
+}
+
+/// Generates the per-device X25519MLKEM768 keypair.
+pub fn device_keygen() -> DeviceKeys needs { og_engine.native.Ossl } fails { TrustError } {
+    let public = std.Vec.zeroed_u8(KEM_PUB_LEN)
+    let secret = std.Vec.zeroed_u8(KEM_PRIV_LEN)
+    if og_engine.native.Ossl.kem_keygen(mut public, mut secret) != 1 {
+        fail TrustError.NotVerified { why: "X25519MLKEM768 key generation unavailable (needs OpenSSL 3.5 or newer)" }
+    }
+    DeviceKeys { public, secret }
+}
+
+/// X25519MLKEM768 decapsulation: recovers the 64-byte shared secret the
+/// server wrapped for this device.
+pub fn kem_decapsulate(device_secret: [u8], ciphertext: [u8]) -> Vec<u8> needs { og_engine.native.Ossl } fails { TrustError } {
+    if device_secret.len() != KEM_PRIV_LEN || ciphertext.len() != KEM_CT_LEN {
+        fail TrustError.NotVerified { why: "wrong X25519MLKEM768 key or ciphertext size" }
+    }
+    let ss = std.Vec.zeroed_u8(KEM_SECRET_LEN)
+    if og_engine.native.Ossl.kem_decap(device_secret, ciphertext, mut ss) != 1 {
+        fail TrustError.NotVerified { why: "X25519MLKEM768 decapsulation failed or unavailable" }
+    }
+    ss
+}
+
+/// AES-256-GCM chunk decryption. `sealed` is ciphertext followed by the
+/// 16-byte tag. Nothing is returned unless the tag verifies.
+pub fn open_chunk(key: [u8], nonce: [u8], aad: [u8], sealed: [u8]) -> Vec<u8> needs { og_engine.native.Ossl } fails { TrustError } {
+    if key.len() != 32u64 || nonce.len() != 12u64 || sealed.len() < 16u64 {
+        fail TrustError.NotVerified { why: "wrong AES-256-GCM key, nonce or chunk size" }
+    }
+    let out = std.Vec.zeroed_u8(sealed.len() - 16u64)
+    if og_engine.native.Ossl.aes256gcm_open(key, nonce, aad, sealed, mut out) != 1 {
+        fail TrustError.NotVerified { why: "chunk failed authentication" }
+    }
+    out
+}
+
+/// STAND-IN. The DrmEnvelope layout (how the content key is derived from the
+/// KEM secret and bound to the entitlement) is defined by depot.blood /
+/// pqcrypto.blood, which are not in this repository. Guessing it would be
+/// wrong, so this refuses. The primitives it needs are above.
+pub fn unwrap_drm_key(device_secret: [u8], envelope: [u8]) -> Vec<u8> fails { TrustError } {
+    fail TrustError.NotVerified { why: "DrmEnvelope format is not defined in this repository; refusing" }
+}
+
+/// SHA-256 of a chunk, lowercase hex.
+pub fn sha256_hex(data: [u8]) -> str needs { og_engine.native.Ossl } fails { TrustError } {
+    let d = std.Vec.zeroed_u8(32u64)
+    if og_engine.native.Ossl.sha256(data, mut d) != 1 {
+        fail TrustError.NotVerified { why: "SHA-256 unavailable" }
+    }
+    let hex = "0123456789abcdef"
+    let out = std.bytes.Bytes.with_capacity(64u64)
+    for b in d {
+        out.push_byte(hex.byte((b >> 4u8).to_u64()))
+        out.push_byte(hex.byte((b & 15u8).to_u64()))
+    }
+    try { out.to_str()? } catch { _ => fail TrustError.NotVerified { why: "hex" } }
+}

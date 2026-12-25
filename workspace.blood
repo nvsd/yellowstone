@@ -1,5 +1,5 @@
 Workspace {
-    members: ["core", "host", "client", "apps/web"]
+    members: ["core", "host", "client", "apps/launcher-engine", "apps/web"]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
         Grant { via: ["http", "tls"], caps: [.Fs] }

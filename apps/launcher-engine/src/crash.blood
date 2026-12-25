@@ -1,0 +1,41 @@
+namespace og_engine.crash
+
+// Crash capture: keep the last part of a game's output and its exit code so
+// the user can read it and choose to send it to the game's support endpoint.
+
+@derive(std.Json)
+pub struct Report {
+    pub slug: str
+    pub version: str
+    pub exit_code: i64
+    pub output_tail: str
+}
+
+pub const TAIL_MAX: u64 = 16384u64
+
+/// Keeps at most the last TAIL_MAX bytes of `output`, cut at a character boundary.
+pub fn tail(output: str) -> str {
+    let n = output.len()
+    if n <= TAIL_MAX {
+        return output.clone()
+    }
+    let start = n - TAIL_MAX
+    let cut: u64 = start
+    while cut < n && !output.is_char_boundary(cut) {
+        cut += 1u64
+    }
+    output[cut..n].clone()
+}
+
+/// A report is only made for a non-zero exit code.
+pub fn report_for(slug: str, version: str, exit_code: i64, output: str) -> Option<Report> {
+    if exit_code == 0 {
+        return .None
+    }
+    .Some(Report { slug: slug.clone(), version: version.clone(), exit_code, output_tail: tail(output) })
+}
+
+/// Reports are only sent to https endpoints.
+pub fn endpoint_ok(url: str) -> bool {
+    url.starts_with("https://") && url.len() > 8u64
+}

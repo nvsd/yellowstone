@@ -1,0 +1,6 @@
+/// Open Games desktop launcher. Standalone workspace so the streaming host and Mac client
+/// in the repository root keep building untouched. `ui` is the app shell and views; the
+/// engine thread adds its package beside it.
+Workspace {
+    members: ["ui"]
+}

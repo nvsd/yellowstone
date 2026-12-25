@@ -1,0 +1,189 @@
+namespace og_engine.api
+
+// Server API contract pieces the engine needs, without doing any network I/O.
+// The spec requires audited TLS and forbids Blood's pkg/tls, so the HTTP
+// transport is supplied by the host app; this module builds the requests and
+// decides what to do with the responses (HttpChunkStore logic, sans I/O).
+
+pub enum ApiError {
+    BadInput { what: str }
+}
+
+priv fn token_ok(s: str) -> bool {
+    let n = s.len()
+    if n == 0u64 || n > 128u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let b = s.byte(i)
+        let ok = (b >= 0x61u8 && b <= 0x7Au8) || (b >= 0x41u8 && b <= 0x5Au8) || (b >= 0x30u8 && b <= 0x39u8) || b == 0x2Du8 || b == 0x5Fu8 || b == 0x2Eu8
+        if !ok {
+            return false
+        }
+        i += 1u64
+    }
+    !s.contains("..")
+}
+
+priv fn base_ok(base: str) -> bool {
+    base.starts_with("https://") && !base.ends_with("/")
+}
+
+/// GET /api/depot/{slug}/{channel}/{version}/manifest
+pub fn manifest_url(base: str, slug: str, channel: str, version: str) -> str fails { ApiError } {
+    if !base_ok(base) {
+        fail ApiError.BadInput { what: "server must be https" }
+    }
+    if !og_engine.uri.slug_ok(slug) || !token_ok(channel) || !token_ok(version) {
+        fail ApiError.BadInput { what: "slug, channel or version" }
+    }
+    "${base}/api/depot/${slug}/${channel}/${version}/manifest"
+}
+
+/// GET /api/depot/chunks/{stored_id}
+pub fn chunk_url(base: str, stored_id: str) -> str fails { ApiError } {
+    if !base_ok(base) {
+        fail ApiError.BadInput { what: "server must be https" }
+    }
+    if !token_ok(stored_id) {
+        fail ApiError.BadInput { what: "chunk id" }
+    }
+    "${base}/api/depot/chunks/${stored_id}"
+}
+
+@derive(Eq)
+pub enum Next {
+    /// Body is the chunk; hand it to verification.
+    Accept
+    /// Presigned redirect: fetch `Location` (https only) without the session token.
+    Follow
+    /// Try again after this many milliseconds.
+    Retry { after_ms: u64 }
+    /// Not signed in or not entitled: stop and tell the user.
+    Denied
+    /// Give up on this chunk; the game is left resumable.
+    GiveUp
+}
+
+pub const MAX_ATTEMPTS: u64 = 6u64
+
+/// What to do with a chunk response. `status` 0 means a network error.
+pub fn on_chunk_response(status: u64, attempt: u64, body_len: u64, want_len: u64) -> Next {
+    if status == 200u64 {
+        if body_len == want_len || want_len == 0u64 {
+            return Next.Accept
+        }
+        // Truncated or padded body: treat like a network error.
+    } else if status == 301u64 || status == 302u64 || status == 303u64 || status == 307u64 || status == 308u64 {
+        return Next.Follow
+    } else if status == 401u64 || status == 403u64 {
+        return Next.Denied
+    } else if status == 404u64 || status == 410u64 {
+        return Next.GiveUp
+    }
+    if attempt + 1u64 >= MAX_ATTEMPTS {
+        return Next.GiveUp
+    }
+    Next.Retry { after_ms: og_engine.queue.backoff_ms(attempt) }
+}
+
+/// A redirect target is only followed over https.
+pub fn redirect_ok(location: str) -> bool {
+    location.starts_with("https://") && location.len() > 8u64
+}
+
+/// How many chunk downloads may run at once, given what is in flight.
+pub fn free_slots(max_parallel: u64, in_flight: u64) -> u64 {
+    let cap = if max_parallel == 0u64 { 1u64 } else if max_parallel > 16u64 { 16u64 } else { max_parallel }
+    if in_flight >= cap { 0u64 } else { cap - in_flight }
+}
+
+// ---- Catalog and library view for the UI -------------------------------
+
+@derive(std.Json)
+pub struct GameInfo {
+    pub slug: str
+    pub title: str
+    pub developer: str
+    pub description: str
+    pub tags: Vec<str>
+    pub price_cents: u64
+    pub drm_free: bool
+    pub download_size: u64
+    pub installed_size: u64
+    pub latest_version: str
+    pub discord_invite: str
+    pub owned: bool
+}
+
+@derive(Copy, Eq)
+pub enum Action {
+    Install
+    Update
+    Play
+    Verify
+    Pause
+    Resume
+    Cancel
+    Uninstall
+}
+
+/// The main button for a game in the Library.
+pub fn primary_action(state: og_engine.queue.InstallState, paused: bool) -> Action {
+    match state {
+        og_engine.queue.InstallState.NotInstalled => Action.Install
+        og_engine.queue.InstallState.Queued => if paused { Action.Resume } else { Action.Pause }
+        og_engine.queue.InstallState.Downloading => if paused { Action.Resume } else { Action.Pause }
+        og_engine.queue.InstallState.Verifying => Action.Cancel
+        og_engine.queue.InstallState.UpdateAvailable => Action.Update
+        og_engine.queue.InstallState.Ready => Action.Play
+        og_engine.queue.InstallState.Corrupted => Action.Verify
+    }
+}
+
+/// What the app must do after an action was applied to the queue.
+@derive(Eq)
+pub enum Effect {
+    Nothing
+    /// Fetch the manifest and start (or continue) downloading this game.
+    StartDownload
+    StartVerify
+    Launch
+    /// Delete partial files and partial state.
+    DeletePartial
+    /// Delete the install folder.
+    DeleteInstall
+    /// The action does not apply in the current state.
+    Refused
+}
+
+/// Applies a UI action for `slug`. `state` is the game's current install state
+/// (from the queue item if it has one, otherwise from the installed library).
+pub fn apply(mut q: og_engine.queue.Queue, slug: str, state: og_engine.queue.InstallState, act: Action) -> Effect {
+    if !og_engine.uri.slug_ok(slug) {
+        return Effect.Refused
+    }
+    match act {
+        Action.Install => {
+            if state != og_engine.queue.InstallState.NotInstalled { return Effect.Refused }
+            if og_engine.queue.enqueue(mut q, slug, 0u64, 0u64) { Effect.StartDownload } else { Effect.Refused }
+        }
+        Action.Update => {
+            if state != og_engine.queue.InstallState.UpdateAvailable { return Effect.Refused }
+            if og_engine.queue.enqueue(mut q, slug, 0u64, 0u64) { Effect.StartDownload } else { Effect.Refused }
+        }
+        Action.Play => if state == og_engine.queue.InstallState.Ready { Effect.Launch } else { Effect.Refused }
+        Action.Verify => {
+            if state == og_engine.queue.InstallState.Ready || state == og_engine.queue.InstallState.Corrupted { Effect.StartVerify } else { Effect.Refused }
+        }
+        Action.Pause => if og_engine.queue.set_paused(mut q, slug, true) { Effect.Nothing } else { Effect.Refused }
+        Action.Resume => if og_engine.queue.set_paused(mut q, slug, false) { Effect.StartDownload } else { Effect.Refused }
+        Action.Cancel => if og_engine.queue.cancel(mut q, slug) { Effect.DeletePartial } else { Effect.Refused }
+        Action.Uninstall => {
+            if state == og_engine.queue.InstallState.Downloading || state == og_engine.queue.InstallState.Verifying { return Effect.Refused }
+            og_engine.queue.cancel(mut q, slug)
+            Effect.DeleteInstall
+        }
+    }
+}

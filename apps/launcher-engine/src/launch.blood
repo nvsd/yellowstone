@@ -1,0 +1,72 @@
+namespace og_engine.launch
+
+// Launching a game and capturing how it ended.
+
+pub enum LaunchError {
+    /// The game is not allowed to start (for example a DRM ticket could not be verified).
+    Refused { why: str }
+    /// The game could not be started at all.
+    Spawn { why: str }
+}
+
+pub struct Game {
+    pub slug: str
+    pub version: str
+    pub install_root: str
+    /// Manifest-relative path of the executable.
+    pub exe: str
+    pub args: Vec<str>
+    pub drm_free: bool
+    /// Path of the cached EntitlementTicket (DRM builds only).
+    pub ticket_path: str
+}
+
+pub struct Ticket {
+    pub public_key: Vec<u8>
+    pub body: Vec<u8>
+    pub signature: Vec<u8>
+}
+
+pub struct Ended {
+    pub exit_code: i64
+    /// .Some when the game exited with a non-zero code.
+    pub crash: Option<og_engine.crash.Report>
+}
+
+/// Environment variable the game SDK (pkg/sdk) reads to find the ticket.
+pub const TICKET_ENV: str = "OPENGAMES_TICKET_PATH"
+
+/// DRM-free games may always start. DRM games start only with a cached ticket
+/// whose ML-DSA-65 signature verifies; this works offline.
+pub fn check_may_start(g: Game, ticket: Option<Ticket>) needs { og_engine.native.Ossl } fails { LaunchError } {
+    if g.drm_free {
+        return
+    }
+    let .Some(t) = ticket else { fail LaunchError.Refused { why: "no cached entitlement ticket" } }
+    try { og_engine.trust.verify_mldsa65(t.public_key, t.body, t.signature)? } catch {
+        og_engine.trust.TrustError.NotVerified { why } => fail LaunchError.Refused { why }
+    }
+}
+
+/// Runs the game and waits for it to exit, capturing stdout and stderr.
+pub fn run(g: Game, ticket: Option<Ticket>) -> Ended needs { std.sys.Process, og_engine.native.Ossl } fails { LaunchError } {
+    check_may_start(g, ticket)?
+    let exe = try { og_engine.paths.safe_join(g.install_root, g.exe)? } catch {
+        og_engine.paths.PathError.Missing { .. } => fail LaunchError.Spawn { why: "unsafe executable path" }
+    }
+    let cmd = std.sys.command(exe)
+    for a in g.args {
+        std.sys.arg(mut cmd, a)
+    }
+    std.sys.in_dir(mut cmd, g.install_root)
+    let out = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { path, .. } => fail LaunchError.Spawn { why: "could not start ${path}" }
+    }
+    let code: i64 = match out.status {
+        std.sys.Exit.Code { code } => code.to_i64()
+        std.sys.Exit.Signal { number } => 128 + number.to_i64()
+        std.sys.Exit.Unknown => -1
+    }
+    let text = "${out.stdout}${out.stderr}"
+    Ended { exit_code: code, crash: og_engine.crash.report_for(g.slug, g.version, code, text) }
+}

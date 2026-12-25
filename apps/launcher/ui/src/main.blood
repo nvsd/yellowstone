@@ -1,0 +1,56 @@
+/// Open Games launcher entry. `blood run launcher.main` from apps/launcher opens the window.
+/// `--shot out.png [--page N] [--dark]` renders one page offscreen to a PNG and exits
+/// (pages: 0 Home, 1 Store, 2 Library, 3 Downloads, 4 Settings, 5 Game).
+namespace launcher
+
+priv fn page_at(n: u64) -> Page {
+    match n {
+        1 => .Store
+        2 => .Library
+        3 => .Downloads
+        4 => .Settings
+        5 => .Game
+        _ => .Home
+    }
+}
+
+priv fn shot(path: str, page: u64, dark: bool) -> u8 needs { ui.WindowHost } {
+    let theme = if dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+    let sh = ui.Window.open(1280.0, 800.0, "Open Games", theme, ui.SurfaceMode.Headless {})
+    if !sh.is_open() { return 2u8 }
+    defer sh.close()
+    let scene = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
+    scene.prefer(.Instant)
+    let state = State.new()
+    state.dark = dark
+    state.page = page_at(page)
+    for _ in 0..3u64 {
+        scene.invalidate()
+        let kind = scene.step_host_with(state, mut sh, draw)
+        let _ = sh.present_offscreen(mut scene, kind, false)
+    }
+    if sh.screenshot(path) { 0u8 } else { 7u8 }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.SystemEnv } {
+        let args = std.os.args()
+        let out = ""
+        let page: u64 = 0
+        let dark = false
+        for i in 0..args.len() {
+            if args[i] == "--dark" { dark = true }
+            if args[i] == "--shot" && i + 1 < args.len() { out = args[i + 1].clone() }
+            if args[i] == "--page" && i + 1 < args.len() { page = std.num.parse_u64(args[i + 1]) ?? 0 }
+        }
+        if out.len() > 0 { return shot(out, page, dark) }
+        let sh = ui.Window.open(1280.0, 800.0, "Open Games", ui.tokens.Theme.Light, ui.SurfaceMode.Standard {})
+        if !sh.is_open() { return 2u8 }
+        defer sh.close()
+        let _ = sh.set_min_size(1024.0, 640.0)
+        let scene = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
+        let state = State.new()
+        sh.run_with(mut scene, mut state, 16u64, draw, on)
+        0u8
+    }
+}

@@ -1,0 +1,602 @@
+namespace og_engine.tests
+
+test "uri parses install, launch and auth callback" {
+    assert og_engine.uri.parse("opengames://install/moss-runner")? == og_engine.uri.Action.Install { slug: "moss-runner" }
+    assert og_engine.uri.parse("opengames://launch/abc123")? == og_engine.uri.Action.Launch { slug: "abc123" }
+    assert og_engine.uri.parse("opengames://auth/callback?code=xyz")? == og_engine.uri.Action.AuthCallback { query: "code=xyz" }
+}
+
+priv fn uri_bad(u: str) -> bool {
+    try { og_engine.uri.parse(u)?; false } catch { og_engine.uri.UriError.BadUri { .. } => true }
+}
+
+test "uri rejects anything else" {
+    assert uri_bad("http://install/x")
+    assert uri_bad("opengames://install/")
+    assert uri_bad("opengames://install/../etc")
+    assert uri_bad("opengames://install/a/b")
+    assert uri_bad("opengames://launch/Has Space")
+    assert uri_bad("opengames://delete/x")
+    assert uri_bad("opengames://auth/callbackx")
+}
+
+test "paths follow each OS convention" {
+    let e = og_engine.paths.EnvIn { home: "/home/z", xdg_data_home: "", xdg_config_home: "/cfg", local_app_data: "C:\\Users\\z\\AppData\\Local" }
+    let m = og_engine.paths.dirs(og_engine.paths.Os.Macos, e)?
+    assert m.data == "/home/z/Library/Application Support/OpenGames"
+    let l = og_engine.paths.dirs(og_engine.paths.Os.Linux, e)?
+    assert l.data == "/home/z/.local/share/open-games"
+    assert l.config == "/cfg/open-games"
+    let w = og_engine.paths.dirs(og_engine.paths.Os.Windows, e)?
+    assert w.data == "C:\\Users\\z\\AppData\\Local\\OpenGames"
+}
+
+priv fn join_bad(rel: str) -> bool {
+    try { og_engine.paths.safe_join("/games/x", rel)?; false } catch { og_engine.paths.PathError.Missing { .. } => true }
+}
+
+test "safe_join refuses escapes" {
+    assert og_engine.paths.safe_join("/games/x", "bin/game")? == "/games/x/bin/game"
+    assert join_bad("../x")
+    assert join_bad("/etc/passwd")
+    assert join_bad("a/../../b")
+    assert join_bad("C:\\x")
+    assert join_bad("")
+}
+
+test "queue order, pause, reorder and cancel" {
+    let q = og_engine.queue.new_queue()
+    assert og_engine.queue.enqueue(mut q, "a", 2u64, 200u64)
+    assert og_engine.queue.enqueue(mut q, "b", 1u64, 50u64)
+    assert og_engine.queue.enqueue(mut q, "c", 1u64, 50u64)
+    assert !og_engine.queue.enqueue(mut q, "a", 2u64, 200u64)
+    assert og_engine.queue.next_active(q) == .Some(0u64)
+    assert og_engine.queue.set_paused(mut q, "a", true)
+    assert og_engine.queue.next_active(q) == .Some(1u64)
+    assert og_engine.queue.move_to(mut q, "c", 0u64)
+    assert q.items[0].slug == "c"
+    assert q.items[1].slug == "a"
+    assert og_engine.queue.move_to(mut q, "c", 99u64)
+    assert q.items[2].slug == "c"
+    assert og_engine.queue.cancel(mut q, "b")
+    assert q.items.len() == 2u64
+    assert !og_engine.queue.cancel(mut q, "zzz")
+}
+
+test "queue progress reaches ready only through verify" {
+    let q = og_engine.queue.new_queue()
+    og_engine.queue.enqueue(mut q, "a", 2u64, 200u64)
+    assert og_engine.queue.record_chunk(mut q, "a", 120u64, false)
+    assert q.items[0].state == og_engine.queue.InstallState.Downloading
+    assert !og_engine.queue.finish_verify(mut q, "a", true)
+    assert og_engine.queue.record_chunk(mut q, "a", 80u64, true)
+    assert q.items[0].state == og_engine.queue.InstallState.Verifying
+    assert q.items[0].bytes_downloaded == 120u64
+    assert q.items[0].bytes_reused == 80u64
+    assert !og_engine.queue.record_chunk(mut q, "a", 1u64, false)
+    assert og_engine.queue.finish_verify(mut q, "a", false)
+    assert q.items[0].state == og_engine.queue.InstallState.Corrupted
+}
+
+test "queue survives a save and reload" {
+    let q = og_engine.queue.new_queue()
+    og_engine.queue.enqueue(mut q, "a", 4u64, 400u64)
+    og_engine.queue.record_chunk(mut q, "a", 100u64, false)
+    let saved = std.json.encode(q)
+    let back = std.json.decode<og_engine.queue.Queue>(saved)?
+    assert back.items[0].chunks_done == 1u64
+    assert back.items[0].bytes_downloaded == 100u64
+    assert back.items[0].state == og_engine.queue.InstallState.Downloading
+}
+
+test "eta, bandwidth cap and backoff" {
+    let q = og_engine.queue.new_queue()
+    og_engine.queue.enqueue(mut q, "a", 4u64, 1000u64)
+    assert og_engine.queue.eta_secs(q.items[0]).is_none()
+    q.items[0].speed_bps = 300u64
+    assert og_engine.queue.eta_secs(q.items[0]) == .Some(4u64)
+    assert og_engine.queue.allowance(0u64, 10u64, 0u64, 777u64) == 777u64
+    assert og_engine.queue.allowance(1000u64, 500u64, 100u64, 9999u64) == 400u64
+    assert og_engine.queue.allowance(1000u64, 500u64, 500u64, 10u64) == 0u64
+    assert og_engine.queue.backoff_ms(0u64) == 500u64
+    assert og_engine.queue.backoff_ms(3u64) == 4000u64
+    assert og_engine.queue.backoff_ms(50u64) == 30000u64
+}
+
+priv fn refused_sig(pk: [u8], msg: [u8], sig: [u8]) -> bool needs { og_engine.native.Ossl } {
+    !og_engine.trust.may_write_files(pk, msg, sig)
+}
+
+test "trust rejects junk keys and signatures" {
+    provide { og_engine.native.Ossl } {
+        let k: Vec<u8> = [1u8, 2u8]
+        assert refused_sig(k, k, k)
+        let pk = std.Vec.zeroed_u8(1952u64)
+        let sig = std.Vec.zeroed_u8(3309u64)
+        assert refused_sig(pk, k, sig)
+        let opened = try { og_engine.trust.unwrap_drm_key(k, k)?; true } catch { og_engine.trust.TrustError.NotVerified { .. } => false }
+        assert !opened
+    }
+}
+
+test "trust ml-dsa-65 accepts a real signature and rejects tampering" {
+    provide { og_engine.native.Ossl } {
+        let msg = std.bytes.of_str("manifest moss 1.0")
+        let pk = std.Vec.zeroed_u8(1952u64)
+        let sig = std.Vec.zeroed_u8(3309u64)
+        let made = og_engine.native.Ossl.mldsa65_keygen_sign(msg, mut pk, mut sig)
+        if !og_engine.trust.pq_ready() {
+            // Old OpenSSL: nothing can be signed or verified, and that must refuse.
+            assert made != 1
+            assert refused_sig(pk, msg, sig)
+        } else {
+            assert made == 1
+            assert og_engine.trust.may_write_files(pk, msg, sig)
+            let other = std.bytes.of_str("manifest moss 1.1")
+            assert refused_sig(pk, other, sig)
+            sig[100] = sig[100] ^ 1u8
+            assert refused_sig(pk, msg, sig)
+            sig[100] = sig[100] ^ 1u8
+            pk[7] = pk[7] ^ 1u8
+            assert refused_sig(pk, msg, sig)
+        }
+    }
+}
+
+priv fn kem_roundtrip() -> bool needs { og_engine.native.Ossl } fails { og_engine.trust.TrustError } {
+    let keys = og_engine.trust.device_keygen()?
+    let ct = std.Vec.zeroed_u8(1120u64)
+    let ss = std.Vec.zeroed_u8(64u64)
+    assert og_engine.native.Ossl.kem_encap(keys.public, mut ct, mut ss) == 1
+    let got = og_engine.trust.kem_decapsulate(keys.secret, ct)?
+    assert got == ss
+    // A tampered ciphertext must not yield the same secret.
+    ct[5] = ct[5] ^ 1u8
+    let same = try { og_engine.trust.kem_decapsulate(keys.secret, ct)? == ss } catch { og_engine.trust.TrustError.NotVerified { .. } => false }
+    assert !same
+    true
+}
+
+test "trust x25519mlkem768 device key roundtrip" {
+    provide { og_engine.native.Ossl } {
+        let ok = try { kem_roundtrip()? } catch { og_engine.trust.TrustError.NotVerified { .. } => false }
+        assert ok == og_engine.trust.pq_ready()
+    }
+}
+
+priv fn gcm_body() -> bool needs { og_engine.native.Ossl } fails { og_engine.trust.TrustError } {
+    let key = std.Vec.filled<u8>(32u64, 7u8)
+    let nonce = std.Vec.filled<u8>(12u64, 9u8)
+    let aad = std.bytes.of_str("chunk-id")
+    let plain = std.bytes.of_str("game bytes go here")
+    let sealed = std.Vec.zeroed_u8(plain.len() + 16u64)
+    assert og_engine.native.Ossl.aes256gcm_seal(key, nonce, aad, plain, mut sealed) == 1
+    assert og_engine.trust.open_chunk(key, nonce, aad, sealed)? == plain
+    let wrong_aad = std.bytes.of_str("chunk-xx")
+    let a = try { og_engine.trust.open_chunk(key, nonce, wrong_aad, sealed)?; true } catch { og_engine.trust.TrustError.NotVerified { .. } => false }
+    assert !a
+    sealed[3] = sealed[3] ^ 1u8
+    let b = try { og_engine.trust.open_chunk(key, nonce, aad, sealed)?; true } catch { og_engine.trust.TrustError.NotVerified { .. } => false }
+    assert !b
+    true
+}
+
+test "trust aes-256-gcm opens sealed chunks and rejects tampering" {
+    provide { og_engine.native.Ossl } {
+        if og_engine.native.Ossl.openssl_version() == 0u64 {
+            // Placeholder build (no OpenSSL linked): everything must refuse.
+            let k = std.Vec.zeroed_u8(32u64)
+            let n = std.Vec.zeroed_u8(12u64)
+            let opened = try { og_engine.trust.open_chunk(k, n, n, k)?; true } catch { og_engine.trust.TrustError.NotVerified { .. } => false }
+            assert !opened
+        } else {
+            let ok = try { gcm_body()? } catch { og_engine.trust.TrustError.NotVerified { .. } => false }
+            assert ok
+        }
+    }
+}
+
+test "trust aes-256-gcm matches the NIST all-zero test vector" {
+    provide { og_engine.native.Ossl } {
+        // GCM spec test case 13: zero key, zero nonce, empty message.
+        let key = std.Vec.zeroed_u8(32u64)
+        let nonce = std.Vec.zeroed_u8(12u64)
+        let empty: Vec<u8> = []
+        let tag: Vec<u8> = [0x53u8, 0x0Fu8, 0x8Au8, 0xFBu8, 0xC7u8, 0x45u8, 0x36u8, 0xB9u8, 0xA9u8, 0x63u8, 0xB4u8, 0xF1u8, 0xC4u8, 0xCBu8, 0x73u8, 0x8Bu8]
+        let ok = try { og_engine.trust.open_chunk(key, nonce, empty, tag)?.is_empty() } catch { og_engine.trust.TrustError.NotVerified { .. } => false }
+        assert ok == (og_engine.native.Ossl.openssl_version() != 0u64)
+    }
+}
+
+test "trust sha256 matches the known abc digest" {
+    provide { og_engine.native.Ossl } {
+        let h = try { og_engine.trust.sha256_hex(std.bytes.of_str("abc"))? } catch { og_engine.trust.TrustError.NotVerified { .. } => "" }
+        if og_engine.native.Ossl.openssl_version() == 0u64 {
+            assert h == ""
+        } else {
+            assert h == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        }
+    }
+}
+
+test "crash report only for non-zero exit" {
+    assert og_engine.crash.report_for("a", "1.0", 0, "fine").is_none()
+    let .Some(r) = og_engine.crash.report_for("a", "1.0", 3, "boom") else { assert false; return }
+    assert r.exit_code == 3
+    assert r.output_tail == "boom"
+    assert og_engine.crash.endpoint_ok("https://dev.example/bugs")
+    assert !og_engine.crash.endpoint_ok("http://dev.example/bugs")
+}
+
+priv fn chunk(id: str, offset: u64, len: u64) -> og_engine.plan.ChunkRef {
+    og_engine.plan.ChunkRef { id: id.clone(), offset, len }
+}
+
+priv fn build_v1() -> og_engine.plan.Manifest {
+    og_engine.plan.Manifest {
+        slug: "moss", channel: "main", version: "1.0",
+        files: [
+            og_engine.plan.FileEntry { path: "bin/game", size: 30u64, executable: true, chunks: [chunk("A", 0u64, 10u64), chunk("B", 10u64, 20u64)] },
+            og_engine.plan.FileEntry { path: "old.dat", size: 5u64, executable: false, chunks: [chunk("C", 0u64, 5u64)] },
+        ]
+    }
+}
+
+priv fn build_v2() -> og_engine.plan.Manifest {
+    og_engine.plan.Manifest {
+        slug: "moss", channel: "main", version: "2.0",
+        files: [
+            og_engine.plan.FileEntry { path: "bin/game", size: 37u64, executable: true, chunks: [chunk("A", 0u64, 10u64), chunk("D", 10u64, 7u64), chunk("B", 17u64, 20u64)] },
+            og_engine.plan.FileEntry { path: "new.dat", size: 5u64, executable: false, chunks: [chunk("C", 0u64, 5u64)] },
+        ]
+    }
+}
+
+test "plan fresh install fetches everything" {
+    let p = og_engine.plan.plan_update(.None, build_v1())
+    assert p.steps.len() == 3u64
+    assert p.bytes_to_fetch == 35u64
+    assert p.bytes_to_reuse == 0u64
+    assert p.prune.is_empty()
+}
+
+test "plan delta update reuses chunks and prunes removed files" {
+    let p = og_engine.plan.plan_update(.Some(build_v1()), build_v2())
+    assert p.bytes_to_fetch == 7u64
+    assert p.bytes_to_reuse == 35u64
+    assert p.prune.len() == 1u64
+    assert p.prune[0] == "old.dat"
+    assert p.steps[1].reuse.is_none()
+    let .Some(src) = p.steps[2].reuse else { assert false; return }
+    assert src.path == "bin/game"
+    assert src.offset == 10u64
+}
+
+test "plan resume skips finished steps and ignores stale state" {
+    let m = build_v1()
+    let p = og_engine.plan.plan_update(.None, m)
+    let part = og_engine.plan.new_partial(m)
+    og_engine.plan.mark_done(mut part, p.steps[0])
+    og_engine.plan.mark_done(mut part, p.steps[2])
+    let saved = std.json.encode(part)
+    let back = std.json.decode<og_engine.plan.Partial>(saved)?
+    let left = og_engine.plan.remaining(p, m, back)
+    assert left.len() == 1u64
+    assert left[0] == 1u64
+    let m2 = build_v2()
+    let p2 = og_engine.plan.plan_update(.None, m2)
+    assert og_engine.plan.remaining(p2, m2, back).len() == 4u64
+}
+
+test "plan repair refetches only bad chunks" {
+    let m = build_v1()
+    let bad: Vec<str> = [og_engine.plan.bad_key("bin/game", 10u64)]
+    let p = og_engine.plan.plan_repair(m, bad)
+    assert p.steps.len() == 1u64
+    assert p.steps[0].chunk.id == "B"
+    assert p.bytes_to_fetch == 20u64
+}
+
+test "plan manifest shape rejects gaps and unsafe paths" {
+    assert og_engine.plan.manifest_shape_ok(build_v1())
+    let gap = build_v1()
+    gap.files[0].size = 31u64
+    assert !og_engine.plan.manifest_shape_ok(gap)
+    let esc = build_v1()
+    esc.files[1].path = "../../etc/passwd"
+    assert !og_engine.plan.manifest_shape_ok(esc)
+}
+
+priv fn store_body(root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    {
+        // Chunks arrive out of order; the file is built in place.
+        og_engine.store.write_chunk(root, "bin/game", 5u64, std.bytes.of_str("WORLD"), true)?
+        og_engine.store.write_chunk(root, "bin/game", 0u64, std.bytes.of_str("HELLO"), true)?
+        og_engine.store.write_chunk(root, "old.dat", 0u64, std.bytes.of_str("xx"), false)?
+        assert std.sys.Fs.read_text("${root}/bin/game")? == "HELLOWORLD"
+        let st = std.sys.Fs.stat("${root}/bin/game")?
+        assert (st.mode & 73u16) != 0u16
+        let st2 = std.sys.Fs.stat("${root}/old.dat")?
+        assert (st2.mode & 73u16) == 0u16
+
+        let got = std.bytes.Bytes.new()
+        og_engine.store.read_chunk(root, "bin/game", 5u64, 5u64, mut got)?
+        assert got.to_str()? == "WORLD"
+
+        og_engine.store.set_len(root, "bin/game", 7u64)?
+        assert std.sys.Fs.read_text("${root}/bin/game")? == "HELLOWO"
+
+        let escaped = try { og_engine.store.write_chunk(root, "../evil", 0u64, std.bytes.of_str("x"), false)?; true } catch { std.sys.IoError { .. } => false }
+        assert !escaped
+
+        let gone: Vec<str> = ["old.dat", "never-there.dat"]
+        assert og_engine.store.prune(root, gone)? == 1u64
+        assert !std.sys.Fs.exists("${root}/old.dat")?
+
+        let part = og_engine.plan.Partial { slug: "moss", version: "1.0", done: ["bin/game@0"] }
+        og_engine.store.save_partial(root, part)?
+        let .Some(back) = og_engine.store.load_partial(root, "moss") else { return false }
+        assert back.done.len() == 1u64
+        assert og_engine.store.load_partial(root, "other").is_none()
+        og_engine.store.clear_partial(root, "moss")
+        assert og_engine.store.load_partial(root, "moss").is_none()
+    }
+    true
+}
+
+test "store streams chunks to disk, resumes state and prunes" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("og-engine")?
+        let root = tmp.path()
+        let ok = try { store_body(root)? } catch { _ => false }
+        tmp.close_quiet()
+        assert ok
+    }
+}
+
+priv fn test_game(root: str, drm_free: bool) -> og_engine.launch.Game {
+    og_engine.launch.Game { slug: "moss", version: "1.0", install_root: root.clone(), exe: "run.sh", args: [], drm_free, ticket_path: "" }
+}
+
+priv fn launch_body(root: str) -> bool needs { std.sys.Fs, std.sys.Process, og_engine.native.Ossl } fails { std.sys.IoError } {
+    {
+        og_engine.store.write_chunk(root, "run.sh", 0u64, std.bytes.of_str("#!/bin/sh\necho starting\necho bad thing >&2\nexit 7\n"), true)?
+        let ended = try { og_engine.launch.run(test_game(root, true), .None)? } catch {
+            og_engine.launch.LaunchError.Refused { .. } => { return false }
+            og_engine.launch.LaunchError.Spawn { .. } => { return false }
+        }
+        assert ended.exit_code == 7
+        let .Some(r) = ended.crash else { return false }
+        assert r.output_tail.contains("starting")
+        assert r.output_tail.contains("bad thing")
+    }
+    true
+}
+
+test "launch captures exit code and output of a crashing game" {
+    provide { std.sys.Host, og_engine.native.Ossl } {
+        let tmp = std.r#test.TempDir.with_prefix("og-launch")?
+        let root = tmp.path()
+        let ok = try { launch_body(root)? } catch { _ => false }
+        tmp.close_quiet()
+        assert ok
+    }
+}
+
+priv fn start_refused(g: og_engine.launch.Game, t: Option<og_engine.launch.Ticket>) -> bool needs { og_engine.native.Ossl } {
+    try { og_engine.launch.check_may_start(g, t)?; false } catch {
+        og_engine.launch.LaunchError.Refused { .. } => true
+        og_engine.launch.LaunchError.Spawn { .. } => false
+    }
+}
+
+test "launch refuses a DRM game without a verified ticket" {
+    provide { og_engine.native.Ossl } {
+        assert start_refused(test_game("/nowhere", false), .None)
+        let t = og_engine.launch.Ticket { public_key: std.Vec.zeroed_u8(1952u64), body: [2u8], signature: std.Vec.zeroed_u8(3309u64) }
+        assert start_refused(test_game("/nowhere", false), .Some(t))
+        assert !start_refused(test_game("/nowhere", true), .None)
+    }
+}
+
+priv fn url_bad(base: str, slug: str, ch: str, v: str) -> bool {
+    try { og_engine.api.manifest_url(base, slug, ch, v)?; false } catch { og_engine.api.ApiError.BadInput { .. } => true }
+}
+
+test "api urls are https only and reject odd input" {
+    assert og_engine.api.manifest_url("https://og.example", "moss", "main", "1.2.0")? == "https://og.example/api/depot/moss/main/1.2.0/manifest"
+    assert og_engine.api.chunk_url("https://og.example", "ab12_cd")? == "https://og.example/api/depot/chunks/ab12_cd"
+    assert url_bad("http://og.example", "moss", "main", "1.0")
+    assert url_bad("https://og.example", "moss", "main/../x", "1.0")
+    assert url_bad("https://og.example", "moss", "main", "..")
+    assert url_bad("https://og.example", "Moss!", "main", "1.0")
+}
+
+test "api chunk responses: accept, follow, retry with backoff, deny, give up" {
+    assert og_engine.api.on_chunk_response(200u64, 0u64, 10u64, 10u64) == og_engine.api.Next.Accept
+    assert og_engine.api.on_chunk_response(200u64, 0u64, 9u64, 10u64) == og_engine.api.Next.Retry { after_ms: 500u64 }
+    assert og_engine.api.on_chunk_response(302u64, 0u64, 0u64, 10u64) == og_engine.api.Next.Follow
+    assert og_engine.api.on_chunk_response(403u64, 0u64, 0u64, 10u64) == og_engine.api.Next.Denied
+    assert og_engine.api.on_chunk_response(404u64, 0u64, 0u64, 10u64) == og_engine.api.Next.GiveUp
+    assert og_engine.api.on_chunk_response(503u64, 2u64, 0u64, 10u64) == og_engine.api.Next.Retry { after_ms: 2000u64 }
+    assert og_engine.api.on_chunk_response(0u64, 5u64, 0u64, 10u64) == og_engine.api.Next.GiveUp
+    assert og_engine.api.redirect_ok("https://r2.example/x?sig=1")
+    assert !og_engine.api.redirect_ok("http://r2.example/x")
+    assert og_engine.api.free_slots(4u64, 1u64) == 3u64
+    assert og_engine.api.free_slots(4u64, 9u64) == 0u64
+}
+
+test "api actions drive the queue and refuse wrong states" {
+    let q = og_engine.queue.new_queue()
+    let ni = og_engine.queue.InstallState.NotInstalled
+    assert og_engine.api.primary_action(ni, false) == og_engine.api.Action.Install
+    assert og_engine.api.primary_action(og_engine.queue.InstallState.Ready, false) == og_engine.api.Action.Play
+    assert og_engine.api.apply(mut q, "moss", ni, og_engine.api.Action.Play) == og_engine.api.Effect.Refused
+    assert og_engine.api.apply(mut q, "moss", ni, og_engine.api.Action.Install) == og_engine.api.Effect.StartDownload
+    assert q.items.len() == 1u64
+    let qd = og_engine.queue.InstallState.Queued
+    assert og_engine.api.apply(mut q, "moss", qd, og_engine.api.Action.Pause) == og_engine.api.Effect.Nothing
+    assert q.items[0].paused
+    assert og_engine.api.primary_action(qd, true) == og_engine.api.Action.Resume
+    assert og_engine.api.apply(mut q, "moss", qd, og_engine.api.Action.Resume) == og_engine.api.Effect.StartDownload
+    assert og_engine.api.apply(mut q, "moss", qd, og_engine.api.Action.Cancel) == og_engine.api.Effect.DeletePartial
+    assert q.items.is_empty()
+    assert og_engine.api.apply(mut q, "../x", ni, og_engine.api.Action.Install) == og_engine.api.Effect.Refused
+}
+
+test "osreg registers the scheme and reads links from args" {
+    assert og_engine.osreg.linux_desktop_entry("/opt/og/launcher").contains("MimeType=x-scheme-handler/opengames;")
+    assert og_engine.osreg.windows_reg("C:\\OG\\launcher.exe").contains("C:\\\\OG\\\\launcher.exe")
+    assert og_engine.osreg.macos_plist_fragment().contains("<string>opengames</string>")
+    let a: Vec<str> = ["launcher", "--uri", "opengames://install/moss"]
+    assert og_engine.osreg.uri_from_args(a) == .Some(og_engine.uri.Action.Install { slug: "moss" })
+    let b: Vec<str> = ["launcher", "opengames://nope/moss"]
+    assert og_engine.osreg.uri_from_args(b).is_none()
+}
+
+priv fn http_bad_url(url: str) -> bool needs { og_engine.native.Http } {
+    try { og_engine.http.get(url, "", 1024u64, 0u64)?; false } catch {
+        og_engine.http.HttpError.BadUrl => true
+        _ => false
+    }
+}
+
+test "http refuses anything that is not https before touching the network" {
+    provide { std.sys.Host, og_engine.native.Http } {
+        assert http_bad_url("http://example.com/")
+        assert http_bad_url("file:///etc/passwd")
+        assert http_bad_url("ftp://example.com/x")
+        let n = try { og_engine.http.fetch_chunk("http://og.example", "abc", "", 10u64, 0u64)?; false } catch {
+            og_engine.http.HttpError.BadUrl => true
+            _ => false
+        }
+        assert n
+    }
+}
+
+// ---- End-to-end install against a local depot folder --------------------
+
+priv fn put_chunk(depot: str, text: str, mut at: u64, mut out: Vec<og_engine.plan.ChunkRef>) needs { std.sys.Fs, og_engine.native.Ossl } fails { std.sys.IoError } {
+    let bytes = std.bytes.of_str(text)
+    let id = try { og_engine.trust.sha256_hex(bytes)? } catch { og_engine.trust.TrustError.NotVerified { .. } => "nohash" }
+    std.sys.Fs.make_dir_all("${depot}/chunks")?
+    std.sys.Fs.write("${depot}/chunks/${id}", bytes)?
+    out.push(og_engine.plan.ChunkRef { id, offset: at, len: bytes.len() })
+    at += bytes.len()
+}
+
+priv fn make_file(depot: str, path: str, parts: Vec<str>, executable: bool) -> og_engine.plan.FileEntry needs { std.sys.Fs, og_engine.native.Ossl } fails { std.sys.IoError } {
+    let chunks: Vec<og_engine.plan.ChunkRef> = []
+    let at: u64 = 0u64
+    for p in parts {
+        put_chunk(depot, p, mut at, mut chunks)?
+    }
+    og_engine.plan.FileEntry { path: path.clone(), size: at, executable, chunks }
+}
+
+/// Publishes a build into the depot folder and returns the publisher key.
+/// `tamper` changes the manifest after signing.
+priv fn publish(depot: str, m: og_engine.plan.Manifest, tamper: bool) -> Vec<u8> needs { std.sys.Fs, og_engine.native.Ossl } fails { std.sys.IoError } {
+    let body = std.json.encode(m)
+    let pk = std.Vec.zeroed_u8(1952u64)
+    let sig = std.Vec.zeroed_u8(3309u64)
+    og_engine.native.Ossl.mldsa65_keygen_sign(body, mut pk, mut sig)
+    let shipped = if tamper { body.replace("bin/game", "bin/gamf") } else { body.clone() }
+    let env = og_engine.install.SignedManifestV1 { format: og_engine.install.FORMAT_V1, manifest: shipped, signature_b64: std.enc.base64_str(sig, std.enc.Base64.Standard) }
+    let dir = "${depot}/${m.slug}/${m.channel}/${m.version}"
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.Fs.write("${dir}/manifest", std.bytes.of_str(std.json.encode(env)))?
+    pk
+}
+
+priv fn try_install(depot: str, version: str, pk: [u8], root: str, data: str, mut q: og_engine.queue.Queue) -> str needs { std.sys.Host, og_engine.native.Http, og_engine.native.Ossl } {
+    let src = og_engine.install.Source.LocalDir { dir: depot.clone() }
+    try { og_engine.install.run(src, "moss", "main", version, pk, root, data, mut q)?; "ok" } catch {
+        og_engine.install.InstallError.Fetch { .. } => "fetch"
+        og_engine.install.InstallError.Untrusted { .. } => "untrusted"
+        og_engine.install.InstallError.BadChunk { .. } => "badchunk"
+        og_engine.install.InstallError.Disk { .. } => "disk"
+    }
+}
+
+priv fn e2e_body(tmp: str) -> bool needs { std.sys.Host, og_engine.native.Http, og_engine.native.Ossl } fails { std.sys.IoError, std.Malformed } {
+    let depot = "${tmp}/depot"
+    let root = "${tmp}/games/moss"
+    let data = "${tmp}/data"
+    let q = og_engine.queue.new_queue()
+
+    let v1 = og_engine.plan.Manifest { slug: "moss", channel: "main", version: "1.0", files: [
+        make_file(depot, "bin/game", ["HELLO", "WORLD"], true)?,
+        make_file(depot, "old.dat", ["xx"], false)?,
+    ] }
+    let pk1 = publish(depot, v1, false)?
+
+    if !og_engine.trust.pq_ready() {
+        // No ML-DSA-65 on this machine: the install must refuse and write nothing.
+        assert try_install(depot, "1.0", pk1, root, data, mut q) == "untrusted"
+        assert !std.sys.Fs.exists(root)?
+        return true
+    }
+
+    // 1. Fresh install.
+    og_engine.queue.enqueue(mut q, "moss", 0u64, 0u64)
+    assert try_install(depot, "1.0", pk1, root, data, mut q) == "ok"
+    assert std.sys.Fs.read_text("${root}/bin/game")? == "HELLOWORLD"
+    assert (std.sys.Fs.stat("${root}/bin/game")?.mode & 73u16) != 0u16
+    assert q.items[0].state == og_engine.queue.InstallState.Ready
+    assert q.items[0].bytes_downloaded == 12u64
+    assert !std.sys.Fs.exists("${root}.og-staging")?
+
+    // 2. Wrong publisher key and a manifest changed after signing are refused.
+    let other_pk = publish("${tmp}/elsewhere", v1, false)?
+    assert try_install(depot, "1.0", other_pk, root, data, mut q) == "untrusted"
+    let bad = og_engine.plan.Manifest { slug: "moss", channel: "main", version: "6.6", files: [make_file(depot, "bin/game", ["EVIL"], true)?] }
+    let pk_bad = publish(depot, bad, true)?
+    assert try_install(depot, "6.6", pk_bad, root, data, mut q) == "untrusted"
+    assert std.sys.Fs.read_text("${root}/bin/game")? == "HELLOWORLD"
+
+    // 3. Delta update: reuses HELLO and WORLD, fetches only the new chunk, prunes old.dat.
+    let v2 = og_engine.plan.Manifest { slug: "moss", channel: "main", version: "2.0", files: [
+        make_file(depot, "bin/game", ["HELLO", "-NEW-", "WORLD"], true)?,
+        make_file(depot, "new.dat", ["xx"], false)?,
+    ] }
+    let pk2 = publish(depot, v2, false)?
+    let q2 = og_engine.queue.new_queue()
+    og_engine.queue.enqueue(mut q2, "moss", 0u64, 0u64)
+    assert try_install(depot, "2.0", pk2, root, data, mut q2) == "ok"
+    assert std.sys.Fs.read_text("${root}/bin/game")? == "HELLO-NEW-WORLD"
+    assert q2.items[0].bytes_downloaded == 5u64
+    assert q2.items[0].bytes_reused == 12u64
+    assert !std.sys.Fs.exists("${root}/old.dat")?
+    assert std.sys.Fs.read_text("${root}/new.dat")? == "xx"
+
+    // 4. A build whose chunk was swapped on the server is rejected; v2 stays intact.
+    let v3 = og_engine.plan.Manifest { slug: "moss", channel: "main", version: "3.0", files: [make_file(depot, "bin/game", ["HELLO", "PATCH"], true)?] }
+    let pk3 = publish(depot, v3, false)?
+    std.sys.Fs.write("${depot}/chunks/${v3.files[0].chunks[1].id}", std.bytes.of_str("HAXXX"))?
+    let q3 = og_engine.queue.new_queue()
+    assert try_install(depot, "3.0", pk3, root, data, mut q3) == "badchunk"
+    assert std.sys.Fs.read_text("${root}/bin/game")? == "HELLO-NEW-WORLD"
+
+    // 5. Verify finds on-disk damage and repair refetches only that chunk.
+    og_engine.store.write_chunk(root, "bin/game", 5u64, std.bytes.of_str("?????"), true)?
+    let .Some(inst) = og_engine.install.installed(data, "moss") else { return false }
+    assert inst.version == "2.0"
+    assert og_engine.install.verify(root, inst).len() == 1u64
+    let src = og_engine.install.Source.LocalDir { dir: depot.clone() }
+    let fixed = try { og_engine.install.repair(src, root, inst, 0u64)? } catch { _ => 99u64 }
+    assert fixed == 1u64
+    assert og_engine.install.verify(root, inst).is_empty()
+    assert std.sys.Fs.read_text("${root}/bin/game")? == "HELLO-NEW-WORLD"
+    true
+}
+
+test "install end to end: verify, install, refuse forgeries, delta update, repair" {
+    provide { std.sys.Host, og_engine.native.Http, og_engine.native.Ossl } {
+        let tmp = std.r#test.TempDir.with_prefix("og-e2e")?
+        let dir = tmp.path()
+        let ok = try { e2e_body(dir)? } catch { _ => false }
+        tmp.close_quiet()
+        assert ok
+    }
+}

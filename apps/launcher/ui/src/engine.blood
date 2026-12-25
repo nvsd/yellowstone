@@ -1,0 +1,200 @@
+/// The interface the views read. The engine thread replaces `Engine.demo()` with live data
+/// (catalog from the server, depot downloads, entitlements). Views never touch the network.
+namespace launcher
+
+/// Install states from the launcher spec.
+@derive(Copy, Eq)
+pub enum InstallState { NotInstalled, Queued, Downloading, Verifying, UpdateAvailable, Ready, Corrupted }
+
+pub fn InstallState.label(s: InstallState) -> str {
+    match s {
+        .NotInstalled => "Not installed"
+        .Queued => "Queued"
+        .Downloading => "Downloading"
+        .Verifying => "Verifying"
+        .UpdateAvailable => "Update available"
+        .Ready => "Ready"
+        .Corrupted => "Needs repair"
+    }
+}
+
+/// The main action a library row offers in this state.
+pub fn InstallState.action(s: InstallState) -> str {
+    match s {
+        .NotInstalled => "Install"
+        .Queued => "Cancel"
+        .Downloading => "Pause"
+        .Verifying => "Verifying"
+        .UpdateAvailable => "Update"
+        .Ready => "Play"
+        .Corrupted => "Repair"
+    }
+}
+
+pub struct Game {
+    slug: str
+    title: str
+    developer: str
+    blurb: str
+    tags: str
+    price_cents: u64
+    drm_free: bool
+    size_mb: u64
+    version: str
+    owned: bool
+    state: InstallState
+    /// Download progress in thousandths, meaningful while Queued, Downloading or Verifying.
+    progress: u64 = 0
+    hours_tenths: u64 = 0
+    channel: str = "main"
+    last_played: str = ""
+    note: str = ""
+    windows: bool = true
+    macos: bool = false
+    linux: bool = false
+    /// Sale discount in percent, 0 when not on sale. `price_cents` is the price before discount.
+    off_pct: u64 = 0
+    /// A checkout intent is open in the browser and is being polled.
+    pending: bool = false
+    paused: bool = false
+    chunks_done: u64 = 0
+    chunks_total: u64 = 0
+    reused_mb: u64 = 0
+    /// The manifest signature did not verify. Nothing was written; the user can try again.
+    sig_failed: bool = false
+    queue_pos: u64 = 0
+}
+
+/// Price after any discount.
+pub fn Game.now_cents(g: Game) -> u64 { g.price_cents * (100 - g.off_pct) / 100 }
+
+/// One-word badge text, as the foundation spec asks.
+pub fn InstallState.short(s: InstallState) -> str {
+    match s {
+        .NotInstalled => "Not installed"
+        .Queued => "Queued"
+        .Downloading => "Downloading"
+        .Verifying => "Verifying"
+        .UpdateAvailable => "Update"
+        .Ready => "Ready"
+        .Corrupted => "Corrupted"
+    }
+}
+
+pub fn Engine.count(e: Engine, want: InstallState) -> u64 {
+    let n: u64 = 0
+    for g in e.games { if g.owned && g.state == want { n += 1 } }
+    n
+}
+
+pub fn Engine.owned(e: Engine) -> u64 {
+    let n: u64 = 0
+    for g in e.games { if g.owned { n += 1 } }
+    n
+}
+
+/// Megabytes on disk for installed games.
+pub fn Engine.disk_mb(e: Engine) -> u64 {
+    let n: u64 = 0
+    for g in e.games { if g.owned && (g.state is .Ready || g.state is .UpdateAvailable || g.state is .Corrupted) { n += g.size_mb } }
+    n
+}
+
+/// Index of the active download, if any.
+pub fn Engine.active(e: Engine) -> Option<u64> {
+    for i in 0..e.games.len() { if e.games[i].state is .Downloading { return .Some(i) } }
+    .None
+}
+
+pub struct Engine {
+    games: Vec<Game>
+    user: str
+    online: bool
+    speed_kbps: u64
+    bandwidth_cap_kbps: u64
+    offline_mode: bool
+    discord_linked: bool
+    library_path: str
+    /// Exit code of the last crashed run, 0 when the last run was clean.
+    crash_code: u64 = 0
+    crash_game: u64 = 0
+    /// Last lines of the crashed game's output.
+    crash_tail: str = ""
+    device_key: str = ""
+    free_mb: u64 = 0
+    total_mb: u64 = 0
+}
+
+priv fn game(slug: str, title: str, developer: str, blurb: str, tags: str, price_cents: u64, drm_free: bool, size_mb: u64, owned: bool, state: InstallState, progress: u64, hours_tenths: u64) -> Game {
+    Game { slug: slug.clone(), title: title.clone(), developer: developer.clone(), blurb: blurb.clone(), tags: tags.clone(), price_cents, drm_free, size_mb, version: "1.4.2", owned, state, progress, hours_tenths, last_played: "Yesterday", note: "Fixes save sync and adds controller remapping.", macos: drm_free, linux: drm_free, off_pct: if price_cents == 1799 { 40 } else if price_cents == 999 { 25 } else { 0 }, chunks_total: size_mb / 4, chunks_done: size_mb / 4 * progress / 1000, reused_mb: if progress > 0 { size_mb / 5 } else { 0 } }
+}
+
+/// Invented sample catalog so the shell runs before the engine exists.
+pub fn Engine.demo() -> Engine {
+    let games: Vec<Game> = []
+    games.push(game("lanternfall", "Lanternfall", "Mosswork", "A quiet climbing game about carrying light up a drowned mountain.", "Adventure · Atmospheric", 1999, true, 8400, true, .Ready, 0, 412))
+    games.push(game("gridrunner-zero", "Gridrunner Zero", "Hex Harbor", "Arcade racing on tracks you fold while you drive.", "Racing · Arcade", 1499, false, 12300, true, .Downloading, 640, 86))
+    games.push(game("saltwind", "Saltwind", "Tidepool Collective", "Sail, trade and chart an ocean that redraws itself each season.", "Strategy · Sailing", 2499, true, 5200, true, .UpdateAvailable, 0, 1203))
+    games.push(game("paper-kingdoms", "Paper Kingdoms", "Fold & Crease", "Turn-based tactics on a tabletop made of paper.", "Tactics · Turn-based", 0, true, 950, true, .NotInstalled, 0, 0))
+    games.push(game("deep-signal", "Deep Signal", "Northlight Lab", "Co-op survival at the bottom of an alien trench.", "Survival · Co-op", 2999, false, 31000, true, .Queued, 0, 37))
+    games.push(game("orchard-tycoon", "Orchard Tycoon", "Pip Studio", "Grow, graft and sell the strangest fruit in the valley.", "Sim · Cozy", 999, true, 1800, false, .NotInstalled, 0, 0))
+    games.push(game("neon-courier", "Neon Courier", "Late Shift", "Deliver parcels across a city that never loads the same way twice.", "Action · Roguelite", 1799, false, 6700, false, .NotInstalled, 0, 0))
+    games.push(game("hollow-choir", "Hollow Choir", "Vesper Games", "A rhythm dungeon crawler sung in four voices.", "Rhythm · Dungeon", 0, true, 2100, false, .NotInstalled, 0, 0))
+    games.push(game("starloom", "Starloom", "Weft Interactive", "Weave constellations into machines in this open-ended builder.", "Builder · Sandbox", 3499, false, 18400, true, .Corrupted, 0, 264))
+    Engine { games: move games, user: "zack", online: true, speed_kbps: 48200, bandwidth_cap_kbps: 0, offline_mode: false, discord_linked: false, library_path: "%LOCALAPPDATA%\\OpenGames\\library", crash_code: 139, crash_game: 8, crash_tail: "[render] swapchain resized 2560x1440\n[save] autosave slot 3 written\n[loom] thread pool: worker 6 stalled\nfatal: access violation reading 0x0000000000000018", device_key: "X25519MLKEM768 · not registered", free_mb: 412000, total_mb: 1000000 }
+}
+
+/// "$19.99", or "Free".
+pub fn price_text(cents: u64) -> str {
+    if cents == 0 { return "Free" }
+    let c = cents % 100
+    let pad = if c < 10 { "0" } else { "" }
+    "$$${cents / 100}.${pad}${c}"
+}
+
+/// "8.4 GB" or "950 MB".
+pub fn size_text(mb: u64) -> str {
+    if mb >= 1000 { "${mb / 1000}.${(mb % 1000) / 100} GB" } else { "${mb} MB" }
+}
+
+/// "48.2 MB/s".
+pub fn speed_text(kbps: u64) -> str { "${kbps / 1000}.${(kbps % 1000) / 100} MB/s" }
+
+/// Queued games in queue order (indices into `games`).
+pub fn Engine.queue(e: Engine) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..e.games.len() { if e.games[i].owned && e.games[i].state is .Queued { out.push(i) } }
+    // Insertion sort by queue position: queues are short.
+    for a in 1..out.len() {
+        let k = a
+        while k > 0 && e.games[out[k - 1]].queue_pos > e.games[out[k]].queue_pos {
+            let tmp = out[k]
+            out[k] = out[k - 1]
+            out[k - 1] = tmp
+            k -= 1
+        }
+    }
+    out
+}
+
+/// Move a queued game one place up or down. The engine's `queue.move_to` replaces this.
+pub fn Engine.move_queue(mut e: Engine, i: u64, up: bool) {
+    let q = e.queue()
+    for n in 0..q.len() {
+        if q[n] == i {
+            let m = if up { if n == 0 { return } else { n - 1 } } else { if n + 1 >= q.len() { return } else { n + 1 } }
+            let a = e.games[q[n]].queue_pos
+            let b = e.games[q[m]].queue_pos
+            // Equal positions (never reordered yet) get distinct ones first.
+            if a == b {
+                for k in 0..q.len() { e.games[q[k]].queue_pos = k + 1 }
+                e.games[q[n]].queue_pos = m + 1
+                e.games[q[m]].queue_pos = n + 1
+            } else {
+                e.games[q[n]].queue_pos = b
+                e.games[q[m]].queue_pos = a
+            }
+            return
+        }
+    }
+}

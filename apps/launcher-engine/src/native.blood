@@ -1,0 +1,31 @@
+namespace og_engine.native
+
+// Binding to native/og_crypto.c, a thin shim over OpenSSL's EVP API.
+// Results: 1 = success/verified, 0 = failed/rejected, -1 = unsupported by
+// this OpenSSL build. Anything other than 1 must be treated as a refusal.
+
+shareable extern service Ossl {
+    fn pq_ready() -> i32 = "og_crypto_pq_ready"
+    fn openssl_version() -> u64 = "og_crypto_openssl_version"
+    fn mldsa65_verify(pk: [u8], msg: [u8], sig: [u8]) -> i32 = "og_mldsa65_verify"
+    fn mldsa65_keygen_sign(msg: [u8], mut pk_out: [u8], mut sig_out: [u8]) -> i32 = "og_mldsa65_keygen_sign"
+    fn kem_keygen(mut pub_out: [u8], mut priv_out: [u8]) -> i32 = "og_kem_keygen"
+    fn kem_encap(pub_key: [u8], mut ct_out: [u8], mut ss_out: [u8]) -> i32 = "og_kem_encap"
+    fn kem_decap(priv_key: [u8], ct: [u8], mut ss_out: [u8]) -> i32 = "og_kem_decap"
+    fn aes256gcm_open(key: [u8], nonce: [u8], aad: [u8], input: [u8], mut out: [u8]) -> i32 = "og_aes256gcm_open"
+    fn aes256gcm_seal(key: [u8], nonce: [u8], aad: [u8], input: [u8], mut out: [u8]) -> i32 = "og_aes256gcm_seal"
+    fn sha256(input: [u8], mut out: [u8]) -> i32 = "og_sha256"
+}
+
+// Binding to native/og_http.c: HTTPS GET over libcurl (certificate and host
+// verification on, https only, no automatic redirects).
+shareable extern service Http {
+    fn get(
+        url: [u8],
+        token: [u8],
+        max_bytes_per_sec: u64,
+        mut out: [u8],
+        @ptr mut status: [u32],
+        mut location: [u8],
+    ) -> i64 = "og_http_get"
+}
