@@ -104,7 +104,7 @@ jobs:
           Add-Content $env:GITHUB_PATH $exe.DirectoryName
       - name: Vendor OpenSSL 3.5+ (linked statically into the launcher)
         shell: pwsh
-        run: ./apps/launcher-engine/scripts/vendor-openssl-windows.ps1 | Tee-Object -FilePath "$env:RUNNER_TEMP\openssl-used.txt"
+        run: ./apps/launcher-engine/scripts/vendor-openssl-windows.ps1 *>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\openssl-used.txt"
       - name: Build the launcher
         shell: pwsh
         working-directory: apps
