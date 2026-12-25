@@ -41,14 +41,14 @@ priv fn licence(g: Game) -> str { if g.drm_free { "DRM-free" } else { "Platform 
 
 priv fn shot_viewer(mut v: ui.View<Msg>, s: State, i: u64, t: Tok) {
     v.col("shots", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
-        cover(mut v, "big", i + s.shot * 3, "", .Fill, 340.0)
+        art(mut v, "big", art_wide_of(s.eng.games[i], s.shot), ART_WIDE, i + s.shot * 3, .Fill, 340.0, content_w(mut v) - 352.0)
         v.row("strip", ui.Box { gap: 6.0, align: .Center }) { mut v =>
             for k in 0..SHOTS {
                 let on_now = k == s.shot
                 let frame = v.style(ui.Style { border_w: 2.0, border: .Some(if on_now { t.inverse } else { t.tray }), hover_border: .Some(t.border_strong), radius: 11.0, pad: ui.Insets.all(2.0) })
                 v.row_ix(k, ui.Box { w: .Fixed(104.0), style: frame }) { mut v =>
                     v.on_click(Msg.Shot(k))
-                    cover(mut v, "c", i + k * 3, "", .Fill, 52.0)
+                    art(mut v, "c", art_wide_of(s.eng.games[i], k), ART_WIDE, i + k * 3, .Fill, 52.0, 96.0)
                 }
             }
             v.space()

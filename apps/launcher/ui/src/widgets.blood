@@ -113,6 +113,21 @@ pub fn cover(mut v: ui.View<Msg>, key: str, ix: u64, title: str, w: ui.Sizing, h
     }
 }
 
+/// Cover art: the uploaded picture `img`, whose width over height is `aspect`, scaled to
+/// cover a box `h` high and clipped to it. `est_w` is the box's width, or a little more when
+/// the box fills its parent. Without a picture it is the gradient cover.
+pub fn art(mut v: ui.View<Msg>, key: str, img: ui.ImageId, aspect: f32, ix: u64, w: ui.Sizing, h: f32, est_w: f32) {
+    if img.is_none() || !(aspect > 0.0) {
+        cover(mut v, key, ix, "", w, h)
+    } else {
+        let iw: f32 = if est_w > h * aspect { est_w } else { h * aspect }
+        let st = v.style(ui.Style { gradient: .Some(tile_gradient(ix)), radius: 9.0, clip_children: true })
+        v.stack(key, ui.Box { w, h: .Fixed(h), style: st }) { mut v =>
+            v.image("img", ui.Size { w: iw, h: iw / aspect }, img)
+        }
+    }
+}
+
 /// Segmented control: sunken track, raised white active item. `which` 0 = store, 1 = library.
 pub fn segmented(mut v: ui.View<Msg>, key: str, labels: [str], active: u64, which: u64, t: Tok) {
     let track = v.style(ui.Style { bg: .Some(t.sunken), radius: 10.0, pad: ui.Insets.all(3.0) })

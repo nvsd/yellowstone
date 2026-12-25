@@ -88,7 +88,7 @@ pub fn game_of(a: ApiGame) -> Game {
         slug: a.slug.clone(), title: a.title.clone(), developer: a.developer.clone(), blurb: a.description.clone(), tags,
         price_cents: a.price_cents, drm_free: a.drm_mode == "DrmFree", size_mb: a.installed_bytes / 1000000,
         version: a.latest_version.clone(), owned: false, state: .NotInstalled,
-        windows: has(a.os, "windows"), macos: has(a.os, "macos"), linux: has(a.os, "linux"), updated: "",
+        windows: has(a.os, "windows"), macos: has(a.os, "macos"), linux: has(a.os, "linux"), updated: "", media: a.media.clone(),
     }
 }
 
@@ -127,6 +127,17 @@ pub fn Engine.load(mut e: Engine, base: str, token: str) needs { og_engine.nativ
         let me: ApiUser = try { std.json.decode<ApiUser>(get_text("${base}/api/auth/me", token)?)? } catch { _ => fail CatalogError.BadAnswer }
         mark_owned(mut games, decode_entitlements(get_text("${base}/api/me/entitlements", token)?)?)
         user = me.display_name.clone()
+    }
+    // Art already uploaded stays with its game across a reload.
+    for i in 0..games.len() {
+        for old in e.games {
+            if old.slug == games[i].slug && !old.art_plain.is_none() {
+                games[i].art_plain = old.art_plain
+                games[i].art_aspect = old.art_aspect
+                games[i].art_tall = old.art_tall
+                games[i].art_wide = old.art_wide.clone()
+            }
+        }
     }
     e.games = move games
     e.q = og_engine.queue.new_queue()
