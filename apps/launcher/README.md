@@ -14,4 +14,4 @@ blood run launcher.main
 - `ui/src/engine.blood`: the interface the views read, with the seven install states and a sample catalog. The engine replaces `Engine.demo()`.
 - `ui/src/state.blood`, `shell.blood`, `views.blood`: messages, window frame and pages.
 
-Status: first scaffold, written without a compiler available. Not yet compiled.
+Status: scaffold. `blood check`, `blood test` and `blood build launcher.main` pass on Blood 0.0.22. `launcher --shot out.png --page N [--dark]` renders a page to a PNG.
