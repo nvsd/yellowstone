@@ -23,7 +23,7 @@ priv fn source_of(s: State) -> Option<og_engine.install.Source> {
     .None
 }
 
-priv fn game_index(e: Engine, slug: str) -> Option<u64> {
+pub fn game_index(e: Engine, slug: str) -> Option<u64> {
     for i in 0..e.games.len() { if e.games[i].slug == slug { return .Some(i) } }
     .None
 }

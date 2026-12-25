@@ -135,10 +135,17 @@ pub fn decode_intent(text: str) -> IntentRes fails { ServerError } {
     try { std.json.decode<IntentRes>(text)? } catch { _ => fail ServerError.Said { message: ODD } }
 }
 
-pub fn open_intent(base: str, token: str, slug: str) -> IntentRes needs { og_engine.native.Http } fails { ServerError } {
+/// Asks the server for a checkout intent. The id is checked; the address is not yet.
+pub fn request_intent(base: str, token: str, slug: str) -> IntentRes needs { og_engine.native.Http } fails { ServerError } {
     let it = decode_intent(post_json(base, "/api/checkout/intent", token, std.json.encode(SlugReq { slug: slug.clone() }))?)?
-    if !checkout_url_ok(it.checkout_url) { fail ServerError.Said { message: "The developer's checkout address is not a secure web address, so it was not opened." } }
     if !id_ok(it.id) { fail ServerError.Said { message: ODD } }
+    it
+}
+
+/// An intent whose checkout page may be opened: the address must be a secure web address.
+pub fn open_intent(base: str, token: str, slug: str) -> IntentRes needs { og_engine.native.Http } fails { ServerError } {
+    let it = request_intent(base, token, slug)?
+    if !checkout_url_ok(it.checkout_url) { fail ServerError.Said { message: "The developer's checkout address is not a secure web address, so it was not opened." } }
     it
 }
 
