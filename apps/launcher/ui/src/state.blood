@@ -61,6 +61,7 @@ pub enum Msg {
     AuthPass { value: str }
     AuthSubmit
     RedeemReset
+    FreeGames
 }
 
 pub struct State {
@@ -194,6 +195,12 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
                 s.redeem_state = 0
                 s.redeem_note = "Keys are checked by the server. Connect the engine to redeem."
             }
+        }
+        .FreeGames => {
+            s.query = ""
+            s.store_tag = 0
+            s.store_tab = 4
+            s.page = .Store
         }
         .RedeemReset => {
             s.redeem_key = ""
