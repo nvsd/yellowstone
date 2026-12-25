@@ -361,3 +361,78 @@ test "without a server nothing is granted or sent" {
         assert s.eng.server.len() == 0 && s.src.token.len() == 0
     }
 }
+
+/// End to end against the mock API server behind HTTPS. Runs only where OG_E2E_BASE is set
+/// (the launcher-e2e CI job, which trusts a throwaway certificate inside that job only).
+priv fn e2e_body(base: str) -> bool needs { og_engine.native.Http } fails { ServerError, CatalogError } {
+    // A wrong password is refused with the server's own words and no token.
+    let bad = try { sign_in(base, false, "", "player@example.com", "wrong-password")?.len() } catch { _ => 0 }
+    assert bad == 0
+    let token = sign_in(base, false, "", "player@example.com", "playerpass")?
+    let s = State.new()
+    s.eng.load(base, token)?
+    assert s.eng.server == base && s.eng.user.len() > 0 && s.eng.games.len() > 3
+    let tide = game_index(s.eng, "tidewrights") ?? 999
+    let kiln = game_index(s.eng, "kilnfire") ?? 999
+    let glass = game_index(s.eng, "glasswing") ?? 999
+    assert tide != 999 && kiln != 999 && glass != 999
+    // Active entitlement is owned; the revoked one is not.
+    assert s.eng.games[tide].owned && !s.eng.games[kiln].owned && !s.eng.games[glass].owned
+
+    // Claim a free game.
+    assert s.eng.games[glass].price_cents == 0
+    claim_free(mut s.eng, token, "glasswing")?
+    assert s.eng.games[glass].owned
+
+    // A made-up key is refused and grants nothing; the real one grants its game once.
+    let refused = try { redeem_key(mut s.eng, token, "AAAAA-BBBBB-CCCCC")?.len() } catch { _ => 0 }
+    assert refused == 0 && !s.eng.games[kiln].owned
+    assert redeem_key(mut s.eng, token, "MOCK-KILN-0001")? == "kilnfire"
+    assert s.eng.games[kiln].owned
+    let again = try { redeem_key(mut s.eng, token, "MOCK-KILN-0001")?.len() } catch { _ => 0 }
+    assert again == 0
+
+    // Paid checkout: not owned while the intent is pending, owned only after the server settles it.
+    let paid: u64 = 999
+    for i in 0..s.eng.games.len() { if paid == 999 && !s.eng.games[i].owned && s.eng.games[i].price_cents > 0 { paid = i } }
+    assert paid != 999
+    let slug = s.eng.games[paid].slug.clone()
+    let it = request_intent(base, token, slug)?
+    assert it.status == "pending" && read_intent(base, token, it.id)?.status == "pending"
+    // The mock's checkout address is a relative path, which the launcher must refuse to open.
+    assert !checkout_url_ok(it.checkout_url)
+    let opened = try { open_intent(base, token, slug)?.id.len() } catch { _ => 0 }
+    assert opened == 0
+    refresh_owned(mut s.eng, token)?
+    assert !s.eng.games[paid].owned
+    let mb: u64 = 1048576
+    let settled = try { og_engine.http.post("${base}/api/mock/settle", "", "{\"id\":\"${it.id}\",\"paid\":true}", mb)?.status } catch { _ => 0 }
+    assert settled == 204 || settled == 200
+    assert read_intent(base, token, it.id)?.status == "active"
+    refresh_owned(mut s.eng, token)?
+    assert s.eng.games[paid].owned
+
+    // After log out the token no longer reads the library.
+    log_out(base, token)
+    let after: u64 = try { refresh_owned(mut s.eng, token)?; 1 } catch { _ => 0 }
+    assert after == 0
+    true
+}
+
+test "e2e: sign in, claim, redeem and checkout against the mock server over https" {
+    provide { std.sys.Host, og_engine.native.Http } {
+        let base = std.sys.Env.var("OG_E2E_BASE") ?? ""
+        if base.len() > 0 {
+            let ok = try { e2e_body(base)? } catch { _ => false }
+            assert ok
+        }
+    }
+}
+
+test "publisher key hex round trip and bad input" {
+    let k: Vec<u8> = [0u8, 1u8, 0xABu8, 0xFFu8]
+    assert to_hex(k) == "0001abff"
+    assert from_hex("0001abff\n") == k
+    // Odd length, upper case or junk gives no key at all, never a partial one.
+    assert from_hex("abc").len() == 0 && from_hex("zz").len() == 0 && from_hex("AB").len() == 0
+}

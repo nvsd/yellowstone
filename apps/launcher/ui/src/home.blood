@@ -203,7 +203,7 @@ pub fn draw_home(s: State, t: Tok, mut v: ui.View<Msg>) {
     }
     }
     v.grid("stats", ui.Box { gap: 12.0 }, four) { mut v =>
-        stat(mut v, "installed", "INSTALLED", t.ok, "${e.count(.Ready) + e.count(.UpdateAvailable)}", "Installed on this PC", t)
+        stat(mut v, "installed", "INSTALLED", t.ok, "${e.count(.Ready) + e.count(.UpdateAvailable)}", "Installed on this ${device_word()}", t)
         stat(mut v, "updates", "UPDATES", t.warn, "${e.count(.UpdateAvailable)}", "Waiting for a newer build", t)
         if e.offline_mode {
             stat(mut v, "active", "DOWNLOADING", t.idle, "0", "Paused while offline", t)

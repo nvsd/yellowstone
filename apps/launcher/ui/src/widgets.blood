@@ -209,7 +209,7 @@ pub fn os_text(g: Game) -> str {
 /// A button that does nothing and shows at 45% opacity.
 pub fn button_disabled(mut v: ui.View<Msg>, key: str, label: str, st: ui.Style, w: ui.Sizing, h: f32) {
     let label_st = ui.Style { font: ui.Font.sized(st.font.effective_pt(), ui.FACE_MEDIUM), color: st.color }
-    v.row(key, ui.Box { w, h: .Fixed(h), align: .Center, justify: .Center, style: v.style(ui.Style { opacity: 0.45, hover_bg: st.bg, ..st }) }) { mut v =>
+    v.row(key, ui.Box { w, h: .Fixed(h), align: .Center, justify: .Center, style: v.style(ui.Style { opacity: 0.62, hover_bg: st.bg, ..st }) }) { mut v =>
         v.describe(ui.DISABLED, "")
         v.text("label", label, v.style(label_st))
     }
@@ -249,4 +249,21 @@ pub fn kbd(mut v: ui.View<Msg>, key: str, label: str, t: Tok) {
     v.row(key, ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center, style: st }) { mut v =>
         txt(mut v, "t", label, 11.0, ui.FACE_MONO, t.text2)
     }
+}
+
+/// The name of the shortcut modifier on this system: Cmd on macOS, Ctrl elsewhere.
+pub fn mod_key() -> str { if std.os.target() is .MacOs { "Cmd" } else { "Ctrl" } }
+
+/// What to call the machine in text: "Mac", "PC" or "computer".
+pub fn device_word() -> str {
+    if std.os.target() is .MacOs { return "Mac" }
+    if std.os.target() is .Windows { return "PC" }
+    "computer"
+}
+
+/// Where games go by default, written the way this system writes paths.
+pub fn default_library_path() -> str {
+    if std.os.target() is .MacOs { return "~/Library/Application Support/OpenGames/library" }
+    if std.os.target() is .Windows { return "%LOCALAPPDATA%\\OpenGames\\library" }
+    "~/.local/share/OpenGames/library"
 }

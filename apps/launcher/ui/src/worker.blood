@@ -23,7 +23,7 @@ priv fn source_of(s: State) -> Option<og_engine.install.Source> {
     .None
 }
 
-priv fn game_index(e: Engine, slug: str) -> Option<u64> {
+pub fn game_index(e: Engine, slug: str) -> Option<u64> {
     for i in 0..e.games.len() { if e.games[i].slug == slug { return .Some(i) } }
     .None
 }
@@ -279,19 +279,21 @@ priv fn serve(mut s: State, ask: Ask, mut out: ui.Cmds<Msg>) needs { og_engine.n
     }
 }
 
-/// Hands a URL the views asked for (checkout page, Discord invite) to the system browser.
-/// Blood's ui.desktop does not build on Windows in 0.0.22, so until the engine offers an
-/// https-only opener the address is shown for the user to open themselves.
-priv fn open_pending(mut s: State) {
+/// Opens a URL the views asked for (checkout page, Discord invite) in the system browser
+/// through the engine's https-only opener. A refused or failed address is shown instead.
+priv fn open_pending(mut s: State) needs { og_engine.native.Shell } {
     if s.pending_url.len() == 0 { return }
     let url = std.mem.take(mut s.pending_url)
-    if !checkout_url_ok(url) { return }
-    s.work_note = "Open this address in your browser to continue: ${url}"
+    if !checkout_url_ok(url) || !og_engine.open.url_ok(url) {
+        s.work_note = "That address is not a secure web address, so it was not opened."
+        return
+    }
+    if !og_engine.open.open_url(url) { s.work_note = "Open this address in your browser to continue: ${url}" }
 }
 
 /// The live message handler: the plain `on`, then the server and the download worker. Ticks
 /// keep coming only while there is work.
-pub fn on_live(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Clock, og_engine.native.Http, og_engine.native.Ossl } {
+pub fn on_live(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { std.sys.Fs, std.sys.Clock, og_engine.native.Http, og_engine.native.Ossl, og_engine.native.Shell } {
     let tick = msg is .Tick
     let ask = if s.eng.server.len() > 0 { ask_of(s, msg) } else { Ask.Nothing }
     let out = on(mut s, move msg, move cmds)

@@ -1,0 +1,89 @@
+/// Local depot support for trying real installs without a server.
+///
+/// `--depot DIR` installs from a folder laid out as the engine's `Source.LocalDir` expects.
+/// A game's publisher key is read from `DIR/{slug}/publisher.pk` (hex). Without that file the
+/// game has no key and the engine is never asked to install it.
+/// `--make-sample-depot DIR` writes one small signed sample build for trying this out. Its
+/// signing key is made for that one call and thrown away, so it proves the install path and
+/// nothing about any real publisher.
+/// `--install SLUG` runs one install to its end without opening a window and prints the
+/// engine's verdict.
+namespace launcher
+
+const HEX: str = "0123456789abcdef"
+
+pub fn to_hex(bytes: [u8]) -> str {
+    let out: Vec<u8> = []
+    for b in bytes {
+        out.push(HEX.byte((b >> 4u8).to_u64()))
+        out.push(HEX.byte((b & 15u8).to_u64()))
+    }
+    std.bytes.to_str(out) ?? ""
+}
+
+priv fn nibble(c: u8) -> Option<u8> {
+    if c >= 0x30u8 && c <= 0x39u8 { return .Some(c - 0x30u8) }
+    if c >= 0x61u8 && c <= 0x66u8 { return .Some(c - 0x61u8 + 10u8) }
+    .None
+}
+
+/// Decodes lower-case hex. Anything else gives an empty key, which installs nothing.
+pub fn from_hex(text: str) -> Vec<u8> {
+    let t = text.trim()
+    let out: Vec<u8> = []
+    if t.len() % 2 != 0 { return out }
+    let i: u64 = 0
+    while i < t.len() {
+        let .Some(hi) = nibble(t.byte(i)) else { return [] }
+        let .Some(lo) = nibble(t.byte(i + 1)) else { return [] }
+        out.push((hi << 4u8) | lo)
+        i += 2
+    }
+    out
+}
+
+/// Reads publisher keys for the games that have one in the depot.
+pub fn load_depot_keys(mut e: Engine, depot: str) needs { std.sys.Fs } {
+    for i in 0..e.games.len() {
+        let path = "${depot}/${e.games[i].slug}/publisher.pk"
+        let text = try { std.sys.Fs.read_text(path)? } catch { _ => "" }
+        if text.len() > 0 { e.games[i].publisher_pk = from_hex(text) }
+    }
+}
+
+/// Writes a signed sample build of `slug` into `depot` and its public key beside it.
+pub fn make_sample_depot(depot: str, slug: str, version: str) -> bool needs { std.sys.Fs, og_engine.native.Ossl } {
+    let files: Vec<og_engine.install.SampleFile> = [
+        og_engine.install.SampleFile { path: "README.txt", executable: false, parts: ["Open Games sample build.\n", "It exists to try the install path.\n"] },
+        og_engine.install.SampleFile { path: "data/level1.dat", executable: false, parts: ["LEVEL-ONE-", "SAMPLE-DATA-", "END\n"] },
+    ]
+    let pk = try { og_engine.install.publish_sample(depot, slug, "main", version, files)? } catch { _ => return false }
+    try { std.sys.Fs.write_atomic("${depot}/${slug}/publisher.pk", to_hex(pk))? } catch { _ => return false }
+    true
+}
+
+/// Installs one game to its end with no window. Returns the process exit code: 0 only when
+/// the engine verified and placed the build.
+pub fn install_headless(mut s: State, slug: str) -> u8 needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, og_engine.native.Http, og_engine.native.Ossl } {
+    let .Some(i) = game_index(s.eng, slug) else {
+        std.sys.Stdio.eprintln("install: no game with slug ${slug}")
+        return 3u8
+    }
+    s.eng.games[i].owned = true
+    s.eng.q = og_engine.queue.new_queue()
+    s.eng.games[i].state = .NotInstalled
+    let effect = s.eng.apply(i, og_engine.api.Action.Install)
+    if effect != og_engine.api.Effect.StartDownload {
+        std.sys.Stdio.eprintln("install: the engine refused to queue ${slug}")
+        return 4u8
+    }
+    let n: u64 = 0
+    while pump(mut s) && n < 100000 { n += 1 }
+    let g = s.eng.games[i]
+    if g.state is .Ready && !g.sig_failed {
+        std.sys.Stdio.eprintln("install: ${slug} is ready in ${s.src.library}/${slug} (${n} steps, verified by the engine)")
+        return 0u8
+    }
+    std.sys.Stdio.eprintln("install: ${slug} was not installed. ${s.work_note}")
+    if g.sig_failed { 5u8 } else { 6u8 }
+}
