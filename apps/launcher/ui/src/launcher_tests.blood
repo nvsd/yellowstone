@@ -372,22 +372,22 @@ priv fn e2e_body(base: str) -> bool needs { og_engine.native.Http } fails { Serv
     let s = State.new()
     s.eng.load(base, token)?
     assert s.eng.server == base && s.eng.user.len() > 0 && s.eng.games.len() > 3
-    let tide = game_index(s.eng, "tidewrights") ?? 999
-    let kiln = game_index(s.eng, "kilnfire") ?? 999
-    let glass = game_index(s.eng, "glasswing") ?? 999
+    let tide = game_index(s.eng, "factorio") ?? 999
+    let kiln = game_index(s.eng, "baba-is-you") ?? 999
+    let glass = game_index(s.eng, "sky") ?? 999
     assert tide != 999 && kiln != 999 && glass != 999
     // Active entitlement is owned; the revoked one is not.
     assert s.eng.games[tide].owned && !s.eng.games[kiln].owned && !s.eng.games[glass].owned
 
     // Claim a free game.
     assert s.eng.games[glass].price_cents == 0
-    claim_free(mut s.eng, token, "glasswing")?
+    claim_free(mut s.eng, token, "sky")?
     assert s.eng.games[glass].owned
 
     // A made-up key is refused and grants nothing; the real one grants its game once.
     let refused = try { redeem_key(mut s.eng, token, "AAAAA-BBBBB-CCCCC")?.len() } catch { _ => 0 }
     assert refused == 0 && !s.eng.games[kiln].owned
-    assert redeem_key(mut s.eng, token, "MOCK-KILN-0001")? == "kilnfire"
+    assert redeem_key(mut s.eng, token, "MOCK-KILN-0001")? == "baba-is-you"
     assert s.eng.games[kiln].owned
     let again = try { redeem_key(mut s.eng, token, "MOCK-KILN-0001")?.len() } catch { _ => 0 }
     assert again == 0

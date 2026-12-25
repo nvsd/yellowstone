@@ -41,7 +41,7 @@ priv fn titlebar(s: State, t: Tok, mut v: ui.View<Msg>) {
             icon(mut v, "i", .Search, 16.0, t.text3)
             let inner = v.style(ui.Style { color: .Some(if s.query.len() == 0 { t.text3 } else { t.text }), bg: .Some(t.surface) })
             v.field("q", "Search games", s.query, ui.FieldSpec { h: .Fixed(28.0), font: .Some(ui.Font.sized(14.0, ui.FACE_REGULAR)), style: inner }) { move value => Msg.Search { value: move value } }
-            kbd(mut v, "kbd", "Ctrl K", t)
+            kbd(mut v, "kbd", "${mod_key()} K", t)
         }
         if e.offline_mode { badge(mut v, "off", "Offline", t.idle, t) }
         if signed_in && !e.offline_mode && e.active() is .Some(i) {
@@ -81,8 +81,8 @@ priv fn hint_bar(t: Tok, mut v: ui.View<Msg>) {
     v.row("hints", ui.Box { h: .Fixed(32.0), gap: 16.0, align: .Center, pad: ui.Insets.xy(24.0, 0.0) }) { mut v =>
         hint(mut v, "a", "Enter", "Select", t)
         hint(mut v, "tab", "Tab", "Next", t)
-        hint(mut v, "y", "Ctrl K", "Search", t)
-        hint(mut v, "lb", "Ctrl 1-4", "Switch view", t)
+        hint(mut v, "y", "${mod_key()} K", "Search", t)
+        hint(mut v, "lb", "${mod_key()} 1-4", "Switch view", t)
         hint(mut v, "b", "Esc", "Back", t)
     }
 }

@@ -344,7 +344,7 @@ pub fn draw_settings(s: State, t: Tok, mut v: ui.View<Msg>) {
     v.col("account", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
         tray_head(mut v, "ACCOUNT", t.ok, "", t)
         setting(mut v, "user", "Signed in", "Your Open Games account", e.user, false, t)
-        setting(mut v, "device", "Device key", "Used to unlock licensed games on this PC", e.device_key, true, t)
+        setting(mut v, "device", "Device key", "Used to unlock licensed games on this ${device_word()}", e.device_key, true, t)
         switch_row(mut v, "offline", "Offline mode", "Play installed games without contacting the server", e.offline_mode, t, Msg.ToggleOffline)
     }
     v.col("discord", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
@@ -381,8 +381,8 @@ pub fn draw_settings(s: State, t: Tok, mut v: ui.View<Msg>) {
     v.col("controls", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
         tray_head(mut v, "CONTROLS", t.idle, "", t)
         v.col("card", ui.Box { gap: 2.0, style: v.style(card_style(t)) }) { mut v =>
-            shortcut(mut v, "s1", "Ctrl 1-4", "Home, Store, Library, Downloads", t)
-            shortcut(mut v, "s2", "Ctrl K", "Search", t)
+            shortcut(mut v, "s1", "${mod_key()} 1-4", "Home, Store, Library, Downloads", t)
+            shortcut(mut v, "s2", "${mod_key()} K", "Search", t)
             shortcut(mut v, "s3", "Tab", "Move focus", t)
             shortcut(mut v, "s4", "Enter", "Activate the focused control", t)
             shortcut(mut v, "s5", "Esc", "Close the top layer or go back", t)

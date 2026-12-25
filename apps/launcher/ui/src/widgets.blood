@@ -276,3 +276,33 @@ pub fn kbd(mut v: ui.View<Msg>, key: str, label: str, t: Tok) {
         txt(mut v, "t", label, 11.0, ui.FACE_MONO, t.text2)
     }
 }
+
+/// The name of the shortcut modifier on this system: Cmd on macOS, Ctrl elsewhere.
+pub fn mod_key() -> str { if std.os.target() is .MacOs { "Cmd" } else { "Ctrl" } }
+
+/// What to call the machine in text: "Mac", "PC" or "computer".
+pub fn device_word() -> str {
+    if std.os.target() is .MacOs { return "Mac" }
+    if std.os.target() is .Windows { return "PC" }
+    "computer"
+}
+
+/// Where games go by default: a real folder under the user's own data folder. Falls back
+/// to `og-library` beside the launcher only when the system gives no home folder.
+pub fn default_library_path() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        let base = std.sys.Env.var("LOCALAPPDATA") ?? ""
+        return if base.len() > 0 { "${base}\\OpenGames\\library" } else { "og-library" }
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.len() == 0 { return "og-library" }
+    if std.os.target() is .MacOs { return "${home}/Library/Application Support/OpenGames/library" }
+    "${home}/.local/share/OpenGames/library"
+}
+
+/// The default install folder as shown before the real one is known (sample data, tests).
+pub fn library_label() -> str {
+    if std.os.target() is .MacOs { return "~/Library/Application Support/OpenGames/library" }
+    if std.os.target() is .Windows { return "%LOCALAPPDATA%\\OpenGames\\library" }
+    "~/.local/share/OpenGames/library"
+}

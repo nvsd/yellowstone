@@ -87,7 +87,7 @@ pub fn main() -> u8 {
         let variant = ""
         let server = ""
         let depot = ""
-        let library = "og-library"
+        let library = default_library_path()
         let make_depot = ""
         let install = ""
         for i in 0..args.len() {
@@ -137,6 +137,7 @@ pub fn main() -> u8 {
         if depot.len() > 0 { load_depot_keys(mut state.eng, depot) }
         // Covers are fetched once and cached; the window is open but empty while that runs.
         let _ = load_art(mut state.eng, mut sh, art_dir(), !state.eng.offline_mode)
+        state.eng.library_path = library.clone()
         state.src = Sources { depot: move depot, library: move library, token: std.sys.Env.var("OG_TOKEN") ?? "" }
         sh.run_with(mut scene, mut state, 16u64, draw, on_live)
         0u8
