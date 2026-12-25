@@ -1,0 +1,196 @@
+namespace og_engine.plan
+
+// Pure planning for installs, delta updates, resume and repair.
+// STAND-IN TYPES: Manifest/FileEntry/ChunkRef mirror what pkg/depot is expected
+// to provide (content-addressed FastCDC chunks). Swap for depot's types when
+// that package is available. Nothing here trusts a manifest: callers must pass
+// og_engine.trust first.
+
+@derive(Eq, std.Json)
+pub struct ChunkRef {
+    /// Content address of the chunk (stored_id on the server).
+    pub id: str
+    /// Offset of this chunk inside its file.
+    pub offset: u64
+    pub len: u64
+}
+
+@derive(std.Json)
+pub struct FileEntry {
+    pub path: str
+    pub size: u64
+    pub executable: bool
+    pub chunks: Vec<ChunkRef>
+}
+
+@derive(std.Json)
+pub struct Manifest {
+    pub slug: str
+    pub channel: str
+    pub version: str
+    pub files: Vec<FileEntry>
+}
+
+/// Where a chunk already on disk can be copied from.
+pub struct Source {
+    pub path: str
+    pub offset: u64
+    pub len: u64
+}
+
+pub struct Step {
+    /// Destination file (manifest-relative) and offset.
+    pub path: str
+    pub chunk: ChunkRef
+    /// .Some: copy from an existing local file. .None: fetch from the server.
+    pub reuse: Option<Source>
+}
+
+pub struct Plan {
+    pub steps: Vec<Step>
+    /// Files in the old build that the new build no longer has.
+    pub prune: Vec<str>
+    pub bytes_to_fetch: u64
+    pub bytes_to_reuse: u64
+}
+
+priv fn index_chunks(m: Manifest) -> Map<str, Source> {
+    let idx: Map<str, Source> = Map.new<str, Source>()
+    for f in m.files {
+        for c in f.chunks {
+            if !idx.contains(c.id) {
+                idx.insert(c.id.clone(), Source { path: f.path.clone(), offset: c.offset, len: c.len })
+            }
+        }
+    }
+    idx
+}
+
+/// Plans a fresh install (old = .None) or a delta update that reuses every
+/// chunk the installed build already has and prunes files that were removed.
+pub fn plan_update(old: Option<Manifest>, new: Manifest) -> Plan {
+    let have: Map<str, Source> = match old {
+        .Some(o) => index_chunks(o)
+        .None => Map.new<str, Source>()
+    }
+    let steps: Vec<Step> = []
+    let fetch: u64 = 0u64
+    let reuse_bytes: u64 = 0u64
+    let keep: Set<str> = Set.new<str>()
+    for f in new.files {
+        keep.insert(f.path.clone())
+        for c in f.chunks {
+            let src: Option<Source> = match have.get_view(c.id) {
+                .Some(s) => if s.len == c.len { .Some(Source { path: s.path.clone(), offset: s.offset, len: s.len }) } else { .None }
+                .None => .None
+            }
+            if src.is_some() {
+                reuse_bytes += c.len
+            } else {
+                fetch += c.len
+            }
+            steps.push(Step { path: f.path.clone(), chunk: ChunkRef { id: c.id.clone(), offset: c.offset, len: c.len }, reuse: move src })
+        }
+    }
+    let prune: Vec<str> = []
+    match old {
+        .Some(o) => {
+            for f in o.files {
+                if !keep.contains(f.path) {
+                    prune.push(f.path.clone())
+                }
+            }
+        }
+        .None => {}
+    }
+    Plan { steps, prune, bytes_to_fetch: fetch, bytes_to_reuse: reuse_bytes }
+}
+
+priv fn step_key(path: str, offset: u64) -> str {
+    "${path}@${offset}"
+}
+
+/// Persisted partial state: which (file, offset) steps are already on disk.
+@derive(std.Json)
+pub struct Partial {
+    pub slug: str
+    pub version: str
+    pub done: Vec<str>
+}
+
+pub fn new_partial(m: Manifest) -> Partial {
+    Partial { slug: m.slug.clone(), version: m.version.clone(), done: [] }
+}
+
+pub fn mark_done(mut p: Partial, s: Step) {
+    p.done.push(step_key(s.path, s.chunk.offset))
+}
+
+/// Steps still to do after an interrupted download. Partial state for a
+/// different game or version is ignored, so the download starts again.
+pub fn remaining(plan: Plan, m: Manifest, p: Partial) -> Vec<u64> {
+    let done: Set<str> = Set.new<str>()
+    if p.slug == m.slug && p.version == m.version {
+        for d in p.done {
+            done.insert(d.clone())
+        }
+    }
+    let out: Vec<u64> = []
+    let i: u64 = 0u64
+    while i < plan.steps.len() {
+        if !done.contains(step_key(plan.steps[i].path, plan.steps[i].chunk.offset)) {
+            out.push(i)
+        }
+        i += 1u64
+    }
+    out
+}
+
+/// Repair: given the (path, offset) keys that failed verification, returns a
+/// plan that re-fetches only those chunks.
+pub fn plan_repair(m: Manifest, bad: Vec<str>) -> Plan {
+    let badset: Set<str> = Set.new<str>()
+    for b in bad {
+        badset.insert(b.clone())
+    }
+    let steps: Vec<Step> = []
+    let fetch: u64 = 0u64
+    for f in m.files {
+        for c in f.chunks {
+            if badset.contains(step_key(f.path, c.offset)) {
+                fetch += c.len
+                steps.push(Step { path: f.path.clone(), chunk: ChunkRef { id: c.id.clone(), offset: c.offset, len: c.len }, reuse: .None })
+            }
+        }
+    }
+    Plan { steps, prune: [], bytes_to_fetch: fetch, bytes_to_reuse: 0u64 }
+}
+
+pub fn bad_key(path: str, offset: u64) -> str {
+    step_key(path, offset)
+}
+
+/// Structural checks a manifest must pass before anything is written:
+/// safe relative paths, and chunks that tile each file exactly with no gaps.
+pub fn manifest_shape_ok(m: Manifest) -> bool {
+    if !og_engine.uri.slug_ok(m.slug) {
+        return false
+    }
+    for f in m.files {
+        let ok = try { og_engine.paths.safe_join("x", f.path)?; true } catch { og_engine.paths.PathError.Missing { .. } => false }
+        if !ok {
+            return false
+        }
+        let at: u64 = 0u64
+        for c in f.chunks {
+            if c.offset != at || c.len == 0u64 || c.id.is_empty() {
+                return false
+            }
+            at += c.len
+        }
+        if at != f.size {
+            return false
+        }
+    }
+    true
+}

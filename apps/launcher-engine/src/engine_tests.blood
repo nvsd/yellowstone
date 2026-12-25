@@ -118,3 +118,82 @@ test "crash report only for non-zero exit" {
     assert og_engine.crash.endpoint_ok("https://dev.example/bugs")
     assert !og_engine.crash.endpoint_ok("http://dev.example/bugs")
 }
+
+priv fn chunk(id: str, offset: u64, len: u64) -> og_engine.plan.ChunkRef {
+    og_engine.plan.ChunkRef { id: id.clone(), offset, len }
+}
+
+priv fn build_v1() -> og_engine.plan.Manifest {
+    og_engine.plan.Manifest {
+        slug: "moss", channel: "main", version: "1.0",
+        files: [
+            og_engine.plan.FileEntry { path: "bin/game", size: 30u64, executable: true, chunks: [chunk("A", 0u64, 10u64), chunk("B", 10u64, 20u64)] },
+            og_engine.plan.FileEntry { path: "old.dat", size: 5u64, executable: false, chunks: [chunk("C", 0u64, 5u64)] },
+        ]
+    }
+}
+
+priv fn build_v2() -> og_engine.plan.Manifest {
+    og_engine.plan.Manifest {
+        slug: "moss", channel: "main", version: "2.0",
+        files: [
+            og_engine.plan.FileEntry { path: "bin/game", size: 37u64, executable: true, chunks: [chunk("A", 0u64, 10u64), chunk("D", 10u64, 7u64), chunk("B", 17u64, 20u64)] },
+            og_engine.plan.FileEntry { path: "new.dat", size: 5u64, executable: false, chunks: [chunk("C", 0u64, 5u64)] },
+        ]
+    }
+}
+
+test "plan fresh install fetches everything" {
+    let p = og_engine.plan.plan_update(.None, build_v1())
+    assert p.steps.len() == 3u64
+    assert p.bytes_to_fetch == 35u64
+    assert p.bytes_to_reuse == 0u64
+    assert p.prune.is_empty()
+}
+
+test "plan delta update reuses chunks and prunes removed files" {
+    let p = og_engine.plan.plan_update(.Some(build_v1()), build_v2())
+    assert p.bytes_to_fetch == 7u64
+    assert p.bytes_to_reuse == 35u64
+    assert p.prune.len() == 1u64
+    assert p.prune[0] == "old.dat"
+    assert p.steps[1].reuse.is_none()
+    let .Some(src) = p.steps[2].reuse else { assert false; return }
+    assert src.path == "bin/game"
+    assert src.offset == 10u64
+}
+
+test "plan resume skips finished steps and ignores stale state" {
+    let m = build_v1()
+    let p = og_engine.plan.plan_update(.None, m)
+    let part = og_engine.plan.new_partial(m)
+    og_engine.plan.mark_done(mut part, p.steps[0])
+    og_engine.plan.mark_done(mut part, p.steps[2])
+    let saved = std.json.encode(part)
+    let back = std.json.decode<og_engine.plan.Partial>(saved)?
+    let left = og_engine.plan.remaining(p, m, back)
+    assert left.len() == 1u64
+    assert left[0] == 1u64
+    let m2 = build_v2()
+    let p2 = og_engine.plan.plan_update(.None, m2)
+    assert og_engine.plan.remaining(p2, m2, back).len() == 4u64
+}
+
+test "plan repair refetches only bad chunks" {
+    let m = build_v1()
+    let bad: Vec<str> = [og_engine.plan.bad_key("bin/game", 10u64)]
+    let p = og_engine.plan.plan_repair(m, bad)
+    assert p.steps.len() == 1u64
+    assert p.steps[0].chunk.id == "B"
+    assert p.bytes_to_fetch == 20u64
+}
+
+test "plan manifest shape rejects gaps and unsafe paths" {
+    assert og_engine.plan.manifest_shape_ok(build_v1())
+    let gap = build_v1()
+    gap.files[0].size = 31u64
+    assert !og_engine.plan.manifest_shape_ok(gap)
+    let esc = build_v1()
+    esc.files[1].path = "../../etc/passwd"
+    assert !og_engine.plan.manifest_shape_ok(esc)
+}
