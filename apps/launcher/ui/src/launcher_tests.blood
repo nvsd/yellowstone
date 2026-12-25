@@ -102,3 +102,23 @@ test "account menu opens, toggles offline and closes" {
     let _ = on(mut s, Msg.Go(.Settings), ui.Cmds.new<Msg>())
     assert !s.account_open && s.page == .Settings
 }
+
+test "home draws empty, offline, loading and crashed states" {
+    let w = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
+    let sh = ui.FakeShell {}
+    for variant in ["", "empty", "offline", "loading"] {
+        for dark in [false, true] {
+            let s = State.new()
+            s.dark = dark
+            apply_variant(mut s, variant)
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        }
+    }
+    let s = State.new()
+    assert continue_game(s.eng) is .Some(0)
+    assert s.eng.crash_code != 0
+    apply_variant(mut s, "empty")
+    assert continue_game(s.eng) is .None && s.eng.owned() == 0
+    let _ = on(mut s, Msg.Verify(8), ui.Cmds.new<Msg>())
+}

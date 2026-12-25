@@ -60,6 +60,8 @@ pub struct State {
     report_sent: bool = false
     lib_grid: bool = false
     roles_synced: bool = false
+    /// The first catalog and library fetch has not finished: pages draw skeletons.
+    loading: bool = false
 }
 
 pub fn State.new() -> State { State { eng: Engine.demo() } }
