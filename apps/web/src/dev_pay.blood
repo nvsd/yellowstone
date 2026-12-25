@@ -1,0 +1,437 @@
+/// Developer portal: payments (`/dev/g/{slug}/payments`) and redeem keys
+/// (`/dev/g/{slug}/keys`).
+///
+/// The webhook signing secret is write-only: it is shown once, in the response to the
+/// rotation, and only its last four characters afterwards. Redeem keys are masked in
+/// lists and appear in full only in an export.
+namespace og.web
+
+/// `free`, `pwyw` or `paid`.
+pub fn pricing_model(g: Game) -> str {
+    if g.pwyw { "pwyw" } else if g.price_cents > 0 { "paid" } else { "free" }
+}
+
+/// Why a checkout URL template cannot be saved, or empty when it can.
+pub fn template_error(tpl: str) -> str {
+    if tpl.len() == 0 { return "" }
+    if !public_https(tpl) || !tpl.contains("{intent_id}") { return "Template must be https and include {intent_id}." }
+    ""
+}
+
+/// The template with sample values filled in, as a player's browser would open it.
+pub fn template_preview(g: Game, tpl: str) -> str {
+    let back: str = enc("https://opengames.example/checkout/return?intent=int_8Kq2vTz4")
+    tpl.replace("{intent_id}", "int_8Kq2vTz4").replace("{slug}", enc(g.slug)).replace("{user_id}", "user_41c").replace("{price_cents}", "${g.price_cents}").replace("{return_url}", back)
+}
+
+priv fn cents_field(id: str, name: str, label: str, value: u64) -> str {
+    "<div class='form__row'><label class='label' for='${id}'>${label}</label><input class='input input--mono' id='${id}' name='${name}' inputmode='numeric' value='${value}'></div>"
+}
+
+/// The payments page body. `tpl` and `tpl_err` refill the checkout form after a refused
+/// save; `fresh_secret` is a secret made by this very request, shown this once.
+pub fn payments_body(g: Game, extra: GameExtra, has_extra: bool, tpl: str, tpl_err: str, fresh_secret: str, api_public: str) -> str {
+    let here: str = "/dev/g/${enc(g.slug)}/payments"
+    let model: str = pricing_model(g)
+    let s: str = "<div class='dp-grid dp-g2'><div class='dp-col'>"
+    let pm: str = "<form class='tray' action='${here}' method='post'><input type='hidden' name='part' value='model'><div class='tray__head'>${eyebrow("warn", "Pricing model")}<span class='mono muted dp-sm'>${esc(price_label(g))}</span></div><div class='card'><fieldset class='dp-opts'><legend class='sr-only'>Pricing model</legend>"
+    pm.push(dp_opt("model", "free", model, "Free", "Players claim the game in one click. No checkout."))
+    pm.push(dp_opt("model", "pwyw", model, "Pay what you want", "Free to claim, with an optional tip through your checkout."))
+    pm.push(dp_opt("model", "paid", model, "Paid, external checkout", "Players pay on your site. Entitlement is granted when your webhook confirms it."))
+    pm.push("</fieldset></div><div class='tray__foot'><span class='t-small muted'>The price itself is set on the Listing.</span><button class='btn btn--sm btn--primary' type='submit'>Save model</button></div></form>")
+    s.push(pm)
+    if model == "free" {
+        s.push(dp_tray("Checkout", "idle", "", "<div class='card'><div class='dp-empty dp-empty--sm'><div>Free games need no checkout setup. Players get <span class='mono'>Claim</span> on the store page.</div></div></div>", ""))
+    } else {
+        let bad: str = if tpl_err.len() > 0 { " aria-invalid='true'" } else { "" }
+        let co: str = "<form class='tray' action='${here}' method='post'><input type='hidden' name='part' value='checkout'><div class='tray__head'>${eyebrow("info", "External checkout")}</div><div class='card'><div class='form'>"
+        if model == "pwyw" {
+            if has_extra {
+                co.push("<div class='dp-grid dp-g11'>${cents_field("f-min", "pwyw_min", "Minimum (cents)", extra.pwyw_min_cents)}${cents_field("f-sug", "pwyw_suggested", "Suggested (cents)", extra.pwyw_suggested_cents)}</div>")
+            } else {
+                co.push(dp_banner("idle", "Minimum and suggested amounts are not offered by this API yet."))
+            }
+        }
+        co.push("<div class='form__row'><label class='label' for='f-tpl'>Checkout URL template</label><input class='input input--mono' id='f-tpl' name='url_template' value='${esc(tpl)}' placeholder='https://pay.example.com/buy/${esc(g.slug)}?intent={intent_id}&amp;return={return_url}'${bad}>")
+        if tpl_err.len() > 0 {
+            co.push("<span class='help help--error'>${esc(tpl_err)}</span>")
+        } else {
+            co.push("<span class='help'>Placeholders: <span class='mono'>{intent_id}</span> required, <span class='mono'>{slug}</span>, <span class='mono'>{user_id}</span>, <span class='mono'>{price_cents}</span>, <span class='mono'>{return_url}</span>.</span>")
+        }
+        co.push("</div>")
+        let usable: bool = tpl.len() > 0 && tpl_err.len() == 0
+        if usable {
+            co.push("<div><div class='label'>Preview</div><pre class='dp-pre dp-gap'>${esc(template_preview(g, tpl))}</pre></div>")
+        } else if tpl.len() == 0 {
+            co.push(dp_banner("warn", "No checkout URL yet. Players cannot buy this game until you save one."))
+        }
+        co.push("</div></div><div class='dp-foot2'>")
+        if usable {
+            co.push("<a class='btn' href='${esc(template_preview(g, tpl))}' target='_blank' rel='noopener noreferrer'>Open test checkout</a>")
+        } else {
+            co.push("<span class='btn og-dim' aria-disabled='true'>Open test checkout</span>")
+        }
+        co.push("<button class='btn btn--primary' type='submit'>Save</button></div></form>")
+        s.push(co)
+    }
+    s.push("</div><div class='dp-col'>")
+
+    let sign: str = "<div class='card'><div class='form'><div><div class='label'>Your server posts payment results to</div><div class='dp-gap'>${dp_code("POST", "${api_public}/api/dev/games/${g.slug}/webhooks")}</div></div><div><div class='label'>Signing secret</div>"
+    if fresh_secret.len() > 0 {
+        sign.push("<div class='dp-gap'>${dp_code("New", fresh_secret)}</div><div class='dp-gap'>${dp_banner("warn", "Copy it now. It is shown this once; afterwards only the last four characters are.")}</div>")
+    } else if extra.secret_last4.len() > 0 {
+        sign.push("<div class='code-strip dp-strip dp-gap'><span class='mono dp-strip__masked'>ogwh_••••••••••••••••••••••••${esc(extra.secret_last4)}</span></div>")
+    } else if g.webhook_secret_set {
+        sign.push("<div class='code-strip dp-strip dp-gap'><span class='mono dp-strip__masked'>ogwh_••••••••••••••••••••••••••••</span></div>")
+    } else {
+        sign.push("<div class='dp-gap'>${dp_banner("warn", "No signing secret yet. Create one before your server sends payment webhooks.")}</div>")
+    }
+    let created: str = if extra.secret_created.len() > 0 { " Created ${esc(extra.secret_created)} UTC." } else { "" }
+    sign.push("<span class='help dp-gap dp-block'>Sign the raw body with HMAC-SHA-256 and send it as <span class='mono'>X-OG-Signature</span>.${created} The secret is never shown again after it is made.</span></div>")
+    let verb: str = if g.webhook_secret_set { "Rotate secret" } else { "Create secret" }
+    sign.push("<div><a class='btn btn--sm' href='${here}?dialog=secret'><span class='i i-refresh' aria-hidden='true'></span>${verb}</a></div></div></div>")
+    s.push(dp_tray("Webhook signing", "violet", if g.webhook_secret_set { badge("active", "Receiving") } else { badge("pending", "No secret") }, sign, ""))
+
+    let steps: str = "<div class='card'><div class='dp-steps'>"
+    for st in [("1", "Player presses Buy", "POST /api/checkout/intent"), ("2", "Your checkout takes payment", "opens your URL template"), ("3", "Your server confirms", "signed webhook, payment.completed"), ("4", "Entitlement goes active", "store polls the intent, then offers Install")] {
+        steps.push("<div class='dp-step'><span class='kbd'>${st.0}</span><div class='og-grow'><div>${st.1}</div><div class='mono muted dp-sm'>${st.2}</div></div></div>")
+    }
+    steps.push("</div></div>")
+    s.push(dp_tray("How a purchase completes", "info", "", steps, "<div class='tray__foot'><span class='t-small muted'>Refunds: send <span class='mono'>payment.refunded</span> to revoke.</span><a class='btn btn--sm' href='/dev/g/${enc(g.slug)}/webhooks'>Delivery log<span class='i i-arrow-right' aria-hidden='true'></span></a></div>"))
+    s.push("</div></div>")
+    s
+}
+
+priv fn payments_view(ctx: Ctx, req: http.Request, p: DevPage, tpl: str, tpl_err: str, fresh_secret: str, status: u16) -> http.Response {
+    let g: Game = p.g.clone()
+    let here: str = "/dev/g/${enc(g.slug)}/payments"
+    let overlay: str = ""
+    if query(req, "dialog") == "secret" && fresh_secret.len() == 0 {
+        let body: str = if g.webhook_secret_set {
+            "<p>Webhooks signed with the old secret are rejected right away. Update your server first, or payments will stall until you do.</p>"
+        } else {
+            "<p>A new signing secret is made and shown once. Store it on your server before you leave the page.</p>"
+        }
+        overlay = dp_dialog(if g.webhook_secret_set { "Rotate signing secret?" } else { "Create signing secret?" }, art_style(g), body, here, "${here}/secret", "", if g.webhook_secret_set { "Rotate secret" } else { "Create secret" })
+    }
+    let intro: str = "Open Games never takes card details. Paid games send players to your own checkout, and your server confirms the payment with a signed webhook."
+    let s: str = "<div class='dp-page'>${dev_header(p, "/payments", "Payments", intro, "")}${notice(req)}${payments_body(g, p.extra, p.has_extra, tpl, tpl_err, fresh_secret, ctx.api_public)}</div>${overlay}"
+    html(status, shell(ctx, "Payments: ${g.title}", "/dev", "", s))
+}
+
+/// `/dev/g/{slug}/payments`.
+pub fn dev_payments_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
+    if ctx.user is .None { return need_login("/dev/g/${enc(slug)}/payments") }
+    let p: DevPage = dev_load(ctx, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    payments_view(ctx, req, p, p.g.checkout_url_template.clone(), "", "", 200)
+}
+
+/// `POST .../payments`: `part=model` saves the pricing model through `POST /api/games`;
+/// `part=checkout` saves the URL template through `POST /api/dev/games/{slug}/webhooks`.
+pub fn dev_payments_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
+    let here: str = "/dev/g/${enc(slug)}/payments"
+    if ctx.user is .None { return need_login(here) }
+    let p: DevPage = dev_load(ctx, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let form: Vec<(str, str)> = form_of(req)
+    if field(form, "part") == "checkout" {
+        let tpl: str = field(form, "url_template").trim()
+        let err: str = template_error(tpl)
+        if err.len() > 0 { return payments_view(ctx, req, p, tpl, err, "", 422) }
+        if p.g.pwyw && p.has_extra {
+            let min: u64 = std.num.parse_u64(field(form, "pwyw_min").trim()) ?? 0
+            let suggested: u64 = std.num.parse_u64(field(form, "pwyw_suggested").trim()) ?? 0
+            DevApi.set_pwyw(ctx.token, slug, min, suggested) catch {
+                ApiError { message, .. } => return redirect_note(here, "err", message)
+            }
+        }
+        Backend.dev_set_webhook(ctx.token, slug, tpl, "") catch {
+            ApiError { message, .. } => return redirect_note(here, "err", message)
+        }
+        return redirect_note(here, "ok", "Checkout settings saved.")
+    }
+    let g: Game = p.g.clone()
+    let model: str = field(form, "model")
+    if model == "paid" && g.price_cents == 0 {
+        return redirect_note(here, "err", "A paid game needs a price above zero. Set it on the Listing first.")
+    }
+    g.pwyw = model == "pwyw"
+    if model == "free" { g.price_cents = 0 }
+    Backend.dev_save_game(ctx.token, g, false) catch {
+        ApiError { message, .. } => return redirect_note(here, "err", message)
+    }
+    redirect_note(here, "ok", "Pricing model saved.")
+}
+
+/// `POST .../payments/secret`: makes a new signing secret and shows it in this response
+/// only. It is never put in a URL.
+pub fn dev_secret_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
+    let here: str = "/dev/g/${enc(slug)}/payments"
+    if ctx.user is .None { return need_login(here) }
+    let secret: str = DevApi.rotate_secret(ctx.token, slug) catch {
+        ApiError { message, .. } => return redirect_note(here, "err", message)
+    }
+    let p: DevPage = dev_load(ctx, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    payments_view(ctx, req, p, p.g.checkout_url_template.clone(), "", secret, 200)
+}
+
+// ---- redeem keys ----
+
+/// `active`, `revoked` or `exhausted`.
+pub fn batch_status(b: KeyBatch) -> str {
+    if b.revoked { "revoked" } else if b.redeemed >= b.count { "exhausted" } else { "active" }
+}
+
+priv fn batch_label(b: KeyBatch, extras: Vec<BatchExtra>) -> str {
+    for x in extras {
+        if x.id == b.id && x.label.len() > 0 { return x.label.clone() }
+    }
+    "Batch ${b.id}"
+}
+
+priv fn unused(b: KeyBatch) -> u64 {
+    if b.redeemed >= b.count { 0 } else { b.count - b.redeemed }
+}
+
+pub fn batches_table(slug: str, batches: Vec<KeyBatch>, extras: Vec<BatchExtra>) -> str {
+    let here: str = "/dev/g/${enc(slug)}/keys"
+    let s: str = "<div class='card card--flush'><div class='table-wrap'><table class='table'><thead><tr><th>Batch</th><th>Created</th><th class='num'>Keys</th><th>Redeemed</th><th>Status</th><th></th></tr></thead><tbody>"
+    for b in batches {
+        let st: str = batch_status(b)
+        let state: str = if st == "revoked" { badge("revoked", "Revoked") } else if st == "exhausted" { badge("queued", "All used") } else { badge("active", "Active") }
+        let revoke: str = if st == "active" { "<a class='btn btn--sm' href='${here}?dialog=revoke&amp;id=${b.id}'>Revoke</a>" } else { "<span class='btn btn--sm og-dim' aria-disabled='true'>Revoke</span>" }
+        s.push("<tr><td><div class='dp-strong'>${esc(batch_label(b, extras))}</div><div class='mono muted dp-sm'>b_${b.id}</div></td><td class='mono dp-nowrap'>${esc(b.created)}</td><td class='num'>${dp_num(b.count)}</td>")
+        s.push("<td><div class='dp-bar'><div class='progress'><span style='width:${dp_pct(b.redeemed, b.count)}%'></span></div><span class='mono dp-nowrap dp-sm'>${dp_num(b.redeemed)} / ${dp_num(b.count)}</span></div></td><td>${state}</td>")
+        s.push("<td class='dp-right'><a class='btn btn--sm' href='${here}?batch=${b.id}'>View</a> <a class='btn btn--sm' href='${here}?dialog=export&amp;id=${b.id}'><span class='i i-download' aria-hidden='true'></span>Export</a> ${revoke}</td></tr>")
+    }
+    s.push("</tbody></table></div></div>")
+    s
+}
+
+priv fn find_batch(batches: Vec<KeyBatch>, id: u64) -> Option<KeyBatch> {
+    for b in batches {
+        if b.id == id { return .Some(b.clone()) }
+    }
+    .None
+}
+
+priv fn batch_dialog(g: Game, req: http.Request) -> str {
+    let here: str = "/dev/g/${enc(g.slug)}/keys"
+    let ferr: str = query(req, "ferr")
+    let count: str = if query(req, "count").len() > 0 { query(req, "count") } else { "100" }
+    let bad: str = if ferr.len() > 0 { " aria-invalid='true'" } else { "" }
+    let help: str = if ferr.len() > 0 { "<span class='help help--error'>${esc(ferr)}</span>" } else { "<span class='help'>1 to 10,000 per batch.</span>" }
+    let body: str = "<div class='form'><div class='form__row'><label class='label' for='d-label'>Label</label><input class='input' id='d-label' name='label' maxlength='60' placeholder='Spring press list' value='${esc(query(req, "label"))}' autofocus></div>"
+    body.push("<div class='form__row'><label class='label' for='d-n'>Number of keys</label><input class='input input--mono' id='d-n' name='count' inputmode='numeric' required value='${esc(count)}'${bad}>${help}</div>")
+    body.push("<div class='form__row'><label class='label' for='d-exp'>Expires (optional)</label><input class='input input--mono' id='d-exp' name='expires' placeholder='YYYY-MM-DD' pattern='[0-9]{4}-[0-9]{2}-[0-9]{2}' value='${esc(query(req, "expires"))}'></div></div>")
+    dp_dialog("Generate key batch", art_style(g), body, here, here, "", "Generate keys")
+}
+
+/// `/dev/g/{slug}/keys`: `?batch=` opens a batch, `?dialog=batch|export|revoke` a dialog.
+pub fn dev_keys_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
+    let here: str = "/dev/g/${enc(slug)}/keys"
+    if ctx.user is .None { return need_login(here) }
+    let p: DevPage = dev_load(ctx, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let g: Game = p.g.clone()
+    let batches: Vec<KeyBatch> = Backend.dev_key_batches(ctx.token, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    batches.reverse()
+    let extras: Vec<BatchExtra> = try { DevApi.batch_extras(ctx.token, slug)? } catch { ApiError { .. } => [] }
+    let total: u64 = 0
+    let used: u64 = 0
+    let revoked: u64 = 0
+    for b in batches {
+        total += b.count
+        used += std.num.min(b.redeemed, b.count)
+        if b.revoked { revoked += unused(b) }
+    }
+    let s: str = ""
+    if batches.len() == 0 {
+        s.push(dp_tray("Batches", "idle", "", dp_empty("No keys yet", "Generate a batch to hand out copies outside the store.", "<a class='btn btn--primary' href='${here}?dialog=batch'><span class='i i-plus' aria-hidden='true'></span>Generate batch</a>"), ""))
+    } else {
+        s.push("<div class='dp-grid dp-g4'>${dp_stat("Generated", "info", dp_num(total), "${batches.len()} batches")}${dp_stat("Redeemed", "ok", dp_num(used), "${dp_pct(used, total)}% of all keys")}${dp_stat("Available", "violet", dp_num(total - used - revoked), "Unused and active")}${dp_stat("Revoked", "danger", dp_num(revoked), "Can no longer be redeemed")}</div>")
+        s.push(dp_tray("Batches", "violet", "", batches_table(slug, batches, extras), "<div class='tray__foot'><span class='t-small muted'>Revoking a batch disables its unused keys. Games already redeemed stay owned.</span></div>"))
+    }
+
+    let overlay: str = ""
+    let dialog: str = query(req, "dialog")
+    let id: u64 = std.num.parse_u64(query(req, "id")) ?? 0
+    let open: u64 = std.num.parse_u64(query(req, "batch")) ?? 0
+    if dialog == "batch" {
+        overlay = batch_dialog(g, req)
+    } else if dialog == "export" {
+        if find_batch(batches, id) is .Some(b) {
+            let body: str = "<p>${esc(batch_label(b, extras))}: <span class='mono'>${dp_num(b.count)}</span> keys as CSV, <span class='mono'>${dp_num(unused(b))}</span> of them unused. Anyone with the file can redeem them, so treat it like cash.</p><pre class='dp-pre'>key\n${esc(mask_key("XXXX-XXXX-XXXX"))}\n...</pre>"
+            overlay = dp_dialog("Export keys", art_style(g), body, here, "", "", "<a class='btn btn--primary btn--xl' href='${here}/export?batch=${b.id}' download>Download CSV</a>")
+        }
+    } else if dialog == "revoke" {
+        if find_batch(batches, id) is .Some(b) {
+            let body: str = "<p>${esc(batch_label(b, extras))}: <span class='mono'>${dp_num(unused(b))}</span> unused keys stop working. <span class='mono'>${dp_num(b.redeemed)}</span> players who already redeemed keep the game. This cannot be undone.</p>"
+            overlay = dp_dialog("Revoke batch?", art_style(g), body, here, "${here}/revoke", "<input type='hidden' name='batch' value='${b.id}'><input type='hidden' name='confirm' value='1'>", "Revoke batch")
+        }
+    } else if open > 0 {
+        if find_batch(batches, open) is .Some(b) {
+            let inner: str = ""
+            try {
+                let rows: Vec<KeyRow> = DevApi.batch_keys(ctx.token, slug, open)?
+                let t: str = "<div class='card card--flush'><div class='table-wrap'><table class='table'><thead><tr><th>Key</th><th>Status</th><th>Redeemed</th></tr></thead><tbody>"
+                for k in rows {
+                    let st: str = if k.status == "redeemed" { badge("queued", "Redeemed") } else if k.status == "revoked" { badge("revoked", "Revoked") } else { badge("active", "Unused") }
+                    t.push("<tr><td class='mono dp-nowrap'>${esc(k.masked)}</td><td>${st}</td><td class='mono dp-nowrap'>${esc(k.redeemed)}</td></tr>")
+                }
+                t.push("</tbody></table></div></div>")
+                let more: str = if b.count > rows.len() { "First ${rows.len()} of ${dp_num(b.count)} keys. " } else { "" }
+                inner = dp_tray("Keys", "violet", "<span class='mono muted dp-sm'>${dp_num(b.redeemed)} / ${dp_num(b.count)} redeemed</span>", t, "<div class='tray__foot'><span class='t-small muted'>${more}Unused keys stay masked here. Export to see them in full.</span></div>")
+            } catch {
+                ApiError { status, message } => { inner = not_reported("The key list", api_err(status, message)) }
+            }
+            overlay = dp_drawer(batch_label(b, extras), here, inner)
+        }
+    }
+    let actions: str = "<a class='btn btn--primary' href='${here}?dialog=batch'><span class='i i-plus' aria-hidden='true'></span>Generate batch</a>"
+    dev_frame(ctx, req, p, "/keys", "Redeem keys", "Single-use keys that grant this game at <span class='mono'>/redeem</span>. Generate them in batches for press, backers or other stores.", actions, s, overlay)
+}
+
+priv fn valid_date(d: str) -> bool {
+    if d.len() != 10 { return false }
+    for i in 0..10 {
+        let b: u8 = d.byte(i)
+        if i == 4 || i == 7 {
+            if b != '-' { return false }
+        } else if b < '0' || b > '9' {
+            return false
+        }
+    }
+    true
+}
+
+/// `POST .../keys`: generate a batch. Errors reopen the dialog with the reason on the field.
+pub fn dev_keys_create_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
+    let here: str = "/dev/g/${enc(slug)}/keys"
+    if ctx.user is .None { return need_login(here) }
+    let form: Vec<(str, str)> = form_of(req)
+    let label: str = field(form, "label").trim()
+    let count_text: str = field(form, "count").trim()
+    let expires: str = field(form, "expires").trim()
+    let again: str = "${here}?dialog=batch&label=${enc(label)}&count=${enc(count_text)}&expires=${enc(expires)}"
+    let count: u64 = if count_text.len() > 6 { 0 } else { std.num.parse_u64(count_text) ?? 0 }
+    if count == 0 || count > 10_000 { return redirect("${again}&ferr=${enc("Generate between 1 and 10,000 keys at a time.")}") }
+    if expires.len() > 0 && !valid_date(expires) { return redirect("${again}&ferr=${enc("Write the expiry date as YYYY-MM-DD, or leave it empty.")}") }
+    let batch: KeyBatch = Backend.dev_create_keys(ctx.token, slug, count) catch {
+        ApiError { message, .. } => return redirect("${again}&ferr=${enc(message)}")
+    }
+    if label.len() > 0 || expires.len() > 0 {
+        // A label is a convenience: the batch exists even when the API cannot store one.
+        DevApi.label_batch(ctx.token, slug, batch.id, label, expires) catch { ApiError { .. } => {} }
+    }
+    redirect_note(here, "ok", "Batch generated with ${batch.count} keys. Export it to hand out keys.")
+}
+
+pub fn dev_keys_revoke_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
+    let here: str = "/dev/g/${enc(slug)}/keys"
+    if ctx.user is .None { return need_login(here) }
+    let form: Vec<(str, str)> = form_of(req)
+    if field(form, "confirm") != "1" { return redirect_note(here, "err", "Tick the box to confirm the revoke.") }
+    let batch: u64 = std.num.parse_u64(field(form, "batch")) ?? 0
+    Backend.dev_revoke_batch(ctx.token, slug, batch) catch {
+        ApiError { message, .. } => return redirect_note(here, "err", message)
+    }
+    redirect_note(here, "ok", "Batch revoked.")
+}
+
+/// `GET /dev/g/{slug}/keys/export?batch=N`: the batch's keys as a CSV download.
+pub fn dev_keys_export(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
+    if ctx.user is .None { return need_login("/dev/g/${enc(slug)}/keys") }
+    let batch: u64 = std.num.parse_u64(query(req, "batch")) ?? 0
+    let keys: Vec<str> = Backend.dev_export_keys(ctx.token, slug, batch) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let csv: str = "key\r\n"
+    for k in keys {
+        // Keys are generated by the server; anything outside the key alphabet is dropped so a
+        // spreadsheet cannot read a cell as a formula.
+        let clean: str = ""
+        for i in 0..k.len() {
+            let b: u8 = k.byte(i)
+            let ok: bool = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-'
+            if ok { clean.push(k[i..i + 1]) }
+        }
+        csv.push(clean)
+        csv.push("\r\n")
+    }
+    http.Response.text(200, move csv)
+        .with_content_type("text/csv; charset=utf-8")
+        .with_header("Content-Disposition", "attachment; filename=redeem-keys-${batch}.csv")
+        .with_header("Cache-Control", "no-store")
+}
+
+
+test "payments: a checkout template must be https and carry the intent" {
+    assert template_error("") == ""
+    assert template_error("https://pay.example.com/buy?intent={intent_id}") == ""
+    assert template_error("http://pay.example.com/buy?intent={intent_id}").len() > 0
+    assert template_error("https://pay.example.com/buy").len() > 0
+    assert template_error("https://localhost/buy?i={intent_id}").len() > 0
+}
+
+test "payments: the signing secret is shown once and masked afterwards" {
+    provide { Backend.Mock, DevApi.Mock, Site(SiteConfig { css: "" }) } {
+        let r = http.call(.Post, "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "email=dev%40example.com&password=developerpass")
+        let token: str = http.Cookie.get(r.header("Set-Cookie") ?? "", "og_session") ?? ""
+        let made = http.call_req(http.TestReq.post("/dev/g/tidewrights/payments/secret").header("Cookie", "og_session=${token}").header("Content-Type", "application/x-www-form-urlencoded").body_text(""))
+        assert made.status == 200
+        let first: str = made.body_text() ?? ""
+        assert first.contains("ogwh_mock_")
+        assert first.contains("Copy it now")
+        let later: str = http.call_req(http.TestReq.get("/dev/g/tidewrights/payments").header("Cookie", "og_session=${token}")).body_text() ?? ""
+        assert !later.contains("ogwh_mock_")
+        assert later.contains("ogwh_••••")
+        assert later.contains("Receiving")
+    }
+}
+
+test "payments: a bad template comes back on the field and is not saved" {
+    provide { Backend.Mock, DevApi.Mock, Site(SiteConfig { css: "" }) } {
+        let r = http.call(.Post, "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "email=dev%40example.com&password=developerpass")
+        let token: str = http.Cookie.get(r.header("Set-Cookie") ?? "", "og_session") ?? ""
+        let before: str = Backend.dev_games(token)?[0].checkout_url_template.clone()
+        let res = http.call_req(http.TestReq.post("/dev/g/tidewrights/payments").header("Cookie", "og_session=${token}").header("Content-Type", "application/x-www-form-urlencoded").body_text("part=checkout&url_template=http%3A%2F%2Fpay.example.com%2Fbuy"))
+        assert res.status == 422
+        assert (res.body_text() ?? "").contains("Template must be https and include {intent_id}.")
+        assert Backend.dev_games(token)?[0].checkout_url_template == before
+    }
+}
+
+test "redeem keys: generate, list masked, revoke" {
+    provide { Backend.Mock, DevApi.Mock, Site(SiteConfig { css: "" }) } {
+        let r = http.call(.Post, "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "email=dev%40example.com&password=developerpass")
+        let token: str = http.Cookie.get(r.header("Set-Cookie") ?? "", "og_session") ?? ""
+        let h: str = "Cookie: og_session=${token}\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+        let bad = http.call(.Post, "/dev/g/tidewrights/keys", h, "label=X&count=0")
+        assert (bad.header("Location") ?? "").contains("dialog=batch")
+        assert (bad.header("Location") ?? "").contains("ferr=")
+        let ok = http.call(.Post, "/dev/g/tidewrights/keys", h, "label=Press+list&count=5&expires=2027-01-31")
+        assert (ok.header("Location") ?? "").contains("ok=")
+        let batch: KeyBatch = Backend.dev_key_batches(token, "tidewrights")?[0].clone()
+        assert batch.count == 5
+        let page: str = http.call_req(http.TestReq.get("/dev/g/tidewrights/keys?batch=${batch.id}").header("Cookie", "og_session=${token}")).body_text() ?? ""
+        assert page.contains("Press list")
+        for code in Backend.dev_export_keys(token, "tidewrights", batch.id)? {
+            assert !page.contains(code)
+        }
+        for d in ["batch", "export&id=${batch.id}", "revoke&id=${batch.id}"] {
+            assert http.call(.Get, "/dev/g/tidewrights/keys?dialog=${d}", h).status == 200
+        }
+        let gone = http.call(.Post, "/dev/g/tidewrights/keys/revoke", h, "batch=${batch.id}&confirm=1")
+        assert (gone.header("Location") ?? "").contains("ok=")
+        assert Backend.dev_key_batches(token, "tidewrights")?[0].revoked
+    }
+}
