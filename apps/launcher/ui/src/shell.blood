@@ -3,7 +3,9 @@ namespace launcher
 
 /// One item of the segmented top navigation.
 priv fn nav_item(mut v: ui.View<Msg>, key: str, label: str, ic: Icon, page: Page, count: u64, s: State, t: Tok) {
-    let current = s.page == page
+    // A game page or Redeem belongs to the view it was opened from.
+    let at = if s.page == .Game { if s.prev == .Game { Page.Store } else { s.prev } } else if s.page == .Redeem { Page.Store } else { s.page }
+    let current = at == page
     let st = if current {
         v.style(ui.Style { bg: .Some(if s.dark { t.border_strong } else { t.surface }), radius: 7.0, pad: ui.Insets.xy(10.0, 0.0), shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.08 })
     } else {
