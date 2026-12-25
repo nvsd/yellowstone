@@ -526,11 +526,15 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
 @property (nonatomic, strong) NSArray<NSDictionary *> *games;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, NSImage *> *artworkCache;
 @property (nonatomic, strong) NSDictionary *diagInfo;
+@property (nonatomic, strong) NSDictionary *recBundle;
+@property (nonatomic, assign) BOOL appliedInitialRec;
 @property (nonatomic, copy) NSString *selectedHostAddr;
 @property (nonatomic, copy) NSString *selectedHostMac;
 @property (nonatomic, assign) NSInteger selectedTab; // 0=Library, 1=Diagnostics
 
 // Stream settings controls
+@property (nonatomic, strong) NSSegmentedControl *presetControl;
+@property (nonatomic, strong) NSTextField *recSummaryLabel;
 @property (nonatomic, strong) NSPopUpButton *resPopup;
 @property (nonatomic, strong) NSPopUpButton *fpsPopup;
 @property (nonatomic, strong) NSPopUpButton *codecPopup;
@@ -1023,7 +1027,7 @@ static GeyserAppController *g_app_ctrl = nil;
 - (void)openPreferences:(id)sender {
     (void)sender;
     if (!_settingsWindow) {
-        _settingsWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 480, 460)
+        _settingsWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 500, 535)
             styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
               backing:NSBackingStoreBuffered defer:NO];
         _settingsWindow.title = @"Geyser Stream Settings";
@@ -1031,14 +1035,39 @@ static GeyserAppController *g_app_ctrl = nil;
         [_settingsWindow center];
 
         NSView *v = _settingsWindow.contentView;
-        CGFloat y = 410;
+        CGFloat y = 488;
+
+        // Smart Presets + Auto-Tune Row
+        NSTextField *pL = [NSTextField labelWithString:@"Preset:"];
+        pL.frame = NSMakeRect(24, y, 70, 22); [v addSubview:pL];
+        _presetControl = [NSSegmentedControl segmentedControlWithLabels:@[@"Recommended", @"Best Quality", @"Lowest Latency"]
+                                                           trackingMode:NSSegmentSwitchTrackingSelectOne
+                                                                 target:self
+                                                                 action:@selector(actionSelectPreset:)];
+        _presetControl.selectedSegment = 0;
+        _presetControl.frame = NSMakeRect(96, y - 2, 290, 26);
+        [v addSubview:_presetControl];
+
+        NSButton *autoBtn = [NSButton buttonWithTitle:@"↻ Auto-Tune" target:self action:@selector(actionAutoTune:)];
+        autoBtn.bezelStyle = NSBezelStyleRounded;
+        autoBtn.frame = NSMakeRect(394, y - 2, 86, 26);
+        [v addSubview:autoBtn];
+        y -= 30;
+
+        _recSummaryLabel = [NSTextField labelWithString:@"Connect to your PC to auto-detect monitor modes & Wi-Fi speed."];
+        _recSummaryLabel.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
+        _recSummaryLabel.textColor = [NSColor colorWithRed:0.38 green:0.92 blue:0.70 alpha:1.0];
+        _recSummaryLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        _recSummaryLabel.frame = NSMakeRect(24, y, 456, 18);
+        [v addSubview:_recSummaryLabel];
+        y -= 36;
 
         uint32_t nw = 2560, nh = 1600, nhz = 120;
         geyser_cli_native_display_mode(&nw, &nh, &nhz);
 
         NSTextField *rL = [NSTextField labelWithString:@"Resolution:"];
         rL.frame = NSMakeRect(24, y, 130, 22); [v addSubview:rL];
-        _resPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(160, y - 2, 294, 26)];
+        _resPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(160, y - 2, 314, 26)];
         [_resPopup addItemsWithTitles:@[
             [NSString stringWithFormat:@"Native Display (%u × %u)", nw, nh],
             @"3840 × 2160 (4K UHD)",
@@ -1049,12 +1078,13 @@ static GeyserAppController *g_app_ctrl = nil;
             @"1920 × 1200 (16:10)",
             @"1920 × 1080 (16:9 FHD)"
         ]];
+        [_resPopup selectItemAtIndex:6]; // Default 1920x1200 until host probe arrives
         [v addSubview:_resPopup];
         y -= 40;
 
         NSTextField *fL = [NSTextField labelWithString:@"Refresh Rate:"];
         fL.frame = NSMakeRect(24, y, 130, 22); [v addSubview:fL];
-        _fpsPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(160, y - 2, 294, 26)];
+        _fpsPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(160, y - 2, 314, 26)];
         [_fpsPopup addItemsWithTitles:@[
             [NSString stringWithFormat:@"Native Display (%u Hz)", nhz],
             @"240 Hz",
@@ -1062,64 +1092,147 @@ static GeyserAppController *g_app_ctrl = nil;
             @"120 Hz (ProMotion)",
             @"60 Hz"
         ]];
+        [_fpsPopup selectItemAtIndex:3];
         [v addSubview:_fpsPopup];
         y -= 40;
 
         NSTextField *cL = [NSTextField labelWithString:@"Video Codec:"];
         cL.frame = NSMakeRect(24, y, 130, 22); [v addSubview:cL];
-        _codecPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(160, y - 2, 294, 26)];
+        _codecPopup = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(160, y - 2, 314, 26)];
         [_codecPopup addItemsWithTitles:@[@"HEVC (H.265 Hardware)", @"HEVC 10-bit HDR (EDR)", @"H.264 (Low-Latency AVC)"]];
         [v addSubview:_codecPopup];
         y -= 44;
 
         NSTextField *bL = [NSTextField labelWithString:@"Bitrate (Mbps):"];
         bL.frame = NSMakeRect(24, y, 130, 22); [v addSubview:bL];
-        _bitrateSlider = [NSSlider sliderWithValue:150 minValue:10 maxValue:500 target:self action:@selector(actionBitrateChanged:)];
-        _bitrateSlider.frame = NSMakeRect(160, y, 210, 22); [v addSubview:_bitrateSlider];
-        _bitrateField = [[NSTextField alloc] initWithFrame:NSMakeRect(380, y - 2, 74, 24)];
-        _bitrateField.stringValue = @"150";
+        _bitrateSlider = [NSSlider sliderWithValue:70 minValue:10 maxValue:500 target:self action:@selector(actionBitrateChanged:)];
+        _bitrateSlider.frame = NSMakeRect(160, y, 230, 22); [v addSubview:_bitrateSlider];
+        _bitrateField = [[NSTextField alloc] initWithFrame:NSMakeRect(400, y - 2, 74, 24)];
+        _bitrateField.stringValue = @"70";
         _bitrateField.alignment = NSTextAlignmentRight;
         _bitrateField.placeholderString = @"Any";
         [v addSubview:_bitrateField];
         y -= 38;
 
-        _fecLabel = [NSTextField labelWithString:@"FEC Overhead: 20%"];
+        _fecLabel = [NSTextField labelWithString:@"FEC Overhead: 15%"];
         _fecLabel.frame = NSMakeRect(24, y, 136, 22); [v addSubview:_fecLabel];
-        _fecSlider = [NSSlider sliderWithValue:20 minValue:0 maxValue:40 target:self action:@selector(actionFecChanged:)];
-        _fecSlider.frame = NSMakeRect(160, y, 294, 22); [v addSubview:_fecSlider];
+        _fecSlider = [NSSlider sliderWithValue:15 minValue:0 maxValue:40 target:self action:@selector(actionFecChanged:)];
+        _fecSlider.frame = NSMakeRect(160, y, 314, 22); [v addSubview:_fecSlider];
         y -= 36;
 
         _lockBitrateCheck = [NSButton checkboxWithTitle:@"Lock Bitrate (Disable ABR Throttling)" target:nil action:nil];
-        _lockBitrateCheck.state = NSControlStateValueOn;
-        _lockBitrateCheck.frame = NSMakeRect(24, y, 420, 22); [v addSubview:_lockBitrateCheck];
+        _lockBitrateCheck.state = NSControlStateValueOff;
+        _lockBitrateCheck.frame = NSMakeRect(24, y, 440, 22); [v addSubview:_lockBitrateCheck];
         y -= 28;
 
         _casCheck = [NSButton checkboxWithTitle:@"Metal Contrast Adaptive Sharpening (CAS)" target:nil action:nil];
         _casCheck.state = NSControlStateValueOn;
-        _casCheck.frame = NSMakeRect(24, y, 420, 22); [v addSubview:_casCheck];
+        _casCheck.frame = NSMakeRect(24, y, 440, 22); [v addSubview:_casCheck];
         y -= 28;
 
         _matchDisplayCheck = [NSButton checkboxWithTitle:@"Auto-match Windows display aspect ratio & restore on exit" target:nil action:nil];
         _matchDisplayCheck.state = NSControlStateValueOn;
-        _matchDisplayCheck.frame = NSMakeRect(24, y, 430, 22); [v addSubview:_matchDisplayCheck];
+        _matchDisplayCheck.frame = NSMakeRect(24, y, 450, 22); [v addSubview:_matchDisplayCheck];
         y -= 28;
 
         _muteHostCheck = [NSButton checkboxWithTitle:@"Mute Windows PC speakers while streaming" target:nil action:nil];
         _muteHostCheck.state = NSControlStateValueOn;
-        _muteHostCheck.frame = NSMakeRect(24, y, 420, 22); [v addSubview:_muteHostCheck];
+        _muteHostCheck.frame = NSMakeRect(24, y, 440, 22); [v addSubview:_muteHostCheck];
         y -= 28;
 
         _macNativeKeysCheck = [NSButton checkboxWithTitle:@"macOS Native Productivity Keys (⌘C/V/X/Z → Windows Ctrl)" target:nil action:nil];
         _macNativeKeysCheck.state = NSControlStateValueOff;
-        _macNativeKeysCheck.frame = NSMakeRect(24, y, 430, 22); [v addSubview:_macNativeKeysCheck];
+        _macNativeKeysCheck.frame = NSMakeRect(24, y, 450, 22); [v addSubview:_macNativeKeysCheck];
 
         NSButton *saveBtn = [NSButton buttonWithTitle:@"Apply Settings" target:self action:@selector(actionApplySettings:)];
         saveBtn.bezelStyle = NSBezelStyleRounded;
         saveBtn.keyEquivalent = @"\r";
-        saveBtn.frame = NSMakeRect(324, 18, 130, 30);
+        saveBtn.frame = NSMakeRect(344, 18, 130, 30);
         [v addSubview:saveBtn];
     }
+    if (_recBundle && !_appliedInitialRec) {
+        _appliedInitialRec = YES;
+        [self applyPresetIndex:0];
+    }
     [_settingsWindow makeKeyAndOrderFront:nil];
+}
+
+- (void)applyPresetDict:(NSDictionary *)p {
+    if (!p || !_settingsWindow) return;
+    uint32_t w = [p[@"width"] unsignedIntValue];
+    uint32_t h = [p[@"height"] unsignedIntValue];
+    uint32_t fps = [p[@"fps"] unsignedIntValue];
+    uint32_t codec = [p[@"video_codec"] unsignedIntValue];
+    uint32_t mbps = [p[@"bitrate_kbps"] unsignedIntValue] / 1000u;
+    if (mbps < 10) mbps = 40;
+    uint32_t fec = [p[@"fec_percent"] unsignedIntValue];
+    BOOL lockBr = [p[@"lock_bitrate"] boolValue];
+    BOOL matchD = [p[@"match_client_display"] boolValue];
+
+    NSInteger rIdx = 6; // 1920x1200 default
+    if (w == 3840 && h == 2160) rIdx = 1;
+    else if (w == 3456 && h == 2234) rIdx = 2;
+    else if (w == 3024 && h == 1964) rIdx = 3;
+    else if (w == 2560 && h == 1600) rIdx = 4;
+    else if (w == 2560 && h == 1440) rIdx = 5;
+    else if (w == 1920 && h == 1200) rIdx = 6;
+    else if (w == 1920 && h == 1080) rIdx = 7;
+    else rIdx = 0;
+    [_resPopup selectItemAtIndex:rIdx];
+
+    NSInteger fIdx = 3; // 120Hz
+    if (fps >= 240) fIdx = 1;
+    else if (fps >= 144) fIdx = 2;
+    else if (fps >= 120) fIdx = 3;
+    else fIdx = 4;
+    [_fpsPopup selectItemAtIndex:fIdx];
+
+    [_codecPopup selectItemAtIndex:(codec == 1 ? 2 : (codec == 3 ? 1 : 0))];
+    _bitrateSlider.integerValue = (NSInteger)mbps;
+    _bitrateField.stringValue = [NSString stringWithFormat:@"%u", mbps];
+    _fecSlider.integerValue = (NSInteger)fec;
+    _fecLabel.stringValue = [NSString stringWithFormat:@"FEC Overhead: %u%%", fec];
+    _lockBitrateCheck.state = lockBr ? NSControlStateValueOn : NSControlStateValueOff;
+    _matchDisplayCheck.state = matchD ? NSControlStateValueOn : NSControlStateValueOff;
+
+    NSString *sum = p[@"summary"];
+    NSNumber *rtt = _recBundle[@"rtt_ms"];
+    if (sum && rtt) {
+        _recSummaryLabel.stringValue = [NSString stringWithFormat:@"%.1f ms ping · %@", rtt.doubleValue, sum];
+    } else if (sum) {
+        _recSummaryLabel.stringValue = sum;
+    }
+}
+
+- (void)applyPresetIndex:(NSInteger)idx {
+    if (!_recBundle) return;
+    NSString *key = (idx == 1) ? @"quality" : ((idx == 2) ? @"low_latency" : @"recommended");
+    NSDictionary *p = _recBundle[key];
+    if ([p isKindOfClass:[NSDictionary class]]) {
+        [self applyPresetDict:p];
+    }
+}
+
+- (void)actionSelectPreset:(NSSegmentedControl *)sender {
+    if (_recBundle) {
+        [self applyPresetIndex:sender.selectedSegment];
+    } else {
+        // Offline fallback presets if not connected yet
+        NSDictionary *fallback = (sender.selectedSegment == 1)
+            ? @{@"width":@2560,@"height":@1440,@"fps":@120,@"video_codec":@2,@"bitrate_kbps":@100000,@"fec_percent":@20,@"lock_bitrate":@NO,@"match_client_display":@YES,@"summary":@"Best Quality preset · 2560×1440 @ 120Hz · 100 Mbps"}
+            : (sender.selectedSegment == 2)
+                ? @{@"width":@1920,@"height":@1200,@"fps":@120,@"video_codec":@2,@"bitrate_kbps":@50000,@"fec_percent":@10,@"lock_bitrate":@NO,@"match_client_display":@YES,@"summary":@"Lowest Latency preset · 1920×1200 @ 120Hz · 50 Mbps"}
+                : @{@"width":@1920,@"height":@1200,@"fps":@120,@"video_codec":@2,@"bitrate_kbps":@70000,@"fec_percent":@15,@"lock_bitrate":@NO,@"match_client_display":@YES,@"summary":@"Recommended Wi-Fi preset · 1920×1200 @ 120Hz · 70 Mbps"};
+        [self applyPresetDict:fallback];
+    }
+}
+
+- (void)actionAutoTune:(id)sender {
+    (void)sender;
+    _recSummaryLabel.stringValue = @"Measuring PC display modes & LAN ping…";
+    _appliedInitialRec = NO;
+    if (_presetControl) _presetControl.selectedSegment = 0;
+    push_ui_cmd(8, 0, nil, nil);
 }
 
 - (void)actionBitrateChanged:(NSSlider *)sender {
@@ -1258,6 +1371,22 @@ void geyser_cli_ui_set_library_json(const uint8_t *json, size_t len) {
         if ([arr isKindOfClass:[NSArray class]]) {
             g_app_ctrl.games = arr;
             [g_app_ctrl rebuildLibraryGrid];
+        }
+    });
+}
+
+void geyser_cli_ui_set_recommendation_json(const uint8_t *json, size_t len) {
+    if (!json || len == 0) return;
+    NSData *d = [NSData dataWithBytes:json length:len];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!g_app_ctrl) return;
+        NSDictionary *dict = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+        if ([dict isKindOfClass:[NSDictionary class]]) {
+            g_app_ctrl.recBundle = dict;
+            if (g_app_ctrl.settingsWindow && !g_app_ctrl.appliedInitialRec) {
+                g_app_ctrl.appliedInitialRec = YES;
+                [g_app_ctrl applyPresetIndex:(g_app_ctrl.presetControl ? g_app_ctrl.presetControl.selectedSegment : 0)];
+            }
         }
     });
 }

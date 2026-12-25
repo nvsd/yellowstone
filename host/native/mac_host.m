@@ -643,6 +643,27 @@ int32_t geyser_host_get_display_mode(uint32_t *out_w, uint32_t *out_h, uint32_t 
     return 0;
 }
 
+int32_t geyser_host_list_display_modes(uint32_t *out_w, uint32_t *out_h, uint32_t *out_hz, uint32_t max_modes) {
+    if (!out_w || !out_h || !out_hz || max_modes == 0) return 0;
+    uint32_t mw = 1920, mh = 1200, mhz = 120, mhdr = 1;
+    geyser_host_get_display_mode(&mw, &mh, &mhz, &mhdr);
+    const uint32_t presets[][3] = {
+        { mw, mh, mhz },
+        { 2560, 1600, 120 },
+        { 2560, 1440, 120 },
+        { 1920, 1200, 120 },
+        { 1920, 1080, 120 },
+    };
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < 5 && count < max_modes; i++) {
+        out_w[count] = presets[i][0];
+        out_h[count] = presets[i][1];
+        out_hz[count] = presets[i][2];
+        count++;
+    }
+    return (int32_t)count;
+}
+
 int32_t geyser_host_match_display_mode(uint32_t req_w, uint32_t req_h, uint32_t req_hz, int32_t enable_match,
                                        uint32_t *actual_w, uint32_t *actual_h, uint32_t *actual_hz) {
     (void)enable_match;

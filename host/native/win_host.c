@@ -138,6 +138,52 @@ int32_t geyser_host_get_display_mode(uint32_t *out_w, uint32_t *out_h, uint32_t 
     return 0;
 }
 
+int32_t geyser_host_list_display_modes(uint32_t *out_w, uint32_t *out_h, uint32_t *out_hz, uint32_t max_modes) {
+    if (!out_w || !out_h || !out_hz || max_modes == 0) return 0;
+    uint32_t count = 0;
+    DEVMODEW cand;
+    for (DWORD idx = 0; ; idx++) {
+        ZeroMemory(&cand, sizeof(cand));
+        cand.dmSize = sizeof(cand);
+        if (!EnumDisplaySettingsExW(NULL, idx, &cand, 0)) break;
+        if (cand.dmBitsPerPel < 32 || cand.dmPelsWidth < 1280 || cand.dmPelsHeight < 720) continue;
+        uint32_t hz = cand.dmDisplayFrequency > 0 ? cand.dmDisplayFrequency : 60;
+        if (hz < 59) continue;
+
+        // Deduplicate by (width, height, hz)
+        int dup = 0;
+        for (uint32_t i = 0; i < count; i++) {
+            if (out_w[i] == cand.dmPelsWidth && out_h[i] == cand.dmPelsHeight && out_hz[i] == hz) {
+                dup = 1;
+                break;
+            }
+        }
+        if (dup) continue;
+
+        if (count < max_modes) {
+            out_w[count] = cand.dmPelsWidth;
+            out_h[count] = cand.dmPelsHeight;
+            out_hz[count] = hz;
+            count++;
+        } else {
+            // Keep higher-resolution / higher-Hz modes when cap is reached
+            uint32_t worst = 0;
+            uint64_t worst_score = (uint64_t)out_w[0] * out_h[0] + out_hz[0] * 1000ULL;
+            for (uint32_t i = 1; i < count; i++) {
+                uint64_t s = (uint64_t)out_w[i] * out_h[i] + out_hz[i] * 1000ULL;
+                if (s < worst_score) { worst_score = s; worst = i; }
+            }
+            uint64_t cur_score = (uint64_t)cand.dmPelsWidth * cand.dmPelsHeight + hz * 1000ULL;
+            if (cur_score > worst_score) {
+                out_w[worst] = cand.dmPelsWidth;
+                out_h[worst] = cand.dmPelsHeight;
+                out_hz[worst] = hz;
+            }
+        }
+    }
+    return (int32_t)count;
+}
+
 int32_t geyser_host_match_display_mode(uint32_t req_w, uint32_t req_h, uint32_t req_hz, int32_t enable_match,
                                        uint32_t *actual_w, uint32_t *actual_h, uint32_t *actual_hz) {
     DEVMODEW cur;

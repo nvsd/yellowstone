@@ -1,0 +1,231 @@
+namespace geyser_core.recommend
+
+// Smart automatic stream-setting recommendations based on:
+//   - Real Windows PC monitor modes (reported by host's EnumDisplaySettingsExW)
+//   - MacBook native display resolution & ProMotion refresh rate
+//   - Live LAN ping (RTT) & jitter measured over the control channel
+
+@derive(Copy, Eq)
+pub enum RecommendPreset {
+    Balanced
+    Quality
+    LowLatency
+}
+
+@derive(std.Json)
+pub struct RecommendedSettings {
+    pub width: u32
+    pub height: u32
+    pub fps: u32
+    pub video_codec: u8
+    pub bitrate_kbps: u32
+    pub fec_percent: u8
+    pub lock_bitrate: bool
+    pub match_client_display: bool
+    pub summary: str
+}
+
+@derive(std.Json)
+pub struct RecommendationBundle {
+    pub link_label: str
+    pub rtt_ms: f64
+    pub jitter_ms: f64
+    pub host_gpu: str
+    pub recommended: RecommendedSettings
+    pub quality: RecommendedSettings
+    pub low_latency: RecommendedSettings
+}
+
+priv fn abs_f64(v: f64) -> f64 {
+    if v < 0.0 { -v } else { v }
+}
+
+priv fn pick_best_mode(
+    displays: [geyser_core.protocol.DisplayMode],
+    client_w: u32,
+    client_h: u32,
+    target_fps: u32,
+    preset: RecommendPreset,
+) -> (u32, u32, u32) {
+    if displays.is_empty() {
+        let fallback_w = if preset == RecommendPreset.Quality { 2560u32 } else { 1920u32 }
+        let fallback_h = if preset == RecommendPreset.Quality { 1440u32 } else { 1200u32 }
+        return (fallback_w, fallback_h, target_fps)
+    }
+
+    let target_aspect = if client_h > 0u32 { client_w.to_f64() / client_h.to_f64() } else { 1.6 }
+    let best_w: u32 = displays[0].width
+    let best_h: u32 = displays[0].height
+    let best_hz: u32 = displays[0].refresh_hz
+    let best_score: f64 = 1000000000.0
+
+    for d in displays {
+        if d.width < 1280u32 || d.height < 720u32 {
+            continue
+        }
+        let aspect = d.width.to_f64() / d.height.to_f64()
+        let raw_adiff = abs_f64(aspect - target_aspect)
+        // Notched MacBook (~1.547) and standard 16:10 (1.600) are equivalent
+        let eff_adiff = if raw_adiff <= 0.06 { 0.0 } else { raw_adiff - 0.06 }
+
+        // Avoid legacy low-res modes like 1600x1024 when >=1080p modes exist
+        let low_res_pen = if d.width < 1920u32 || d.height < 1080u32 { 25000.0 } else { 0.0 }
+
+        // Refresh rate match: strongly prefer hitting target_fps (e.g. 120Hz)
+        let hz_pen = if d.refresh_hz == target_fps {
+            0.0
+        } else if d.refresh_hz > target_fps {
+            (d.refresh_hz - target_fps).to_f64() * 8.0
+        } else {
+            (target_fps - d.refresh_hz).to_f64() * 120.0
+        }
+
+        let score = match preset {
+            RecommendPreset.Balanced => {
+                // Prefer full-screen 16:10 match >= 1920x1200 (or closest high-res mode <= client_w)
+                let res_pen = if d.width > client_w {
+                    (d.width - client_w).to_f64() * 2.0
+                } else {
+                    (client_w - d.width).to_f64() * 0.4
+                }
+                eff_adiff * 30000.0 + low_res_pen + hz_pen + res_pen
+            }
+            RecommendPreset.Quality => {
+                // Maximize crispness (highest resolution up to client display at target_fps)
+                let cap_w = if client_w > 3840u32 { 3840u32 } else { client_w }
+                let pixels_m = (d.width.to_f64() * d.height.to_f64()) / 1000000.0
+                let over_pen = if d.width > cap_w { (d.width - cap_w).to_f64() * 4.0 } else { 0.0 }
+                eff_adiff * 3000.0 + low_res_pen + hz_pen + over_pen - pixels_m * 1800.0
+            }
+            RecommendPreset.LowLatency => {
+                // Target crisp 1920x1200 / 1920x1080 @ 120Hz for fastest encode & smallest packets
+                let w_diff = abs_f64(d.width.to_f64() - 1920.0)
+                let h_diff = abs_f64(d.height.to_f64() - 1200.0)
+                eff_adiff * 8000.0 + low_res_pen + hz_pen + w_diff * 3.0 + h_diff * 3.0
+            }
+        }
+
+        if score < best_score {
+            best_score = score
+            best_w = d.width
+            best_h = d.height
+            best_hz = d.refresh_hz
+        }
+    }
+
+    let capped_fps = if best_hz > target_fps { target_fps } else if best_hz >= 60u32 { best_hz } else { 60u32 }
+    (best_w, best_h, capped_fps)
+}
+
+pub fn classify_link(rtt_us: u64, jitter_us: u64) -> (str, u8) {
+    // Tier 2 = Wired / ultra-clean LAN, Tier 1 = Fast Wi-Fi, Tier 0 = Busy/noisy Wi-Fi
+    if rtt_us < 1200u64 && jitter_us < 400u64 {
+        ("Wired / Ultra-Fast LAN", 2u8)
+    } else if rtt_us < 5000u64 && jitter_us < 2000u64 {
+        ("Fast Wi-Fi", 1u8)
+    } else {
+        ("Busy Wi-Fi", 0u8)
+    }
+}
+
+pub fn recommend_for_preset(
+    displays: [geyser_core.protocol.DisplayMode],
+    supports_hevc: bool,
+    client_w: u32,
+    client_h: u32,
+    client_hz: u32,
+    rtt_us: u64,
+    jitter_us: u64,
+    preset: RecommendPreset,
+) -> RecommendedSettings {
+    let (link_label, tier) = classify_link(rtt_us, jitter_us)
+    let want_fps: u32 = if tier == 0u8 && rtt_us > 12000u64 && preset != RecommendPreset.LowLatency {
+        60u32
+    } else if client_hz >= 120u32 {
+        120u32
+    } else {
+        60u32
+    }
+
+    let (w, h, fps) = pick_best_mode(displays, client_w, client_h, want_fps, preset)
+    let high_res = (w >= 2560u32)
+
+    let bitrate_kbps: u32 = match preset {
+        RecommendPreset.Balanced => {
+            if tier == 2u8 {
+                if high_res { 110000u32 } else { 90000u32 }
+            } else if tier == 1u8 {
+                if high_res { 80000u32 } else { 70000u32 }
+            } else {
+                40000u32
+            }
+        }
+        RecommendPreset.Quality => {
+            if tier == 2u8 {
+                if high_res { 150000u32 } else { 120000u32 }
+            } else if tier == 1u8 {
+                if high_res { 100000u32 } else { 85000u32 }
+            } else {
+                55000u32
+            }
+        }
+        RecommendPreset.LowLatency => {
+            if tier == 2u8 {
+                70000u32
+            } else if tier == 1u8 {
+                50000u32
+            } else {
+                30000u32
+            }
+        }
+    }
+
+    let fec_percent: u8 = match preset {
+        RecommendPreset.Balanced => if tier == 2u8 { 10u8 } else if tier == 1u8 { 15u8 } else { 25u8 }
+        RecommendPreset.Quality => if tier == 2u8 { 10u8 } else if tier == 1u8 { 20u8 } else { 25u8 }
+        RecommendPreset.LowLatency => if tier == 2u8 { 5u8 } else if tier == 1u8 { 10u8 } else { 20u8 }
+    }
+
+    let lock_bitrate = (tier == 2u8)
+    let codec = if supports_hevc { geyser_core.protocol.CODEC_HEVC } else { geyser_core.protocol.CODEC_H264 }
+    let mbps = bitrate_kbps / 1000u32
+    let codec_str = if supports_hevc { "HEVC" } else { "H.264" }
+    let summary = "$link_label · ${w}×${h} @ ${fps}Hz · $codec_str · ${mbps} Mbps · ${fec_percent}% FEC"
+
+    RecommendedSettings {
+        width: w
+        height: h
+        fps
+        video_codec: codec
+        bitrate_kbps
+        fec_percent
+        lock_bitrate
+        match_client_display: true
+        summary
+    }
+}
+
+pub fn build_recommendations(
+    host_info: geyser_core.protocol.HostInfo,
+    client_w: u32,
+    client_h: u32,
+    client_hz: u32,
+    rtt_us: u64,
+    jitter_us: u64,
+) -> RecommendationBundle {
+    let (link_label, _) = classify_link(rtt_us, jitter_us)
+    let displays = host_info.displays.view_of()
+    let rec = recommend_for_preset(displays, host_info.supports_hevc, client_w, client_h, client_hz, rtt_us, jitter_us, RecommendPreset.Balanced)
+    let qual = recommend_for_preset(displays, host_info.supports_hevc, client_w, client_h, client_hz, rtt_us, jitter_us, RecommendPreset.Quality)
+    let low = recommend_for_preset(displays, host_info.supports_hevc, client_w, client_h, client_hz, rtt_us, jitter_us, RecommendPreset.LowLatency)
+
+    RecommendationBundle {
+        link_label
+        rtt_ms: rtt_us.to_f64() / 1000.0
+        jitter_ms: jitter_us.to_f64() / 1000.0
+        host_gpu: host_info.gpu_name.clone()
+        recommended: move rec
+        quality: move qual
+        low_latency: move low
+    }
+}

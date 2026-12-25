@@ -67,6 +67,7 @@ void    geyser_cli_clipboard_set(const uint8_t *utf8, size_t len);
 //   5 = SendWol     (arg_str = "mac_address")
 //   6 = UpdateSettings (arg_str = JSON StreamConfig)
 //   7 = QuitApp
+//   8 = AutoRecommend (re-probe host monitor modes + LAN ping)
 int32_t geyser_cli_ui_init(const uint8_t *initial_diag_json, size_t diag_len);
 void    geyser_cli_ui_run_main_loop(void);
 void    geyser_cli_ui_request_quit(void);
@@ -78,6 +79,7 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
 // Blood -> UI state updates (thread-safe; marshaled to main thread via dispatch_async)
 void    geyser_cli_ui_set_hosts_json(const uint8_t *json, size_t len);
 void    geyser_cli_ui_set_library_json(const uint8_t *json, size_t len);
+void    geyser_cli_ui_set_recommendation_json(const uint8_t *json, size_t len);
 void    geyser_cli_ui_set_artwork_file(uint32_t app_id, const uint8_t *path, size_t path_len);
 void    geyser_cli_ui_set_connection_state(int32_t state, const uint8_t *status_utf8, size_t len);
 void    geyser_cli_ui_prompt_pin(const uint8_t *host_name, size_t name_len,

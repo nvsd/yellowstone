@@ -52,14 +52,28 @@ pub fn collect_host_info(
     let hdr: [u32; 1] = [1u32]
     let _ = geyser_host.native.HostHal.get_display_mode(mut w, mut h, mut hz, mut hdr)
 
-    let displays: Vec<geyser_core.protocol.DisplayMode> = [
-        geyser_core.protocol.DisplayMode {
+    let mw: [u32; 48] = [0u32; 48]
+    let mh: [u32; 48] = [0u32; 48]
+    let mhz: [u32; 48] = [0u32; 48]
+    let mcount = geyser_host.native.HostHal.list_display_modes(mut mw, mut mh, mut mhz, 48u32)
+    let displays: Vec<geyser_core.protocol.DisplayMode> = []
+    if mcount > 0 {
+        for idx in 0u64..mcount.to_u64() {
+            displays.push(geyser_core.protocol.DisplayMode {
+                width: mw[idx]
+                height: mh[idx]
+                refresh_hz: mhz[idx]
+                hdr_supported: hdr[0] != 0u32
+            })
+        }
+    } else {
+        displays.push(geyser_core.protocol.DisplayMode {
             width: w[0]
             height: h[0]
             refresh_hz: hz[0]
             hdr_supported: hdr[0] != 0u32
-        }
-    ]
+        })
+    }
     geyser_core.protocol.HostInfo {
         host_id: identity.device_id.clone()
         name: geyser_host.native.hostname()

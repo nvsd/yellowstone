@@ -829,13 +829,111 @@ priv fn control_sync_worker_body(
     }
 }
 
-/// Fetches Steam Library + local artwork from a connected host and pushes updates directly to macOS Cocoa UI.
+priv fn probe_conn_and_recommend(
+    cfd: std.os.Fd,
+    mut conn: geyser_core.transport.EncryptedControlConn,
+) -> Option<geyser_core.recommend.RecommendationBundle>
+    needs { std.sys.Net, std.sys.Clock, geyser_client.native.ClientHal }
+{
+    let info_req = geyser_core.protocol.ControlEnvelope { kind: "get_host_info", request_id: 2u64 }
+    let host_info_opt: Option<geyser_core.protocol.HostInfo> = try {
+        conn.send_msg(cfd, info_req)?
+        let ir = conn.recv_msg(cfd)?
+        move ir.host_info
+    } catch {
+        _ => .None
+    }
+    let .Some(hinfo) = move host_info_opt else {
+        return .None
+    }
+
+    // Measure live LAN RTT & jitter with 8 quick pings (~15-30ms total)
+    let rtts: Vec<u64> = []
+    for p in 0u64..8u64 {
+        let t0 = geyser_core.protocol.now_us()
+        let ping = geyser_core.protocol.ControlEnvelope {
+            kind: "ping"
+            request_id: 10u64 + p
+            client_timestamp_us: t0
+        }
+        let ok = try {
+            conn.send_msg(cfd, ping)?
+            let _ = conn.recv_msg(cfd)?
+            true
+        } catch {
+            _ => false
+        }
+        if !ok { break }
+        let t1 = geyser_core.protocol.now_us()
+        if t1 >= t0 {
+            rtts.push(t1 - t0)
+        }
+    }
+
+    let avg_rtt: u64 = 3000u64
+    let jitter: u64 = 500u64
+    if !rtts.is_empty() {
+        let sum: u64 = 0u64
+        for r in rtts { sum += r }
+        avg_rtt = sum / rtts.len()
+        if rtts.len() >= 2u64 {
+            let diff_sum: u64 = 0u64
+            for i in 1u64..rtts.len() {
+                let d = if rtts[i] >= rtts[i - 1u64] { rtts[i] - rtts[i - 1u64] } else { rtts[i - 1u64] - rtts[i] }
+                diff_sum += d
+            }
+            jitter = diff_sum / (rtts.len() - 1u64)
+        }
+    }
+
+    let cw: [u32; 1] = [2560u32]
+    let ch: [u32; 1] = [1600u32]
+    let chz: [u32; 1] = [120u32]
+    let _ = geyser_client.native.ClientHal.native_display_mode(mut cw, mut ch, mut chz)
+
+    let bundle = geyser_core.recommend.build_recommendations(hinfo, cw[0], ch[0], chz[0], avg_rtt, jitter)
+    let rec_json = std.json.encode(bundle)
+    geyser_client.native.ClientHal.ui_set_recommendation_json(rec_json)
+    .Some(move bundle)
+}
+
+/// Probes host display modes & live LAN ping and pushes smart recommended presets to the UI.
+pub fn probe_and_recommend_settings(
+    host_ip: std.sys.Ipv4Addr,
+    control_port: u16,
+    pin: Option<str>,
+    state_dir: str,
+) -> Option<geyser_core.recommend.RecommendationBundle>
+    needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, geyser_client.native.ClientHal }
+    fails { geyser_core.protocol.Error }
+{
+    let id_path = std.path.join(state_dir, "client_identity.json")
+    let peers_path = std.path.join(state_dir, "trusted_hosts.json")
+    let identity = geyser_core.crypto.DeviceIdentity.load_or_create(id_path, "MacBookPro-Geyser")?
+    let trusted = geyser_core.crypto.TrustedPeerStore.load_or_default(peers_path)?
+
+    let cfd = try {
+        std.sys.Net.connect(std.sys.SocketAddr.v4(host_ip, control_port), .None)?
+    } catch {
+        std.sys.IoError { .. } => fail geyser_core.protocol.Error.Io { msg: "could not reach host" }
+    }
+    defer std.sys.Net.close_quiet(move cfd)
+    let _ = geyser_client.native.ClientHal.tune_tcp_socket(cfd.borrow().raw_fd())
+
+    let conn = geyser_core.transport.client_handshake(cfd, identity, mut trusted, pin)?
+    if conn.newly_paired {
+        try { trusted.save(peers_path)? } catch { _ => () }
+    }
+    probe_conn_and_recommend(cfd, mut conn)
+}
+
+/// Fetches Steam Library + local artwork + auto-recommended stream settings from a connected host.
 pub fn fetch_host_library_and_artwork(
     host_ip: std.sys.Ipv4Addr,
     control_port: u16,
     pin: Option<str>,
     state_dir: str,
-) -> Vec<geyser_core.protocol.SteamGame>
+) -> (Vec<geyser_core.protocol.SteamGame>, Option<geyser_core.recommend.RecommendationBundle>)
     needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, geyser_client.native.ClientHal }
     fails { geyser_core.protocol.Error }
 {
@@ -860,6 +958,10 @@ pub fn fetch_host_library_and_artwork(
         try { trusted.save(peers_path)? } catch { _ => () }
     }
 
+    // 1. Inspect host monitor modes & measure LAN ping to compute smart recommended settings
+    let rec_opt = probe_conn_and_recommend(cfd, mut conn)
+
+    // 2. Fetch Steam library
     let req = geyser_core.protocol.ControlEnvelope { kind: "get_library", request_id: 1u64 }
     conn.send_msg(cfd, req)?
     let resp = conn.recv_msg(cfd)?
@@ -909,5 +1011,5 @@ pub fn fetch_host_library_and_artwork(
             fetched += 1u64
         }
     }
-    games
+    (move games, move rec_opt)
 }

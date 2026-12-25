@@ -13,9 +13,14 @@ priv struct ActiveTarget {
     pub port: u16 = 47984u16
     pub pin: str = ""
     pub mac_native_keys: bool = false
-    pub lock_bitrate: bool = true
+    pub lock_bitrate: bool = false
+    pub user_customized: bool = false
     pub stream_cfg: geyser_core.protocol.StreamConfig = geyser_core.protocol.StreamConfig {
-        bitrate_kbps: 150000u32
+        width: 1920u32
+        height: 1200u32
+        fps: 120u32
+        bitrate_kbps: 70000u32
+        fec_percent: 15u8
     }
 }
 
@@ -92,12 +97,14 @@ Options:
         let _ = geyser_client.native.ClientHal.native_display_mode(mut nw, mut nh, mut nhz)
         let target_mtx = std.sync.Mutex.new(ActiveTarget {
             pin: auto_pin.clone()
-            lock_bitrate: true
+            lock_bitrate: false
+            user_customized: false
             stream_cfg: geyser_core.protocol.StreamConfig {
-                width: nw[0]
-                height: nh[0]
-                fps: nhz[0]
-                bitrate_kbps: 150000u32
+                width: 1920u32
+                height: 1200u32
+                fps: if nhz[0] >= 120u32 { 120u32 } else { 60u32 }
+                bitrate_kbps: 70000u32
+                fec_percent: 15u8
             }
         })
 
@@ -213,10 +220,14 @@ priv fn gui_controller_worker(
                         t.stream_cfg = sc
                         t.mac_native_keys = (flags_u32 & 1u32) != 0u32
                         t.lock_bitrate = (flags_u32 & 2u32) != 0u32
+                        t.user_customized = true
                     }
                     let mbps = sc.bitrate_kbps / 1000u32
                     geyser_client.native.ClientHal.ui_set_connection_state(1, "Settings saved (${sc.width}×${sc.height} @ ${sc.fps}Hz · ${mbps} Mbps)")
                 }
+            } else if k == 8u32 {
+                // Re-probe PC monitor modes + live LAN ping and apply recommended settings
+                auto_tune_target(state_dir, target_mtx)
             } else if k == 7u32 {
                 // Quit
                 running.store(false, std.sync.Ordering.Relaxed)
@@ -269,7 +280,27 @@ priv fn connect_and_load_library(
     geyser_client.native.ClientHal.ui_set_connection_state(0, "Connecting to $addr…")
     let pin_opt: Option<str> = if pin.is_empty() { .None } else { .Some(pin.clone()) }
     let ok = try {
-        let _ = geyser_client.session.fetch_host_library_and_artwork(ip, port, pin_opt, state_dir)?
+        let (_, rec_opt) = geyser_client.session.fetch_host_library_and_artwork(ip, port, pin_opt, state_dir)?
+        if rec_opt is .Some(bundle) {
+            let applied = target_mtx.with { mut t =>
+                if !t.user_customized {
+                    t.stream_cfg.width = bundle.recommended.width
+                    t.stream_cfg.height = bundle.recommended.height
+                    t.stream_cfg.fps = bundle.recommended.fps
+                    t.stream_cfg.video_codec = bundle.recommended.video_codec
+                    t.stream_cfg.bitrate_kbps = bundle.recommended.bitrate_kbps
+                    t.stream_cfg.fec_percent = bundle.recommended.fec_percent
+                    t.stream_cfg.match_client_display = bundle.recommended.match_client_display
+                    t.lock_bitrate = bundle.recommended.lock_bitrate
+                    true
+                } else {
+                    false
+                }
+            }
+            if applied {
+                geyser_client.native.ClientHal.ui_set_connection_state(1, "Auto: ${bundle.recommended.summary}")
+            }
+        }
         true
     } catch {
         geyser_core.protocol.Error.Auth { msg } => {
@@ -287,6 +318,37 @@ priv fn connect_and_load_library(
         }
     }
     let _ = ok
+}
+
+priv fn auto_tune_target(
+    state_dir: str,
+    target_mtx: std.sync.Mutex<ActiveTarget>,
+) needs { std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Random, geyser_client.native.ClientHal } {
+    let (ip_str, port, pin) = target_mtx.with { t => (t.ip_str.clone(), t.port, t.pin.clone()) }
+    let ip = try { std.sys.Ipv4Addr.parse(ip_str)? } catch { std.Malformed { .. } => return }
+    let pin_opt: Option<str> = if pin.is_empty() { .None } else { .Some(pin.clone()) }
+    geyser_client.native.ClientHal.ui_set_connection_state(0, "Probing PC display & LAN…")
+    let rec_opt: Option<geyser_core.recommend.RecommendationBundle> = try {
+        geyser_client.session.probe_and_recommend_settings(ip, port, pin_opt, state_dir)?
+    } catch {
+        _ => .None
+    }
+    if rec_opt is .Some(bundle) {
+        target_mtx.with { mut t =>
+            t.stream_cfg.width = bundle.recommended.width
+            t.stream_cfg.height = bundle.recommended.height
+            t.stream_cfg.fps = bundle.recommended.fps
+            t.stream_cfg.video_codec = bundle.recommended.video_codec
+            t.stream_cfg.bitrate_kbps = bundle.recommended.bitrate_kbps
+            t.stream_cfg.fec_percent = bundle.recommended.fec_percent
+            t.stream_cfg.match_client_display = bundle.recommended.match_client_display
+            t.lock_bitrate = bundle.recommended.lock_bitrate
+            t.user_customized = false
+        }
+        geyser_client.native.ClientHal.ui_set_connection_state(1, "Auto: ${bundle.recommended.summary}")
+    } else {
+        geyser_client.native.ClientHal.ui_set_connection_state(-1, "Auto-Tune failed (connect to PC first)")
+    }
 }
 
 priv fn launch_stream_for_app(

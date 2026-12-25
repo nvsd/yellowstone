@@ -27,6 +27,7 @@ int32_t geyser_host_has_vigem(void);
 
 // Display mode management (aspect-ratio & refresh-rate matching + safe restore)
 int32_t geyser_host_get_display_mode(uint32_t *out_w, uint32_t *out_h, uint32_t *out_hz, uint32_t *out_hdr);
+int32_t geyser_host_list_display_modes(uint32_t *out_w, uint32_t *out_h, uint32_t *out_hz, uint32_t max_modes);
 int32_t geyser_host_match_display_mode(uint32_t req_w, uint32_t req_h, uint32_t req_hz, int32_t enable_match,
                                        uint32_t *actual_w, uint32_t *actual_h, uint32_t *actual_hz);
 void    geyser_host_restore_display_mode(void);

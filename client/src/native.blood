@@ -71,6 +71,7 @@ shareable extern service ClientHal {
 
     fn ui_set_hosts_json(json: [u8]) = "geyser_cli_ui_set_hosts_json"
     fn ui_set_library_json(json: [u8]) = "geyser_cli_ui_set_library_json"
+    fn ui_set_recommendation_json(json: [u8]) = "geyser_cli_ui_set_recommendation_json"
     fn ui_set_artwork_file(app_id: u32, path: [u8]) = "geyser_cli_ui_set_artwork_file"
     fn ui_set_connection_state(state: i32, status_utf8: [u8]) = "geyser_cli_ui_set_connection_state"
     fn ui_prompt_pin(host_name: [u8], host_addr: [u8]) = "geyser_cli_ui_prompt_pin"

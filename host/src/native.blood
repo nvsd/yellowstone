@@ -25,6 +25,13 @@ shareable extern service HostHal {
         @ptr mut out_hdr: [u32],
     ) -> i32 = "geyser_host_get_display_mode"
 
+    fn list_display_modes(
+        @ptr mut out_w: [u32],
+        @ptr mut out_h: [u32],
+        @ptr mut out_hz: [u32],
+        max_modes: u32,
+    ) -> i32 = "geyser_host_list_display_modes"
+
     fn match_display_mode(
         req_w: u32,
         req_h: u32,

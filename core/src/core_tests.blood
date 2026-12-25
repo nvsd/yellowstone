@@ -542,6 +542,56 @@ test "hot path media and input crypto performs zero heap allocations" {
     assert sum == 1125u64
 }
 
+test "recommendation engine picks optimal pc monitor mode and bitrate for wifi and ethernet" {
+    let modes: Vec<geyser_core.protocol.DisplayMode> = [
+        geyser_core.protocol.DisplayMode { width: 1600u32, height: 1024u32, refresh_hz: 120u32, hdr_supported: false },
+        geyser_core.protocol.DisplayMode { width: 1920u32, height: 1080u32, refresh_hz: 120u32, hdr_supported: false },
+        geyser_core.protocol.DisplayMode { width: 1920u32, height: 1200u32, refresh_hz: 120u32, hdr_supported: false },
+        geyser_core.protocol.DisplayMode { width: 2560u32, height: 1440u32, refresh_hz: 120u32, hdr_supported: false },
+        geyser_core.protocol.DisplayMode { width: 2560u32, height: 1440u32, refresh_hz: 60u32, hdr_supported: false },
+    ]
+    let host_info = geyser_core.protocol.HostInfo {
+        host_id: "pc-1"
+        name: "DESKTOP"
+        os: "Windows 11"
+        gpu_name: "NVIDIA GeForce RTX 3090"
+        mac_address: "AA:BB:CC:DD:EE:FF"
+        control_port: 47984u16
+        media_port: 47985u16
+        input_port: 47986u16
+        supports_hevc: true
+        supports_hdr: false
+        vigem_available: false
+        paired: true
+        active_session: false
+        current_game: "Desktop"
+        displays: move modes
+    }
+
+    // Fast Wi-Fi (~3.2ms ping, 0.5ms jitter) to 16" MacBook Pro (3456x2234 @ 120Hz)
+    let wifi_rec = geyser_core.recommend.build_recommendations(host_info, 3456u32, 2234u32, 120u32, 3200u64, 500u64)
+    assert wifi_rec.link_label == "Fast Wi-Fi"
+    // Balanced fills 16:10 screen with 1920x1200@120Hz (never legacy 1600x1024!)
+    assert wifi_rec.recommended.width == 1920u32
+    assert wifi_rec.recommended.height == 1200u32
+    assert wifi_rec.recommended.fps == 120u32
+    assert wifi_rec.recommended.bitrate_kbps == 70000u32
+    assert !wifi_rec.recommended.lock_bitrate
+    // Quality picks sharpest supported PC mode (2560x1440@120Hz)
+    assert wifi_rec.quality.width == 2560u32
+    assert wifi_rec.quality.height == 1440u32
+    assert wifi_rec.quality.fps == 120u32
+    assert wifi_rec.quality.bitrate_kbps == 100000u32
+    // Low latency picks 1920x1200@120Hz at 50 Mbps
+    assert wifi_rec.low_latency.bitrate_kbps == 50000u32
+
+    // Wired Ethernet (0.5ms ping, 0.1ms jitter) unlocks higher bitrate & bitrate lock
+    let eth_rec = geyser_core.recommend.build_recommendations(host_info, 3456u32, 2234u32, 120u32, 500u64, 100u64)
+    assert eth_rec.link_label == "Wired / Ultra-Fast LAN"
+    assert eth_rec.recommended.lock_bitrate
+    assert eth_rec.quality.bitrate_kbps == 150000u32
+}
+
 pub fn bench_fec_encode_16x4_1120b(mut b: std.perf.Bencher) -> u64 {
     let gf = geyser_core.fec.Gf256.new()
     let data: Vec<u8> = Vec.with_capacity<u8>(16u64 * 1120u64)
