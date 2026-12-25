@@ -24,7 +24,7 @@ test "dev: the games list and its New game dialog answer 200" {
 test "dev: a taken slug reopens the New game dialog with the error on the field" {
     provide { Backend.Mock, DevApi.Mock, Site(test_site()) } {
         let c: str = dev_cookie()
-        let r = http.call(.Post, "/dev/games", "${c}Content-Type: application/x-www-form-urlencoded\r\n", "title=Copy&slug=tidewrights")
+        let r = http.call(.Post, "/dev/games", "${c}Content-Type: application/x-www-form-urlencoded\r\n", "title=Copy&slug=factorio")
         assert r.status == 303
         let to: str = r.header("Location") ?? ""
         assert to.starts_with("/dev?dialog=new&")
@@ -38,7 +38,7 @@ test "dev: every section of a game answers 200 for its developer" {
     provide { Backend.Mock, DevApi.Mock, Site(test_site()) } {
         let c: str = dev_cookie()
         for tail in ["", "/builds", "/key", "/payments", "/keys", "/webhooks", "/discord"] {
-            assert http.call(.Get, "/dev/g/tidewrights${tail}", c).status == 200
+            assert http.call(.Get, "/dev/g/factorio${tail}", c).status == 200
         }
     }
 }
@@ -48,7 +48,7 @@ test "dev: the portal still renders when the API reports no portal extras" {
         let c: str = dev_cookie()
         assert http.call(.Get, "/dev", c).status == 200
         for tail in ["", "/builds", "/key", "/payments", "/keys", "/webhooks", "/discord"] {
-            assert http.call(.Get, "/dev/g/tidewrights${tail}", c).status == 200
+            assert http.call(.Get, "/dev/g/factorio${tail}", c).status == 200
         }
     }
 }
@@ -57,7 +57,7 @@ test "dev: the games table shows status, price and entitlements" {
     provide { Backend.Mock, DevApi.Mock } {
         let token = Backend.login("dev@example.com", "developerpass")?
         let html: str = games_table(Backend.dev_games(token)?, DevApi.extras(token)?)
-        assert html.contains("/dev/g/tidewrights")
+        assert html.contains("/dev/g/factorio")
         assert html.contains("Published")
         assert html.contains("$$17.99")
         assert !html.contains("Not reported")

@@ -14,7 +14,7 @@ test "public pages answer 200" {
         let old = http.call(.Get, "/?q=marsh&os=linux")
         assert old.status == 303
         assert (old.header("Location") ?? "") == "/search?q=marsh&os=linux"
-        assert http.call(.Get, "/g/tidewrights").status == 200
+        assert http.call(.Get, "/g/factorio").status == 200
         assert http.call(.Get, "/redeem").status == 200
         assert http.call(.Get, "/login").status == 200
         assert http.call(.Get, "/assets/site.css").status == 200
@@ -35,7 +35,7 @@ test "signed-out visitors are sent to sign in" {
         assert (lib.header("Location") ?? "") == "/login?next=%2Flibrary"
         assert http.call(.Get, "/dev").status == 303
         assert http.call(.Get, "/settings").status == 303
-        assert http.call(.Post, "/g/glasswing/claim").status == 303
+        assert http.call(.Post, "/g/sky/claim").status == 303
     }
 }
 
@@ -50,7 +50,7 @@ test "signing in sets the session cookie and opens the library" {
         assert cookie.contains("HttpOnly")
         let token: str = http.Cookie.get(cookie, "og_session") ?? ""
         assert http.call(.Get, "/library", "Cookie: og_session=${token}\r\n").status == 200
-        assert http.call(.Get, "/dev/g/tidewrights", "Cookie: og_session=${token}\r\n").status == 404
+        assert http.call(.Get, "/dev/g/factorio", "Cookie: og_session=${token}\r\n").status == 404
     }
 }
 
@@ -98,24 +98,24 @@ priv fn post_form(path: str, cookie: str, body: str) -> str needs { http.App } {
 
 test "the game page shows each purchase state" {
     provide { Backend.Mock, DevApi.Mock, Site(test_cfg()) } {
-        let out: str = page("/g/hollow-circuit?shot=2", "")
-        assert out.contains("action='/g/hollow-circuit/buy'")
+        let out: str = page("/g/v-rising?shot=2", "")
+        assert out.contains("action='/g/v-rising/buy'")
         assert out.contains("You will be asked to sign in first.")
-        assert page("/g/glasswing", "").contains("action='/g/glasswing/claim'")
+        assert page("/g/sky", "").contains("action='/g/sky/claim'")
         let cookie: str = sign_in("player@example.com", "playerpass")
-        let owned: str = page("/g/tidewrights?edit=1", cookie)
-        assert owned.contains("opengames://install/tidewrights")
+        let owned: str = page("/g/factorio?edit=1", cookie)
+        assert owned.contains("opengames://install/factorio")
         assert owned.contains("Edit your review")
-        let to: str = post_form("/g/hollow-circuit/buy", cookie, "")
+        let to: str = post_form("/g/v-rising/buy", cookie, "")
         assert to.starts_with("/mock/checkout?intent=")
         let id: str = to.replace("/mock/checkout?intent=", "")
-        let pending: str = page("/g/hollow-circuit?intent=${id}", cookie)
+        let pending: str = page("/g/v-rising?intent=${id}", cookie)
         assert pending.contains("Waiting for payment")
         assert pending.contains("http-equiv='refresh'")
         // An intent for another game never changes this page's tray.
-        assert !page("/g/emberwake?intent=${id}", cookie).contains("Waiting for payment")
+        assert !page("/g/hollow-knight-silksong?intent=${id}", cookie).contains("Waiting for payment")
         post_form("/mock/checkout", cookie, "intent=${id}&paid=0")
-        assert page("/g/hollow-circuit?intent=${id}", cookie).contains("Checkout not completed")
+        assert page("/g/v-rising?intent=${id}", cookie).contains("Checkout not completed")
     }
 }
 
@@ -127,15 +127,35 @@ test "redeem, library, settings and checkout return show their states" {
         let bad: str = post_form("/redeem", cookie, "key=nope")
         assert bad.starts_with("/redeem?key=NOPE&err=")
         assert page(bad, cookie).contains("role='alert'")
-        assert post_form("/redeem", cookie, "key=+mock-kiln-0001+") == "/redeem?added=kilnfire"
-        assert page("/redeem?added=kilnfire", cookie).contains("Added to your library")
+        assert post_form("/redeem", cookie, "key=+mock-kiln-0001+") == "/redeem?added=baba-is-you"
+        assert page("/redeem?added=baba-is-you", cookie).contains("Added to your library")
         assert page("/settings", cookie).contains("Connect Discord")
-        let to: str = post_form("/g/sundial-protocol/buy", cookie, "")
+        let to: str = post_form("/g/baldurs-gate-3/buy", cookie, "")
         let id: str = to.replace("/mock/checkout?intent=", "")
         assert page("/checkout/return?intent=${id}", cookie).contains("Waiting for confirmation")
         post_form("/mock/checkout", cookie, "intent=${id}&paid=1")
-        assert page("/checkout/return?intent=${id}", cookie).contains("opengames://install/sundial-protocol")
+        assert page("/checkout/return?intent=${id}", cookie).contains("opengames://install/baldurs-gate-3")
         assert page("/checkout/return", cookie).contains("No checkout to show")
         assert page("/login", cookie).contains("You&#39;re signed in") || page("/login", cookie).contains("You're signed in")
+    }
+}
+
+test "a listing's first image is its cover, and unsafe addresses fall back to its colours" {
+    let g: Game = Game { slug: "g", title: "G", art_from: "#112233", art_to: "#445566", media: ["https://cdn.example.com/a/cover.jpg?v=1&w=2", "https://cdn.example.com/x.jpg);color:red"] }
+    assert art_style(g).contains("url(https://cdn.example.com/a/cover.jpg?v=1&amp;w=2) center/cover")
+    assert art_style(g).contains("#112233")
+    assert !image_style(g.media[1], g, 150).contains("url(")
+    assert !image_style("http://cdn.example.com/a.jpg", g, 150).contains("url(")
+    assert !image_style("https://cdn.example.com/a b.jpg", g, 150).contains("url(")
+    assert !art_style(Game { slug: "n", title: "N" }).contains("url(")
+}
+
+test "the sample catalogue shows cover art on the store and the game page" {
+    provide { Backend.Mock, DevApi.Mock, Site(test_cfg()) } {
+        let home: str = page("/", "")
+        assert home.contains("url(https://cdn.cloudflare.steamstatic.com/steam/apps/427520/capsule_616x353.jpg)")
+        let game: str = page("/g/valheim", "")
+        assert game.contains("capsule_616x353.jpg")
+        assert game.contains("Valheim, image 1 of 4")
     }
 }

@@ -2,7 +2,7 @@
 /// the catalog grid. Search (when the top bar's query is not empty): sort, filters and rows.
 namespace launcher
 
-pub const STORE_TAGS: [str; 9] = ["All", "Action", "Adventure", "Strategy", "Racing", "Survival", "Sim", "Tactics", "Rhythm"]
+pub const STORE_TAGS: [str; 9] = ["All", "Action", "Adventure", "Strategy", "Racing", "Survival", "Sim", "RPG", "Puzzle"]
 
 /// Featured games: not owned, on sale first, at most four.
 pub fn featured(e: Engine) -> Vec<u64> {
@@ -114,7 +114,7 @@ priv fn featured_tray(mut v: ui.View<Msg>, s: State, t: Tok) {
             let g = e.games[f]
             v.row("card", ui.Box { h: .Fill, gap: 20.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.all(8.0), ..card_style(t) }) }) { mut v =>
                 v.on_click(Msg.Open(f))
-                cover(mut v, "cover", f, "", .Fixed(380.0), 304.0)
+                art(mut v, "cover", g.art_plain, g.art_aspect, f, .Fixed(480.0), 275.0, 480.0)
                 v.col("info", ui.Box { gap: 10.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 12.0, bottom: 8.0 } }) { mut v =>
                     txt(mut v, "title", g.title, 28.0, ui.FACE_MEDIUM, t.text)
                     para(mut v, "blurb", g.blurb, 14.0, t.text2)
@@ -225,7 +225,7 @@ priv fn skeleton_grid(mut v: ui.View<Msg>, t: Tok) {
 priv fn result_row(mut v: ui.View<Msg>, i: u64, g: Game, t: Tok) {
     v.row_ix(i, ui.Box { gap: 12.0, align: .Center, style: v.style(row_style(t)) }) { mut v =>
         v.on_click(Msg.Open(i))
-        cover(mut v, "cover", i, "", .Fixed(96.0), 54.0)
+        art(mut v, "cover", g.art_plain, g.art_aspect, i, .Fixed(96.0), 54.0, 96.0)
         v.col("info", ui.Box { gap: 4.0 }) { mut v =>
             txt(mut v, "title", g.title, 14.0, ui.FACE_MEDIUM, t.text)
             txt(mut v, "dev", "${g.developer} · ${g.tags}", 13.0, ui.FACE_REGULAR, t.text2)

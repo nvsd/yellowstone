@@ -151,12 +151,12 @@ test "publisher key: a private key is refused and never echoed back" {
     provide { Backend.Mock, DevApi.Mock, Site(SiteConfig { css: "" }) } {
         let r = http.call(.Post, "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "email=dev%40example.com&password=developerpass")
         let token: str = http.Cookie.get(r.header("Set-Cookie") ?? "", "og_session") ?? ""
-        let res = http.call_req(http.TestReq.post("/dev/g/tidewrights/key/check").header("Cookie", "og_session=${token}").header("Content-Type", "application/x-www-form-urlencoded").body_text("public_key=-----BEGIN+PRIVATE+KEY-----%0ASECRETSECRET%0A-----END+PRIVATE+KEY-----"))
+        let res = http.call_req(http.TestReq.post("/dev/g/factorio/key/check").header("Cookie", "og_session=${token}").header("Content-Type", "application/x-www-form-urlencoded").body_text("public_key=-----BEGIN+PRIVATE+KEY-----%0ASECRETSECRET%0A-----END+PRIVATE+KEY-----"))
         assert res.status == 422
         let html: str = res.body_text() ?? ""
         assert html.contains("looks like a private key")
         assert !html.contains("SECRETSECRET")
-        let direct = http.call(.Post, "/dev/g/tidewrights/key", "Cookie: og_session=${token}\r\nContent-Type: application/x-www-form-urlencoded\r\n", "public_key=-----BEGIN+PRIVATE+KEY-----%0ASECRETSECRET")
+        let direct = http.call(.Post, "/dev/g/factorio/key", "Cookie: og_session=${token}\r\nContent-Type: application/x-www-form-urlencoded\r\n", "public_key=-----BEGIN+PRIVATE+KEY-----%0ASECRETSECRET")
         assert (direct.header("Location") ?? "").contains("err=")
         assert Backend.dev_games(token)?[0].publisher_key.len() == 0
     }
@@ -168,18 +168,18 @@ test "publisher key: check shows a fingerprint, then register and rotate keep hi
         let token: str = http.Cookie.get(r.header("Set-Cookie") ?? "", "og_session") ?? ""
         let key_a: str = "${std.text.repeat("A", 2603)}="
         let key_b: str = "${std.text.repeat("B", 2603)}="
-        let check = http.call_req(http.TestReq.post("/dev/g/tidewrights/key/check").header("Cookie", "og_session=${token}").header("Content-Type", "application/x-www-form-urlencoded").body_text("public_key=${key_a}"))
+        let check = http.call_req(http.TestReq.post("/dev/g/factorio/key/check").header("Cookie", "og_session=${token}").header("Content-Type", "application/x-www-form-urlencoded").body_text("public_key=${key_a}"))
         assert check.status == 200
         let html: str = check.body_text() ?? ""
         assert html.contains("Register this key?")
         assert html.contains(mock_fingerprint(key_a))
         assert Backend.dev_games(token)?[0].publisher_key.len() == 0
-        let short = http.call_req(http.TestReq.post("/dev/g/tidewrights/key/check").header("Cookie", "og_session=${token}").header("Content-Type", "application/x-www-form-urlencoded").body_text("public_key=AAAAAAAA"))
+        let short = http.call_req(http.TestReq.post("/dev/g/factorio/key/check").header("Cookie", "og_session=${token}").header("Content-Type", "application/x-www-form-urlencoded").body_text("public_key=AAAAAAAA"))
         assert short.status == 422
         assert (short.body_text() ?? "").contains("Wrong length: 6 bytes")
-        DevApi.register_key(token, "tidewrights", key_a)?
-        DevApi.register_key(token, "tidewrights", key_b)?
-        let history = DevApi.key_history(token, "tidewrights")?
+        DevApi.register_key(token, "factorio", key_a)?
+        DevApi.register_key(token, "factorio", key_b)?
+        let history = DevApi.key_history(token, "factorio")?
         assert history.len() == 2
         assert history[0].active
         assert history[0].fingerprint == mock_fingerprint(key_b)

@@ -440,12 +440,12 @@ test "mock fingerprints are labelled and differ by key" {
 test "dev mock: channels start with main and beta, and new ones are checked" {
     provide { Backend.Mock, DevApi.Mock } {
         let token = Backend.login("dev@example.com", "developerpass")?
-        assert DevApi.channels(token, "tidewrights")?.contains("main")
-        DevApi.create_channel(token, "tidewrights", "playtest", false)?
-        assert DevApi.channels(token, "tidewrights")?.contains("playtest")
-        let again: bool = try { DevApi.create_channel(token, "tidewrights", "playtest", false)?; true } catch { ApiError { .. } => false }
+        assert DevApi.channels(token, "factorio")?.contains("main")
+        DevApi.create_channel(token, "factorio", "playtest", false)?
+        assert DevApi.channels(token, "factorio")?.contains("playtest")
+        let again: bool = try { DevApi.create_channel(token, "factorio", "playtest", false)?; true } catch { ApiError { .. } => false }
         assert !again
-        let bad: bool = try { DevApi.create_channel(token, "tidewrights", "Bad Name", false)?; true } catch { ApiError { .. } => false }
+        let bad: bool = try { DevApi.create_channel(token, "factorio", "Bad Name", false)?; true } catch { ApiError { .. } => false }
         assert !bad
     }
 }
@@ -453,9 +453,9 @@ test "dev mock: channels start with main and beta, and new ones are checked" {
 test "dev mock: a player cannot read another developer's portal data" {
     provide { Backend.Mock, DevApi.Mock } {
         let token = Backend.login("player@example.com", "playerpass")?
-        let ok: bool = try { let _ = DevApi.deliveries(token, "tidewrights", "payments")?; true } catch { ApiError { .. } => false }
+        let ok: bool = try { let _ = DevApi.deliveries(token, "factorio", "payments")?; true } catch { ApiError { .. } => false }
         assert !ok
-        let keys: bool = try { let _ = DevApi.batch_keys(token, "tidewrights", 1)?; true } catch { ApiError { .. } => false }
+        let keys: bool = try { let _ = DevApi.batch_keys(token, "factorio", 1)?; true } catch { ApiError { .. } => false }
         assert !keys
     }
 }
@@ -463,10 +463,10 @@ test "dev mock: a player cannot read another developer's portal data" {
 test "dev mock: unused keys are masked in a batch list" {
     provide { Backend.Mock, DevApi.Mock } {
         let token = Backend.login("dev@example.com", "developerpass")?
-        let batch = Backend.dev_create_keys(token, "tidewrights", 3)?
-        let rows = DevApi.batch_keys(token, "tidewrights", batch.id)?
+        let batch = Backend.dev_create_keys(token, "factorio", 3)?
+        let rows = DevApi.batch_keys(token, "factorio", batch.id)?
         assert rows.len() == 3
-        let full = Backend.dev_export_keys(token, "tidewrights", batch.id)?
+        let full = Backend.dev_export_keys(token, "factorio", batch.id)?
         for i in 0..rows.len() {
             assert rows[i].status == "unused"
             assert rows[i].masked != full[i]
@@ -477,10 +477,10 @@ test "dev mock: unused keys are masked in a batch list" {
 test "dev mock: rotating the signing secret returns it once and keeps only the last four" {
     provide { Backend.Mock, DevApi.Mock } {
         let token = Backend.login("dev@example.com", "developerpass")?
-        let secret = DevApi.rotate_secret(token, "tidewrights")?
+        let secret = DevApi.rotate_secret(token, "factorio")?
         assert secret.starts_with("ogwh_")
         for e in DevApi.extras(token)? {
-            if e.slug == "tidewrights" {
+            if e.slug == "factorio" {
                 assert e.secret_last4.len() == 4
                 assert secret.ends_with(e.secret_last4)
             }

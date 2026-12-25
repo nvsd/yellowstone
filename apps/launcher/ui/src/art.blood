@@ -1,0 +1,90 @@
+/// Cover art and screenshots. Each game's listing names its images by https address (the cover
+/// first, then screenshots). They are downloaded once into a cache folder, cut to the shapes
+/// the views draw, and uploaded to the window. A game without usable images keeps its
+/// gradient cover.
+namespace launcher
+
+/// Width over height of the wide cut, used by the screenshot viewer.
+pub const ART_WIDE: f32 = 2.0
+/// Images read per game: the cover and up to three screenshots.
+priv const ART_PER_GAME: u64 = 4
+/// A window holds 256 images; stop well before that.
+priv const ART_BUDGET: u64 = 240
+priv const ART_MAX_BYTES: u64 = 3145728
+
+priv fn slug_ok(slug: str) -> bool {
+    if slug.len() == 0 || slug.len() > 80 { return false }
+    for i in 0..slug.len() {
+        let b: u8 = slug.byte(i)
+        if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-') { return false }
+    }
+    true
+}
+
+/// The middle of `img` cut to `num` wide by `den` high. Returns the pixels and their size.
+pub fn cut_middle(img: image.Image, num: u64, den: u64) -> (Vec<u8>, u64, u64) {
+    let w: u64 = img.w.to_u64()
+    let h: u64 = img.h.to_u64()
+    let out: Vec<u8> = []
+    if w == 0 || h == 0 || num == 0 || den == 0 || img.pixels.len() < w * h * 4 { return (out, 0, 0) }
+    let nw: u64 = if w * den > h * num { h * num / den } else { w }
+    let nh: u64 = if w * den > h * num { h } else { w * den / num }
+    if nw == 0 || nh == 0 { return (out, 0, 0) }
+    let x0: u64 = (w - nw) / 2
+    let y0: u64 = (h - nh) / 2
+    for y in 0..nh {
+        let at: u64 = ((y0 + y) * w + x0) * 4
+        out.push_bytes(img.pixels[at..at + nw * 4])
+    }
+    (out, nw, nh)
+}
+
+/// The bytes of image `n` of `slug`: from the cache folder, else downloaded and cached.
+priv fn art_bytes(dir: str, slug: str, n: u64, url: str, online: bool) -> Vec<u8> needs { std.sys.Fs, og_engine.native.Http } {
+    let path = "${dir}/${slug}-${n}.img"
+    let cached: Vec<u8> = try { std.sys.Fs.read(path)? } catch { _ => [] }
+    if cached.len() > 0 || !online || !url.starts_with("https://") { return cached }
+    let r = try { og_engine.http.get(url, "", ART_MAX_BYTES, 0)? } catch { _ => return [] }
+    if r.status != 200 || r.body.len() == 0 { return [] }
+    try { std.sys.Fs.write(path, r.body.clone())? } catch { _ => {} }
+    r.body.clone()
+}
+
+priv fn upload_cut(mut sh: ui.Window, img: image.Image, num: u64, den: u64) -> ui.ImageId needs { ui.WindowHost } {
+    let (px, w, h) = cut_middle(img, num, den)
+    if w == 0 { return ui.ImageId.none() }
+    sh.upload_image(px.view_of(), w, h)
+}
+
+/// Loads art for every game that has none yet. `dir` is the cache folder; with `online` false
+/// only cached images are used. Returns how many images were uploaded.
+pub fn load_art(mut e: Engine, mut sh: ui.Window, dir: str, online: bool) -> u64 needs { ui.WindowHost, std.sys.Fs, og_engine.native.Http } {
+    try { std.sys.Fs.make_dir_all(dir)? } catch { _ => {} }
+    let used: u64 = 0
+    for gi in 0..e.games.len() {
+        if !e.games[gi].art_plain.is_none() || !slug_ok(e.games[gi].slug) { continue }
+        let slug = e.games[gi].slug.clone()
+        let media = e.games[gi].media.clone()
+        let n_max: u64 = if media.len() < ART_PER_GAME { media.len() } else { ART_PER_GAME }
+        for n in 0..n_max {
+            if used + 2 > ART_BUDGET { return used }
+            let bytes = art_bytes(dir, slug, n, media[n], online)
+            if bytes.len() == 0 { break }
+            let img: image.Image = try { image.decode(bytes.view_of(), image.Caps.default())? } catch { _ => break }
+            if img.w == 0u32 || img.h == 0u32 { break }
+            if n == 0 {
+                e.games[gi].art_aspect = img.w.to_f32() / img.h.to_f32()
+                e.games[gi].art_plain = sh.upload_image(img.pixels.view_of(), img.w.to_u64(), img.h.to_u64())
+                used += 1
+            }
+            e.games[gi].art_wide.push(upload_cut(mut sh, img, 2, 1))
+            used += 1
+        }
+    }
+    used
+}
+
+/// The wide cut of image `n` of `g`, or none.
+pub fn art_wide_of(g: Game, n: u64) -> ui.ImageId {
+    if n < g.art_wide.len() { g.art_wide[n] } else { ui.ImageId.none() }
+}

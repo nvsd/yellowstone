@@ -128,9 +128,9 @@ test "store browse, search, sort, filters and empty results" {
     let sh = ui.FakeShell {}
     let s = State.new()
     s.page = .Store
-    assert featured(s.eng).len() == 3
+    assert featured(s.eng).len() == 4
     let _ = on(mut s, Msg.Feat(false), ui.Cmds.new<Msg>())
-    assert s.feat == 2
+    assert s.feat == 3
     for tab in 0..5 {
         let _ = on(mut s, Msg.StoreTab(tab), ui.Cmds.new<Msg>())
         w.invalidate()
@@ -143,7 +143,7 @@ test "store browse, search, sort, filters and empty results" {
     assert s.store_tab == 0 && s.store_tag == 0
 
     // Search is case-insensitive and covers developer and tags.
-    let _ = on(mut s, Msg.Search { value: "MOSSWORK" }, ui.Cmds.new<Msg>())
+    let _ = on(mut s, Msg.Search { value: "IRON GATE" }, ui.Cmds.new<Msg>())
     assert store_results(s).len() == 1
     let _ = on(mut s, Msg.Search { value: "a" }, ui.Cmds.new<Msg>())
     let _ = on(mut s, Msg.StoreSort(1), ui.Cmds.new<Msg>())
@@ -232,7 +232,7 @@ test "game page: purchase states, screenshots and reviews" {
     let _ = on(mut s, Msg.Open(0), ui.Cmds.new<Msg>())
     assert s.shot == 0
     let _ = on(mut s, Msg.PostReview, ui.Cmds.new<Msg>())
-    assert s.review_for == "lanternfall"
+    assert s.review_for == "valheim"
     let _ = on(mut s, Msg.EditReview, ui.Cmds.new<Msg>())
     w.invalidate()
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
@@ -290,7 +290,7 @@ priv fn install_body(tmp: str) -> bool needs { std.sys.Fs, std.sys.Clock, og_eng
     let files: Vec<og_engine.install.SampleFile> = [og_engine.install.SampleFile { path: "bin/game", executable: true, parts: ["AAAA", "BBBB", "CCCC"] }]
     let s = State.new()
     s.src = Sources { depot: depot.clone(), library: "${tmp}/library" }
-    // Paper Kingdoms (index 3) is owned and not installed in the sample library.
+    // Sky (index 3) is owned and not installed in the sample library.
     let slug = s.eng.games[3].slug.clone()
 
     // No publisher key: the engine is never asked and nothing installs.
@@ -372,22 +372,22 @@ priv fn e2e_body(base: str) -> bool needs { og_engine.native.Http } fails { Serv
     let s = State.new()
     s.eng.load(base, token)?
     assert s.eng.server == base && s.eng.user.len() > 0 && s.eng.games.len() > 3
-    let tide = game_index(s.eng, "tidewrights") ?? 999
-    let kiln = game_index(s.eng, "kilnfire") ?? 999
-    let glass = game_index(s.eng, "glasswing") ?? 999
+    let tide = game_index(s.eng, "factorio") ?? 999
+    let kiln = game_index(s.eng, "baba-is-you") ?? 999
+    let glass = game_index(s.eng, "sky") ?? 999
     assert tide != 999 && kiln != 999 && glass != 999
     // Active entitlement is owned; the revoked one is not.
     assert s.eng.games[tide].owned && !s.eng.games[kiln].owned && !s.eng.games[glass].owned
 
     // Claim a free game.
     assert s.eng.games[glass].price_cents == 0
-    claim_free(mut s.eng, token, "glasswing")?
+    claim_free(mut s.eng, token, "sky")?
     assert s.eng.games[glass].owned
 
     // A made-up key is refused and grants nothing; the real one grants its game once.
     let refused = try { redeem_key(mut s.eng, token, "AAAAA-BBBBB-CCCCC")?.len() } catch { _ => 0 }
     assert refused == 0 && !s.eng.games[kiln].owned
-    assert redeem_key(mut s.eng, token, "MOCK-KILN-0001")? == "kilnfire"
+    assert redeem_key(mut s.eng, token, "MOCK-KILN-0001")? == "baba-is-you"
     assert s.eng.games[kiln].owned
     let again = try { redeem_key(mut s.eng, token, "MOCK-KILN-0001")?.len() } catch { _ => 0 }
     assert again == 0
@@ -435,4 +435,27 @@ test "publisher key hex round trip and bad input" {
     assert from_hex("0001abff\n") == k
     // Odd length, upper case or junk gives no key at all, never a partial one.
     assert from_hex("abc").len() == 0 && from_hex("zz").len() == 0 && from_hex("AB").len() == 0
+}
+
+test "art: the middle cut keeps the centre of a picture at the asked shape" {
+    // 6 by 2 pixels, each pixel's red channel is its column.
+    let px: Vec<u8> = []
+    for _ in 0..2u64 { for x in 0..6u64 { px.push_bytes([x.to_u8(), 0u8, 0u8, 255u8]) } }
+    let img = image.Image { w: 6u32, h: 2u32, pixels: move px }
+    let (wide, w, h) = cut_middle(img, 2, 2)
+    assert w == 2 && h == 2 && wide.len() == 16
+    assert wide[0] == 2u8 && wide[4] == 3u8
+    let (tall, tw, th) = cut_middle(img, 6, 1)
+    assert tw == 6 && th == 1 && tall.len() == 24
+    let (none, nw, _) = cut_middle(img, 0, 1)
+    assert nw == 0 && none.len() == 0
+}
+
+test "art: the sample catalog names a cover and three screenshots per game, all https" {
+    let s = State.new()
+    for g in s.eng.games {
+        assert g.media.len() == 4
+        for m in g.media { assert m.starts_with("https://") }
+        assert g.art_plain.is_none() && art_wide_of(g, 0).is_none()
+    }
 }

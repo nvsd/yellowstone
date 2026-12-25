@@ -386,12 +386,12 @@ test "payments: the signing secret is shown once and masked afterwards" {
     provide { Backend.Mock, DevApi.Mock, Site(SiteConfig { css: "" }) } {
         let r = http.call(.Post, "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "email=dev%40example.com&password=developerpass")
         let token: str = http.Cookie.get(r.header("Set-Cookie") ?? "", "og_session") ?? ""
-        let made = http.call_req(http.TestReq.post("/dev/g/tidewrights/payments/secret").header("Cookie", "og_session=${token}").header("Content-Type", "application/x-www-form-urlencoded").body_text(""))
+        let made = http.call_req(http.TestReq.post("/dev/g/factorio/payments/secret").header("Cookie", "og_session=${token}").header("Content-Type", "application/x-www-form-urlencoded").body_text(""))
         assert made.status == 200
         let first: str = made.body_text() ?? ""
         assert first.contains("ogwh_mock_")
         assert first.contains("Copy it now")
-        let later: str = http.call_req(http.TestReq.get("/dev/g/tidewrights/payments").header("Cookie", "og_session=${token}")).body_text() ?? ""
+        let later: str = http.call_req(http.TestReq.get("/dev/g/factorio/payments").header("Cookie", "og_session=${token}")).body_text() ?? ""
         assert !later.contains("ogwh_mock_")
         assert later.contains("ogwh_••••")
         assert later.contains("Receiving")
@@ -403,7 +403,7 @@ test "payments: a bad template comes back on the field and is not saved" {
         let r = http.call(.Post, "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "email=dev%40example.com&password=developerpass")
         let token: str = http.Cookie.get(r.header("Set-Cookie") ?? "", "og_session") ?? ""
         let before: str = Backend.dev_games(token)?[0].checkout_url_template.clone()
-        let res = http.call_req(http.TestReq.post("/dev/g/tidewrights/payments").header("Cookie", "og_session=${token}").header("Content-Type", "application/x-www-form-urlencoded").body_text("part=checkout&url_template=http%3A%2F%2Fpay.example.com%2Fbuy"))
+        let res = http.call_req(http.TestReq.post("/dev/g/factorio/payments").header("Cookie", "og_session=${token}").header("Content-Type", "application/x-www-form-urlencoded").body_text("part=checkout&url_template=http%3A%2F%2Fpay.example.com%2Fbuy"))
         assert res.status == 422
         assert (res.body_text() ?? "").contains("Template must be https and include {intent_id}.")
         assert Backend.dev_games(token)?[0].checkout_url_template == before
@@ -415,23 +415,23 @@ test "redeem keys: generate, list masked, revoke" {
         let r = http.call(.Post, "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "email=dev%40example.com&password=developerpass")
         let token: str = http.Cookie.get(r.header("Set-Cookie") ?? "", "og_session") ?? ""
         let h: str = "Cookie: og_session=${token}\r\nContent-Type: application/x-www-form-urlencoded\r\n"
-        let bad = http.call(.Post, "/dev/g/tidewrights/keys", h, "label=X&count=0")
+        let bad = http.call(.Post, "/dev/g/factorio/keys", h, "label=X&count=0")
         assert (bad.header("Location") ?? "").contains("dialog=batch")
         assert (bad.header("Location") ?? "").contains("ferr=")
-        let ok = http.call(.Post, "/dev/g/tidewrights/keys", h, "label=Press+list&count=5&expires=2027-01-31")
+        let ok = http.call(.Post, "/dev/g/factorio/keys", h, "label=Press+list&count=5&expires=2027-01-31")
         assert (ok.header("Location") ?? "").contains("ok=")
-        let batch: KeyBatch = Backend.dev_key_batches(token, "tidewrights")?[0].clone()
+        let batch: KeyBatch = Backend.dev_key_batches(token, "factorio")?[0].clone()
         assert batch.count == 5
-        let page: str = http.call_req(http.TestReq.get("/dev/g/tidewrights/keys?batch=${batch.id}").header("Cookie", "og_session=${token}")).body_text() ?? ""
+        let page: str = http.call_req(http.TestReq.get("/dev/g/factorio/keys?batch=${batch.id}").header("Cookie", "og_session=${token}")).body_text() ?? ""
         assert page.contains("Press list")
-        for code in Backend.dev_export_keys(token, "tidewrights", batch.id)? {
+        for code in Backend.dev_export_keys(token, "factorio", batch.id)? {
             assert !page.contains(code)
         }
         for d in ["batch", "export&id=${batch.id}", "revoke&id=${batch.id}"] {
-            assert http.call(.Get, "/dev/g/tidewrights/keys?dialog=${d}", h).status == 200
+            assert http.call(.Get, "/dev/g/factorio/keys?dialog=${d}", h).status == 200
         }
-        let gone = http.call(.Post, "/dev/g/tidewrights/keys/revoke", h, "batch=${batch.id}&confirm=1")
+        let gone = http.call(.Post, "/dev/g/factorio/keys/revoke", h, "batch=${batch.id}&confirm=1")
         assert (gone.header("Location") ?? "").contains("ok=")
-        assert Backend.dev_key_batches(token, "tidewrights")?[0].revoked
+        assert Backend.dev_key_batches(token, "factorio")?[0].revoked
     }
 }

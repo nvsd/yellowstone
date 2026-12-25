@@ -352,15 +352,15 @@ test "builds: the mock never lets a build be published, by page or by post" {
         let r = http.call(.Post, "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "email=dev%40example.com&password=developerpass")
         let token: str = http.Cookie.get(r.header("Set-Cookie") ?? "", "og_session") ?? ""
         let h: str = "Cookie: og_session=${token}\r\nContent-Type: application/x-www-form-urlencoded\r\n"
-        let p = http.call(.Post, "/dev/g/tidewrights/builds/publish", h, "channel=nightly&version=1.2.0-n.412&changelog=x")
+        let p = http.call(.Post, "/dev/g/factorio/builds/publish", h, "channel=nightly&version=1.2.0-n.412&changelog=x")
         assert (p.header("Location") ?? "").contains("err=")
-        let promote = http.call(.Post, "/dev/g/tidewrights/builds/publish", h, "channel=main&from=beta&version=1.2.0-beta.2&changelog=x")
+        let promote = http.call(.Post, "/dev/g/factorio/builds/publish", h, "channel=main&from=beta&version=1.2.0-beta.2&changelog=x")
         assert (promote.header("Location") ?? "").contains("err=")
-        for b in Backend.dev_builds(token, "tidewrights")? {
+        for b in Backend.dev_builds(token, "factorio")? {
             if b.channel == "nightly" { assert !b.published }
         }
-        assert http.call(.Get, "/dev/g/tidewrights/builds?channel=nightly&build=1.2.0-n.411", h).status == 200
-        assert http.call(.Get, "/dev/g/tidewrights/builds?channel=beta&dialog=promote", h).status == 200
-        assert http.call(.Get, "/dev/g/tidewrights/builds?dialog=channel", h).status == 200
+        assert http.call(.Get, "/dev/g/factorio/builds?channel=nightly&build=1.2.0-n.411", h).status == 200
+        assert http.call(.Get, "/dev/g/factorio/builds?channel=beta&dialog=promote", h).status == 200
+        assert http.call(.Get, "/dev/g/factorio/builds?dialog=channel", h).status == 200
     }
 }

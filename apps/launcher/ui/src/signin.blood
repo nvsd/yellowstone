@@ -83,7 +83,7 @@ pub fn draw_redeem(s: State, t: Tok, mut v: ui.View<Msg>) {
                 v.col("done", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
                     tray_head(mut v, "KEY ACCEPTED", t.ok, s.redeem_key, t)
                     v.row("game", ui.Box { gap: 12.0, align: .Center, style: v.style(card_style(t)) }) { mut v =>
-                        tile(mut v, "tile", s.redeem_game, 44.0)
+                        game_tile(mut v, "tile", g, s.redeem_game, 44.0)
                         v.col("info", ui.Box { gap: 2.0 }) { mut v =>
                             txt(mut v, "title", g.title, 16.0, ui.FACE_MEDIUM, t.text)
                             txt(mut v, "dev", "${g.developer} · ${if g.drm_free { "DRM-free" } else { "Platform licence" }}", 13.0, ui.FACE_REGULAR, t.text2)

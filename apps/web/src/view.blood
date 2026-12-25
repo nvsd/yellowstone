@@ -58,8 +58,28 @@ pub fn css_hex(s: str) -> str {
     s.clone()
 }
 
+/// True when `url` is an https address that can sit unquoted inside a CSS `url()`.
+pub fn css_url_ok(url: str) -> bool {
+    if !url.starts_with("https://") || url.len() < 12 || url.len() > 400 { return false }
+    for i in 0..url.len() {
+        let b: u8 = url.byte(i)
+        let ok: bool = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '-' || b == '.' || b == '_' || b == '~' || b == '/' || b == ':' || b == '%' || b == '?' || b == '=' || b == '+' || b == ',' || b == '@' || b == '&'
+        if !ok { return false }
+    }
+    true
+}
+
+/// A `style` value that shows the image at `url` over the game's two colours. The colours
+/// stay visible while the image loads and when it cannot be loaded or is not a safe address.
+pub fn image_style(url: str, g: Game, angle: u64) -> str {
+    let base: str = "linear-gradient(${angle}deg,${css_hex(g.art_from)},${css_hex(g.art_to)})"
+    if css_url_ok(url) { return "background:url(${url.replace("&", "&amp;")}) center/cover no-repeat,${base}" }
+    "background:radial-gradient(circle at 78% 18%,rgba(255,255,255,.34),transparent 42%),${base}"
+}
+
+/// The game's cover: the first image of its listing, or its colours when it has none.
 pub fn art_style(g: Game) -> str {
-    "background:radial-gradient(circle at 78% 18%,rgba(255,255,255,.34),transparent 42%),linear-gradient(150deg,${css_hex(g.art_from)},${css_hex(g.art_to)})"
+    image_style(if g.media.len() > 0 { g.media[0] } else { "" }, g, 150)
 }
 
 pub fn os_label(os: str) -> str {
@@ -94,7 +114,7 @@ pub fn html(status: u16, move body: str) -> http.Response {
         .with_header("X-Content-Type-Options", "nosniff")
         .with_header("X-Frame-Options", "DENY")
         .with_header("Referrer-Policy", "same-origin")
-        .with_header("Content-Security-Policy", "default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; form-action 'self' https:; base-uri 'none'; frame-ancestors 'none'")
+        .with_header("Content-Security-Policy", "default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; form-action 'self' https:; base-uri 'none'; frame-ancestors 'none'")
 }
 
 pub fn redirect(to: str) -> http.Response {
