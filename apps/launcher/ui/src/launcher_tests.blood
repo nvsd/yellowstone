@@ -13,7 +13,7 @@ test "navigation and the primary action change state" {
     let w = ui.Scene.open<Msg>(4096, 1280.0, 800.0)
     let sh = ui.FakeShell {}
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-    w.input_with(mut s, .Activate { id: ui.key("root").child("app").child("side").child("library") }, draw, on)
+    w.input_with(mut s, .Activate { id: ui.key("root").child("app").child("bar").child("nav").child("library") }, draw, on)
     assert s.page == .Library
     assert s.eng.games[3].state is .NotInstalled
     let cmds = on(mut s, Msg.Act(3), ui.Cmds.new<Msg>())
