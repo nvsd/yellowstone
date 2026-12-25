@@ -86,3 +86,55 @@ jobs:
           blood pkg fetch
           blood check --all-errors
           blood test -k og_engine --show-output
+
+  launcher-windows-package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood toolchain (pinned version and SHA-256)
+        shell: pwsh
+        run: |
+          $zip = "blood-0.0.22-windows-x86_64.zip"
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.22/$zip" -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne "52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff") { throw "Blood toolchain checksum mismatch: $hash" }
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\blood"
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\blood" -Recurse -Filter blood.exe | Select-Object -First 1
+          if (-not $exe) { throw "blood.exe not found in archive" }
+          Add-Content $env:GITHUB_PATH $exe.DirectoryName
+      - name: Vendor OpenSSL 3.5+ (linked statically into the launcher)
+        shell: pwsh
+        run: ./apps/launcher-engine/scripts/vendor-openssl-windows.ps1 *>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\openssl-used.txt"
+      - name: Build the launcher
+        shell: pwsh
+        working-directory: apps
+        run: |
+          blood pkg fetch
+          New-Item -ItemType Directory -Force dist\OpenGamesLauncher | Out-Null
+          blood build launcher.main --release -o dist\OpenGamesLauncher\OpenGamesLauncher.exe
+          if ($LASTEXITCODE -ne 0) { throw "blood build failed with exit code $LASTEXITCODE" }
+      - name: Assemble the package
+        shell: pwsh
+        working-directory: apps
+        run: |
+          $out = "dist\OpenGamesLauncher"
+          Copy-Item "$env:RUNNER_TEMP\openssl-used.txt" "$out\OPENSSL-VERSION.txt"
+          $lic = @("C:\Program Files\OpenSSL\license.txt", "C:\Program Files\OpenSSL\LICENSE.txt") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if ($lic) { Copy-Item $lic "$out\OPENSSL-LICENSE.txt" }
+          @(
+            "Open Games Launcher (development build)",
+            "Commit: $env:GITHUB_SHA",
+            "",
+            "Run OpenGamesLauncher.exe. OpenSSL is linked into the program, so no",
+            "OpenSSL install is needed. This build is unsigned; Windows may warn",
+            "before running it.",
+            "",
+            "OPENSSL-VERSION.txt records the OpenSSL version and file hash used."
+          ) | Set-Content "$out\README.txt"
+          Get-ChildItem $out | Select-Object Name, Length
+          (Get-FileHash "$out\OpenGamesLauncher.exe" -Algorithm SHA256).Hash.ToLower()
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenGamesLauncher-windows-x64
+          path: apps/dist/OpenGamesLauncher
+          if-no-files-found: error
