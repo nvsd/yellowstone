@@ -1,43 +1,6 @@
-/// Developer portal (`/dev`): listings, builds, publisher key, payments, redeem keys,
-/// webhook log and Discord configuration.
+/// Developer portal (`/dev`): routes, the shared page header and the games list. Each
+/// section has its own file: dev_listing, dev_builds, dev_key, dev_pay, dev_hooks.
 namespace og.web
-
-/// `12.99` or `12` as cents. `None` for anything else.
-pub fn parse_money(text: str) -> Option<u64> {
-    let t: str = text.trim()
-    if t.len() == 0 || t.len() > 9 { return .None }
-    let whole: u64 = 0
-    let frac: u64 = 0
-    let frac_digits: u64 = 0
-    let seen_dot: bool = false
-    for i in 0..t.len() {
-        let b: u8 = t.byte(i)
-        if b == '.' {
-            if seen_dot { return .None }
-            seen_dot = true
-        } else if b >= '0' && b <= '9' {
-            let digit: u64 = (b - '0').to_u64()
-            if seen_dot {
-                if frac_digits == 2 { return .None }
-                frac = frac * 10 + digit
-                frac_digits += 1
-            } else {
-                whole = whole * 10 + digit
-            }
-        } else {
-            return .None
-        }
-    }
-    if frac_digits == 1 { frac = frac * 10 }
-    .Some(whole * 100 + frac)
-}
-
-/// `1299` as `12.99`, for a form field.
-priv fn money_field(cents: u64) -> str {
-    let rem: u64 = cents % 100
-    let pad: str = if rem < 10 { "0" } else { "" }
-    "${cents / 100}.${pad}${rem}"
-}
 
 /// A Discord snowflake: 17 to 20 digits, or empty for "not set".
 pub fn valid_discord_id(id: str) -> bool {
@@ -50,10 +13,6 @@ pub fn valid_discord_id(id: str) -> bool {
     true
 }
 
-priv fn https_or_empty(url: str) -> bool {
-    url.len() == 0 || (url.starts_with("https://") && url.len() > 8)
-}
-
 /// Portal routes added after the first version. Their ids start at 200 so they never
 /// collide with the ids in `add_routes`.
 pub fn dev_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -62,6 +21,9 @@ pub fn dev_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/dev/g/{slug}/builds/changelog", 202)?
     b.add(.Post, "/dev/g/{slug}/key/check", 203)?
     b.add(.Post, "/dev/g/{slug}/payments/secret", 204)?
+    b.add(.Post, "/dev/g/{slug}/webhooks/redeliver", 205)?
+    b.add(.Post, "/dev/g/{slug}/discord/sync", 206)?
+    b.add(.Post, "/dev/g/{slug}/discord/test", 207)?
 }
 
 pub fn dev_dispatch(ctx: Ctx, req: http.Request, slug: str, id: u32) -> http.Response needs { Backend, DevApi } {
@@ -71,6 +33,9 @@ pub fn dev_dispatch(ctx: Ctx, req: http.Request, slug: str, id: u32) -> http.Res
         202 => dev_changelog_action(ctx, req, slug),
         203 => dev_key_check_action(ctx, req, slug),
         204 => dev_secret_action(ctx, req, slug),
+        205 => dev_redeliver_action(ctx, req, slug),
+        206 => dev_discord_sync_action(ctx, slug),
+        207 => dev_discord_test_action(ctx, slug),
         _ => error_page(ctx, 404, "That page does not exist."),
     }
 }
@@ -153,14 +118,6 @@ pub fn dev_header(p: DevPage, tail: str, title: str, intro: str, actions: str) -
 pub fn dev_frame(ctx: Ctx, req: http.Request, p: DevPage, tail: str, title: str, intro: str, actions: str, body: str, overlay: str) -> http.Response {
     let s: str = "<div class='dp-page'>${dev_header(p, tail, title, intro, actions)}${notice(req)}${body}</div>${overlay}"
     html(200, shell(ctx, "${title}: ${p.g.title}", "/dev", "", s))
-}
-
-/// The older page wrapper, for sections that have not moved to `dev_frame` yet.
-priv fn dev_shell(ctx: Ctx, req: http.Request, g: Game, tail: str, title: str, intro: str, body: str) -> http.Response needs { Backend, DevApi } {
-    let p: DevPage = dev_load(ctx, g.slug) catch {
-        ApiError { status, message } => return error_page(ctx, status, message)
-    }
-    dev_frame(ctx, req, p, tail, title, intro, "", body, "")
 }
 
 pub fn price_label(g: Game) -> str {
@@ -269,101 +226,6 @@ pub fn dev_create_action(ctx: Ctx, req: http.Request) -> http.Response needs { B
         ApiError { message, .. } => return redirect("/dev?dialog=new&title=${enc(title)}&slug=${enc(slug)}&ferr=${enc(message)}")
     }
     redirect_note("/dev/g/${enc(slug)}", "ok", "Draft created. Add details, then push a build.")
-}
-
-priv fn checked(on: bool) -> str {
-    if on { " checked" } else { "" }
-}
-
-priv fn join_lines(items: Vec<str>, sep: str) -> str {
-    let out: str = ""
-    for it in items {
-        if out.len() > 0 { out.push(sep) }
-        out.push(it)
-    }
-    out
-}
-
-/// Splits on `sep`, trims, and drops empty items; at most `max` are kept.
-priv fn split_list(text: str, sep: str, max: u64) -> Vec<str> {
-    let out: Vec<str> = []
-    for part in text.split(sep) {
-        let item: str = part.trim()
-        if item.len() > 0 && out.len() < max { out.push(item) }
-    }
-    out
-}
-
-/// `/dev/g/{slug}/webhooks`: the payment webhook delivery log.
-pub fn dev_webhooks_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
-    let here: str = "/dev/g/${enc(slug)}/webhooks"
-    if ctx.user is .None { return need_login(here) }
-    let g: Game = dev_game(ctx, slug) catch {
-        ApiError { status, message } => return error_page(ctx, status, message)
-    }
-    let log: Vec<WebhookDelivery> = Backend.dev_deliveries(ctx.token, slug) catch {
-        ApiError { status, message } => return error_page(ctx, status, message)
-    }
-    let s: str = "<section class='tray'><div class='tray__head'>${eyebrow("info", "Delivery log")}<span class='mono muted'>${log.len()}</span></div>"
-    if log.len() == 0 {
-        s.push("<div class='card og-empty'><p class='muted'>No webhook deliveries yet.</p></div>")
-    } else {
-        s.push("<div class='card card--flush'><div class='table-wrap'><table class='table'><thead><tr><th>Time</th><th>Event</th><th>Status</th><th>Result</th></tr></thead><tbody>")
-        for w in log {
-            let result: str = if w.status >= 200 && w.status < 300 { badge("active", "Accepted") } else { badge("failed", "Rejected") }
-            s.push("<tr><td class='mono'>${esc(w.at)}</td><td class='mono'>${esc(w.event)}</td><td class='num'>${w.status}</td><td>${result}</td></tr>")
-        }
-        s.push("</tbody></table></div></div>")
-    }
-    s.push("</section>")
-    dev_shell(ctx, req, g, "/webhooks", "Webhooks", "Payment confirmations your checkout sent to Open Games, newest last.", s)
-}
-
-/// `/dev/g/{slug}/discord`: server, owner role and release-notes webhook.
-pub fn dev_discord_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
-    let here: str = "/dev/g/${enc(slug)}/discord"
-    if ctx.user is .None { return need_login(here) }
-    let g: Game = dev_game(ctx, slug) catch {
-        ApiError { status, message } => return error_page(ctx, status, message)
-    }
-    let s: str = "<section class='tray og-narrow'><form class='card form' action='${here}' method='post'>"
-    s.push("<div class='form__row'><label class='label' for='server_id'>Discord server ID</label><input class='input input--mono' id='server_id' name='server_id' inputmode='numeric' pattern='[0-9]{17,20}' value='${esc(g.discord_server_id)}'></div>")
-    s.push("<div class='form__row'><label class='label' for='role_id'>Owner role ID</label><input class='input input--mono' id='role_id' name='role_id' inputmode='numeric' pattern='[0-9]{17,20}' value='${esc(g.discord_owner_role_id)}'><span class='help'>Players who own the game get this role when they sync.</span></div>")
-    s.push("<div class='form__row'><label class='label' for='release_webhook'>Release notes webhook URL</label><input class='input input--mono' id='release_webhook' name='release_webhook' type='url' value='${esc(g.discord_release_webhook)}' placeholder='https://discord.com/api/webhooks/...'><span class='help'>Changelogs are posted here when a build is published.</span></div>")
-    s.push("<div><button class='btn btn--primary' type='submit'>Save Discord settings</button></div></form></section>")
-    dev_shell(ctx, req, g, "/discord", "Discord", "Connect the game to your Discord server.", s)
-}
-
-pub fn dev_discord_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
-    let here: str = "/dev/g/${enc(slug)}/discord"
-    if ctx.user is .None { return need_login(here) }
-    let g: Game = dev_game(ctx, slug) catch {
-        ApiError { status, message } => return error_page(ctx, status, message)
-    }
-    let form: Vec<(str, str)> = form_of(req)
-    let server: str = field(form, "server_id").trim()
-    let role: str = field(form, "role_id").trim()
-    let hook: str = field(form, "release_webhook").trim()
-    if !valid_discord_id(server) || !valid_discord_id(role) {
-        return redirect_note(here, "err", "Discord IDs are 17 to 20 digits. Copy them with Developer Mode turned on in Discord.")
-    }
-    if !https_or_empty(hook) { return redirect_note(here, "err", "The webhook URL must start with https://.") }
-    g.discord_server_id = server
-    g.discord_owner_role_id = role
-    g.discord_release_webhook = hook
-    Backend.dev_save_game(ctx.token, g, false) catch {
-        ApiError { message, .. } => return redirect_note(here, "err", message)
-    }
-    redirect_note(here, "ok", "Discord settings saved.")
-}
-
-test "parse_money reads dollars and cents" {
-    assert (parse_money("12.99") ?? 0) == 1299
-    assert (parse_money("12") ?? 0) == 1200
-    assert (parse_money("0.5") ?? 0) == 50
-    assert parse_money("12.999").is_none()
-    assert parse_money("abc").is_none()
-    assert parse_money("").is_none()
 }
 
 test "discord ids are digits only" {

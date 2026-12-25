@@ -1,0 +1,32 @@
+namespace og_engine.open
+
+/// True when the address may be handed to the browser: https only, at most
+/// 2048 bytes, printable ASCII with no quotes, backslashes or spaces. The
+/// native side repeats this check.
+pub fn url_ok(url: str) -> bool {
+    let n = url.len()
+    if !url.starts_with("https://") || n <= 8u64 || n > 2048u64 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < n {
+        let b = url.byte(i)
+        if b <= 0x20u8 || b >= 0x7Fu8 {
+            return false
+        }
+        if b == 0x22u8 || b == 0x27u8 || b == 0x5Cu8 || b == 0x60u8 || b == 0x3Cu8 || b == 0x3Eu8 || b == 0x5Eu8 || b == 0x7Cu8 {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Opens an https page in the user's default browser. Returns false when the
+/// address is refused or the browser could not be started.
+pub fn open_url(url: str) -> bool needs { og_engine.native.Shell } {
+    if !url_ok(url) {
+        return false
+    }
+    og_engine.native.Shell.open_url(url) == 1
+}

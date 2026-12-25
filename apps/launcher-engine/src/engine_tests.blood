@@ -777,3 +777,20 @@ test "trust post-quantum crypto is linked where it is expected" {
         }
     }
 }
+
+test "open_url takes https pages only, in Blood and in C" {
+    provide { og_engine.native.Shell } {
+        let good = "https://pay.example/checkout?intent=abc-123&x=1"
+        assert og_engine.open.url_ok(good)
+        assert og_engine.native.Shell.url_ok(good) == 1
+        let tail = "a".repeat(2040u64)
+        let long = "https://a.example/${tail}"
+        let bad = ["http://pay.example/", "file:///etc/passwd", "https://", "", "calc.exe", "https://a.example/ b", "https://a.example/\"x", "https://a.example/\\x", "https://a.example/`x`", "https://a.example/a|b", long]
+        for u in bad {
+            assert !og_engine.open.url_ok(u)
+            assert og_engine.native.Shell.url_ok(u) != 1
+            assert og_engine.native.Shell.open_url(u) == 0
+            assert !og_engine.open.open_url(u)
+        }
+    }
+}

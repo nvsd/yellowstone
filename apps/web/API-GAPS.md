@@ -30,3 +30,27 @@ below. Each one is an assumption to confirm or change when the real server is wr
 - **Build signature status.** Assumed the server reports `signature: verified | invalid | unchecked` per build. The portal enables Publish only for `verified` with a clean scan.
 - **Reviews.** Assumed `{recommend: bool, body}`; the spec does not say whether there is a star rating.
 - **Device key registration** on login (X25519MLKEM768) is a launcher concern; the web client sends none.
+
+## Developer portal data with no endpoint yet (`DevApi`, `src/devapi.blood`)
+The portal design shows more than `Backend` carries. These calls are stand-ins served
+only by `DevApi.Mock`. With a real API the site provides `DevApi.Offline`, which answers
+501, and each screen says the data is not reported. Each needs an endpoint, or a field on
+an existing answer, before it can be real.
+
+| Screen | Call | What it carries |
+|---|---|---|
+| Games list | `summary`, `extras` | Entitlement counts, published or draft, builds waiting, key and webhook totals |
+| Builds | `channels`, `create_channel` | Channel list and new channels (optionally invite-only) |
+| Builds | `build_extras` | Chunk count, percent reused, per-file binfmt report, scan note and progress |
+| Builds | `save_changelog` | Edit the changelog of a live build |
+| Builds | promote | Assumed to be `publish` with `channel: main` and the version that is live on another channel |
+| Publisher key | `key_fingerprint`, `key_history` | Fingerprint preview before registering, and past keys with Active or Retired |
+| Payments | `rotate_secret` | Server-made signing secret, returned once; afterwards only its last four characters |
+| Payments | `set_pwyw` | Minimum and suggested amounts for pay what you want |
+| Redeem keys | `label_batch`, `batch_extras`, `batch_keys` | Batch label and expiry; per-key status with unused keys masked |
+| Webhooks | `deliveries`, `redeliver` | Bug report and release note deliveries, headers and bodies, and sending a failed one again |
+| Discord | `discord_status`, `discord_sync`, `discord_test_note` | Bot and role state, per-game owner role sync, a test release note |
+| Listing | `support_test` | Post a sample bug report to the support webhook |
+
+Also assumed: `GET /api/dev/games/{slug}/builds` lists newest first, and the listing's
+slug cannot change after it is created.

@@ -50,6 +50,11 @@ Mock accounts: `player@example.com` / `playerpass` and `dev@example.com` / `deve
 - `src/mock.blood`: `Backend.Mock`, the in-memory stand-in.
 - `src/view.blood`: escaping, formatting, the page shell.
 - `src/store.blood`, `account.blood`, `dev.blood`: the pages and form actions.
+- `src/dev.blood` and `dev_listing`, `dev_builds`, `dev_key`, `dev_pay`, `dev_hooks`: the
+  developer portal, one file per section, with `devui.blood` for shared pieces (dialog,
+  drawer, tray). `devapi.blood` is the `DevApi` service for portal data `Backend` does not
+  carry, with `DevApi.Mock` (`devmock.blood`) and `DevApi.Offline` for a real API.
+  `assets/dev.css` is the portal's stylesheet.
 - `src/site.blood`: routes, session cookie, the `Site` layer.
 - `assets/`: `tokens.css`, `icons.css`, `components.css` are copies of the design
   foundation; `site.css` is this app's layout.
@@ -70,3 +75,24 @@ Mock accounts: `player@example.com` / `playerpass` and `dev@example.com` / `deve
 - **Safety.** All dynamic text is escaped; colours and outbound links from the API are
   validated; form posts from another origin are refused; the session cookie is `HttpOnly`
   and `SameSite=Lax`; pages send a strict Content-Security-Policy with no scripts.
+
+## Developer portal
+
+Every game page has the same header: back to all games, a game picker, the slug, its
+status, and a row of sections (there is no side menu). Dialogs and drawers are part of
+the page the server sends when the query string asks (`?dialog=`, `?build=`, `?batch=`,
+`?delivery=`), and closing one is a link, so the portal works with JavaScript off.
+
+Rules the portal keeps, each with a test:
+
+- Publish and Promote are disabled unless the server reports the manifest signature as
+  `verified` and the scan as `clean`, and the action checks again before calling the API.
+- Only public keys are accepted. A paste that looks like a private key is refused and
+  not echoed back.
+- The webhook signing secret is shown once, in the response to its rotation, then only
+  its last four characters. Unused redeem keys are masked outside an export. A saved
+  Discord webhook address is never printed whole.
+- A refused form comes back as posted with the reason on the field, and nothing is saved.
+
+With a real API (`OG_API_URL`) the portal uses `DevApi.Offline`: the parts the server
+does not define yet show "not reported" instead of sample data. See `API-GAPS.md`.
