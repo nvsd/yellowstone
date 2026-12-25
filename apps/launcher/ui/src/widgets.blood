@@ -123,7 +123,10 @@ pub fn art(mut v: ui.View<Msg>, key: str, img: ui.ImageId, aspect: f32, ix: u64,
         let iw: f32 = if est_w > h * aspect { est_w } else { h * aspect }
         let st = v.style(ui.Style { gradient: .Some(tile_gradient(ix)), radius: if h < 36.0 { 6.0 } else { 9.0 }, clip_children: true })
         v.stack(key, ui.Box { w, h: .Fixed(h), style: st }) { mut v =>
-            v.image("img", ui.Size { w: iw, h: iw / aspect }, img)
+            // Centre the picture so any overflow is cropped evenly on both sides.
+            v.row("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+                v.image("img", ui.Size { w: iw, h: iw / aspect }, img)
+            }
         }
     }
 }
@@ -298,6 +301,19 @@ pub fn default_library_path() -> str needs { std.sys.Env } {
     if home.len() == 0 { return "og-library" }
     if std.os.target() is .MacOs { return "${home}/Library/Application Support/OpenGames/library" }
     "${home}/.local/share/OpenGames/library"
+}
+
+/// Where downloaded cover art is cached: the per-user cache folder. Falls back to `og-art`
+/// beside the launcher only when the system gives no home folder.
+pub fn default_art_dir() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        let base = std.sys.Env.var("LOCALAPPDATA") ?? ""
+        return if base.len() > 0 { "${base}\\OpenGames\\art" } else { "og-art" }
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.len() == 0 { return "og-art" }
+    if std.os.target() is .MacOs { return "${home}/Library/Caches/OpenGames/art" }
+    "${home}/.cache/OpenGames/art"
 }
 
 /// The default install folder as shown before the real one is known (sample data, tests).
