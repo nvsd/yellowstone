@@ -28,4 +28,13 @@ shareable extern service Http {
         @ptr mut status: [u32],
         mut location: [u8],
     ) -> i64 = "og_http_get"
+
+    fn post(
+        url: [u8],
+        token: [u8],
+        body: [u8],
+        mut out: [u8],
+        @ptr mut status: [u32],
+        mut location: [u8],
+    ) -> i64 = "og_http_post"
 }
