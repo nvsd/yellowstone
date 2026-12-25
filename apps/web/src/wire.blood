@@ -1,0 +1,111 @@
+/// JSON bodies exchanged with the Open Games server (section 3 of the spec).
+///
+/// The spec names the endpoints but not their bodies, so every shape here is an
+/// ASSUMPTION that `Backend.Remote` (client) and `MockApi` (contract server) share.
+/// `apps/web/API-GAPS.md` lists each assumption for the server's authors to confirm.
+namespace og.web
+
+@derive(std.Json)
+pub struct ErrorRes {
+    pub message: str
+}
+
+@derive(std.Json)
+pub struct LoginReq {
+    pub email: str
+    pub password: str
+}
+
+@derive(std.Json)
+pub struct RegisterReq {
+    pub email: str
+    pub password: str
+    pub display_name: str
+}
+
+@derive(std.Json)
+pub struct SessionRes {
+    pub token: str
+}
+
+@derive(std.Json)
+pub struct SlugReq {
+    pub slug: str
+}
+
+@derive(std.Json)
+pub struct RedeemReq {
+    pub key: str
+}
+
+@derive(std.Json)
+pub struct ReviewReq {
+    pub recommend: bool
+    pub body: str
+}
+
+/// `GET /api/games/{slug}`: the listing with its changelogs.
+@derive(std.Json)
+pub struct GameDetailRes {
+    pub game: Game
+    pub changelogs: Vec<Changelog>
+}
+
+@derive(std.Json)
+pub struct UrlRes {
+    pub url: str
+}
+
+@derive(std.Json)
+pub struct MessageRes {
+    pub message: str
+}
+
+/// `POST /api/games`: create (`create: true`) or update a listing.
+@derive(std.Json)
+pub struct SaveGameReq {
+    pub game: Game
+    pub create: bool
+}
+
+/// `POST /api/dev/games/{slug}/keys`. `action` is `set_publisher_key`, `list_batches`,
+/// `create_batch`, `export_batch` or `revoke_batch`.
+@derive(std.Json)
+pub struct KeysReq {
+    pub action: str
+    pub public_key: str
+    pub count: u64
+    pub batch: u64
+}
+
+@derive(std.Json)
+pub struct KeysRes {
+    pub batches: Vec<KeyBatch>
+    pub keys: Vec<str>
+}
+
+/// `POST /api/dev/games/{slug}/webhooks`. `action` is `configure` or `deliveries`.
+@derive(std.Json)
+pub struct WebhooksReq {
+    pub action: str
+    pub url_template: str
+    pub secret: str
+}
+
+@derive(std.Json)
+pub struct WebhooksRes {
+    pub deliveries: Vec<WebhookDelivery>
+}
+
+@derive(std.Json)
+pub struct PublishReq {
+    pub channel: str
+    pub version: str
+    pub changelog: str
+}
+
+@derive(std.Json)
+pub struct SettleReq {
+    pub id: str
+    pub paid: bool
+}
