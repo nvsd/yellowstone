@@ -139,7 +139,7 @@ pub fn build_drawer(g: Game, builds: Vec<Build>, extras: Vec<BuildExtra>, b: Bui
             let t: str = "<div class='card card--flush'><div class='table-wrap'><table class='table'><thead><tr><th>File</th><th>Format</th><th>Arch</th><th>OS</th><th>Exec</th></tr></thead><tbody>"
             for r in e.exes {
                 let tick: str = if r.executable { "<span class='i i-check' role='img' aria-label='Executable'></span>" } else { "" }
-                t.push("<tr><td class='mono dp-break'>${esc(r.path)}</td><td class='mono dp-nowrap'>${esc(r.format)}</td><td class='mono dp-nowrap'>${esc(r.arch)}</td><td>${os_label(r.os)}</td><td>${tick}</td></tr>")
+                t.push("<tr><td class='mono dp-break dp-file'>${esc(r.path)}</td><td class='mono dp-nowrap'>${esc(r.format)}</td><td class='mono dp-nowrap'>${esc(r.arch)}</td><td>${os_label(r.os)}</td><td>${tick}</td></tr>")
             }
             t.push("</tbody></table></div></div>")
             s.push(dp_tray("Executable report", "violet", "<span class='mono muted dp-sm'>binfmt</span>", t, "<div class='tray__foot'><span class='t-small muted'>OS support on the store page comes from this report. Marked files get 0755 on macOS and Linux.</span></div>"))

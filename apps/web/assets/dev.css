@@ -153,3 +153,4 @@
 span.btn[aria-disabled]{cursor:not-allowed}
 .dp-mb{margin-bottom:14px}
 .dp-actions:empty{display:none}
+.dp-file{min-width:150px}
