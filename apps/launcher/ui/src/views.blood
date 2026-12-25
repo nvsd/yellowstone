@@ -171,15 +171,26 @@ priv fn active_card(mut v: ui.View<Msg>, i: u64, g: Game, e: Engine, w: f32, t: 
             button(mut v, "cancel", "Cancel", secondary_style(t), .Fixed(96.0), 36.0, Msg.Cancel(i))
         }
         progress(mut v, "bar", g.progress, inner, !g.paused, t)
-        let four = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
-        v.grid("facts", ui.Box { gap: 12.0 }, four) { mut v =>
+        let five = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
+        v.grid("facts", ui.Box { gap: 12.0 }, five) { mut v =>
             fact(mut v, "chunks", "Chunks fetched", "${g.chunks_done} / ${g.chunks_total}", t)
             fact(mut v, "bytes", "Downloaded", "${size_text(done)} / ${size_text(g.size_mb)}", t)
             fact(mut v, "reused", "Reused from disk", size_text(g.reused_mb), t)
             fact(mut v, "speed", "Speed", if g.paused { "paused" } else { speed_text(e.speed_kbps) }, t)
+            fact(mut v, "eta", "Time left", eta_text(e, g), t)
         }
         if !g.paused { sparkline(mut v, "line", inner, e.speed_kbps, t) }
     }
+}
+
+/// Time left for the active download, from the engine's queue item when it has a speed.
+priv fn eta_text(e: Engine, g: Game) -> str {
+    if og_engine.queue.index_of(e.q, g.slug) is .Some(k) {
+        if og_engine.queue.eta_secs(e.q.items[k]) is .Some(secs) {
+            return if secs >= 3600 { "${secs / 3600} h ${(secs % 3600) / 60} min" } else if secs >= 60 { "${secs / 60} min" } else { "${secs} s" }
+        }
+    }
+    "unknown"
 }
 
 priv fn fact(mut v: ui.View<Msg>, key: str, label: str, value: str, t: Tok) {
@@ -244,19 +255,19 @@ pub fn draw_downloads(s: State, t: Tok, mut v: ui.View<Msg>) {
                 }
             }
             let bad: u64 = 0
-            for g in e.games { if g.sig_failed { bad += 1 } }
+            for g in e.games { if g.sig_failed || (g.owned && g.state is .Corrupted) { bad += 1 } }
             if bad > 0 {
                 v.col("attention", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
                     tray_head(mut v, "NEEDS ATTENTION", t.danger, "", t)
                     for i in 0..e.games.len() {
-                        if e.games[i].sig_failed {
+                        if e.games[i].sig_failed || (e.games[i].owned && e.games[i].state is .Corrupted) {
                             v.row_ix(i, ui.Box { gap: 10.0, align: .Center, style: v.style(row_style(t)) }) { mut v =>
                                 dot(mut v, "dot", 8.0, t.danger)
                                 v.col("c", ui.Box { gap: 2.0 }) { mut v =>
                                     txt(mut v, "t", e.games[i].title, 14.0, ui.FACE_MEDIUM, t.text)
-                                    txt(mut v, "d", "The build's signature could not be verified. Nothing was written to disk.", 13.0, ui.FACE_REGULAR, t.text2)
+                                    txt(mut v, "d", if e.games[i].sig_failed { "The build's signature could not be verified. Nothing was written to disk." } else { "Some files failed their check. Repair downloads only the damaged parts." }, 13.0, ui.FACE_REGULAR, t.text2)
                                 }
-                                button(mut v, "retry", "Try again", secondary_style(t), .Hug, 28.0, Msg.Act(i))
+                                button(mut v, "retry", if e.games[i].sig_failed { "Try again" } else { "Repair" }, secondary_style(t), .Hug, 28.0, Msg.Act(i))
                             }
                         }
                     }
@@ -321,6 +332,7 @@ priv fn shortcut(mut v: ui.View<Msg>, key: str, cap: str, label: str, t: Tok) {
 
 pub fn draw_settings(s: State, t: Tok, mut v: ui.View<Msg>) {
     let e = s.eng
+    v.col("narrow", ui.Box { max_w: 760.0, gap: 24.0 }) { mut v =>
     txt(mut v, "title", "Settings", 20.0, ui.FACE_MEDIUM, t.text)
     v.col("account", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
         tray_head(mut v, "ACCOUNT", t.ok, "", t)
@@ -366,5 +378,6 @@ pub fn draw_settings(s: State, t: Tok, mut v: ui.View<Msg>) {
             shortcut(mut v, "s4", "Enter", "Activate the focused control", t)
             shortcut(mut v, "s5", "Esc", "Close the top layer or go back", t)
         }
+    }
     }
 }
