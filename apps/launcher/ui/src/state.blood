@@ -38,6 +38,8 @@ pub enum Msg {
     LogOut
     /// One step of the download worker (see worker.blood).
     Tick
+    /// Ask the server whether the open checkout has completed.
+    PollIntent
     LibTab(u64)
     Quit
     StoreTab(u64)
@@ -82,6 +84,10 @@ pub struct State {
     ticking: bool = false
     /// Last thing the download worker has to tell the user, empty for nothing.
     work_note: str = ""
+    /// The open checkout intent being polled: its id and game, empty id for none.
+    intent_id: str = ""
+    intent_game: u64 = 0
+    intent_polls: u64 = 0
     /// Why the catalog could not be loaded from the server, empty when it was.
     load_error: str = ""
     menu_game: u64 = 0
@@ -215,6 +221,7 @@ pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> 
         }
         .AccountMenu => s.account_open = true
         .Tick => {}
+        .PollIntent => {}
         // Signing out needs the engine's session; the stand-in only closes the menu.
         .LogOut => s.account_open = false
         .CloseLayer => {

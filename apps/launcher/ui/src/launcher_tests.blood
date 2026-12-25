@@ -338,3 +338,26 @@ test "download worker installs through the engine and refuses unverified builds"
         assert ok
     }
 }
+
+test "account answers: refusals, intents and checkout addresses" {
+    assert refusal_text(401, r#"{"message":"Wrong email or password."}"#) == "Wrong email or password."
+    assert refusal_text(401, "<html>") == "Sign in to continue."
+    assert refusal_text(500, "") == "The Open Games server refused the request (500)."
+    let it = decode_intent(r#"{"id":"int_42","slug":"saltwind","status":"pending","checkout_url":"https://pay.example/c/42"}"#)?
+    assert it.status == "pending" && id_ok(it.id) && checkout_url_ok(it.checkout_url)
+    // Only https checkout pages are opened, and intent ids cannot carry path tricks.
+    assert !checkout_url_ok("http://pay.example/c/42") && !checkout_url_ok("file:///etc/passwd") && !checkout_url_ok("javascript:alert(1)")
+    assert !id_ok("../auth/me") && !id_ok("a b") && !id_ok("")
+    assert (try { decode_intent("nope")?.id } catch { _ => "bad" }) == "bad"
+}
+
+test "without a server nothing is granted or sent" {
+    provide { og_engine.native.Http } {
+        let s = State.new()
+        s.auth_email = "a@example.com"
+        s.auth_pass = "correct horse battery"
+        let _ = on(mut s, Msg.AuthSubmit, ui.Cmds.new<Msg>())
+        assert s.auth_error == AUTH_NEEDS_SERVER
+        assert s.eng.server.len() == 0 && s.src.token.len() == 0
+    }
+}
