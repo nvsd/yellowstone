@@ -65,7 +65,7 @@ priv fn titlebar(s: State, t: Tok, mut v: ui.View<Msg>) {
         let field = v.style(ui.Style { bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), radius: 10.0, pad: ui.Insets.xy(10.0, 0.0) })
         v.row("search", ui.Box { w: .Fixed(420.0), h: .Fixed(36.0), gap: 8.0, align: .Center, style: field }) { mut v =>
             icon(mut v, "i", .Search, 16.0, t.text3)
-            let inner = v.style(ui.Style { color: .Some(t.text), bg: .Some(t.surface) })
+            let inner = v.style(ui.Style { color: .Some(if s.query.len() == 0 { t.text3 } else { t.text }), bg: .Some(t.surface) })
             v.field("q", "Search games", s.query, ui.FieldSpec { h: .Fixed(30.0), font: .Some(ui.Font.sized(14.0, ui.FACE_REGULAR)), style: inner }) { move value => Msg.Search { value: move value } }
             let kbd = v.style(ui.Style { bg: .Some(t.sunken), radius: 5.0, pad: ui.Insets.xy(6.0, 0.0) })
             v.row("kbd", ui.Box { w: .Hug, h: .Fixed(20.0), align: .Center, style: kbd }) { mut v =>

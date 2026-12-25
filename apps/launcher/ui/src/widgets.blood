@@ -75,9 +75,14 @@ pub fn state_badge(mut v: ui.View<Msg>, key: str, s: InstallState, t: Tok) {
     }
 }
 
-/// Button, height 36 (28 small, 44 extra large).
+/// Button, height 36 (28 small, 44 extra large). Built as a centred row so the label stays
+/// centred at any width.
 pub fn button(mut v: ui.View<Msg>, key: str, label: str, st: ui.Style, w: ui.Sizing, h: f32, move msg: Msg) {
-    v.button_box(key, label, w, .Fixed(h), v.style(st), move msg)
+    let label_st = ui.Style { font: ui.Font.sized(st.font.effective_pt(), ui.FACE_MEDIUM), color: st.color }
+    v.row(key, ui.Box { w, h: .Fixed(h), align: .Center, justify: .Center, style: v.style(st) }) { mut v =>
+        v.on_click(move msg)
+        v.text("label", label, v.style(label_st))
+    }
 }
 
 /// 32px square icon button.
@@ -127,16 +132,20 @@ pub fn segmented(mut v: ui.View<Msg>, key: str, labels: [str], active: u64, whic
     }
 }
 
-/// Progress bar, height 6, `p` in thousandths. The active download uses the hero gradient.
-pub fn progress(mut v: ui.View<Msg>, key: str, p: u64, hero: bool, t: Tok) {
+/// Progress bar, height 6, `p` in thousandths, `w` points wide. The active download uses the
+/// hero gradient.
+pub fn progress(mut v: ui.View<Msg>, key: str, p: u64, w: f32, hero: bool, t: Tok) {
     let track = v.style(ui.Style { bg: .Some(t.sunken), corners: .Capsule, clip_children: true })
-    v.row(key, ui.Box { h: .Fixed(6.0), style: track }) { mut v =>
-        let fill = if hero { ui.Style { gradient: .Some(ui.Gradient { from: t.hero_a, to: t.hero_c }), corners: .Capsule } } else { ui.Style { bg: .Some(t.inverse), corners: .Capsule } }
-        v.grid("g", ui.Box { h: .Fill }, [ui.GridTrack.Fr { n: p.to_f32() + 1.0 }, ui.GridTrack.Fr { n: 1001.0 - p.to_f32() }]) { mut v =>
-            v.rect("fill", ui.Box { h: .Fill, style: v.style(fill) })
-            v.rect("rest", ui.Box { h: .Fill })
-        }
+    let fill = if hero { ui.Style { gradient: .Some(ui.Gradient { from: t.hero_a, to: t.hero_c }), corners: .Capsule } } else { ui.Style { bg: .Some(t.inverse), corners: .Capsule } }
+    v.row(key, ui.Box { w: .Fixed(w), h: .Fixed(6.0), style: track }) { mut v =>
+        v.rect("fill", ui.Box { w: .Fixed(w * p.to_f32() / 1000.0), h: .Fixed(6.0), style: v.style(fill) })
+        v.spring_size()
     }
+}
+
+/// Width of the centred page column: the window minus the sidebar and page padding, at most 1120.
+pub fn content_w(mut v: ui.View<Msg>) -> f32 {
+    std.num.min<f32>(v.width() - 248.0 - 48.0, 1120.0)
 }
 
 /// Speed sparkline, height 48: a line in the info colour.
@@ -144,12 +153,12 @@ pub fn sparkline(mut v: ui.View<Msg>, key: str, w: f32, seed: u64, t: Tok) {
     let ink = t.info
     v.canvas(key, ui.Size { w, h: 48.0 }) { mut c, _ =>
         let st = ui.canvas.StrokeStyle { width: 1.5, ink, caps: ui.CAP_ROUND }
-        let n: u64 = 24
+        let n: u64 = 48
         let step = w / (n - 1).to_f32()
         let prev = 30.0
         for i in 1..n {
-            let wob = ((i * 7919 + seed * 31) % 17).to_f32()
-            let y = 12.0 + wob * 1.6
+            let wob = ((i * 7919 + seed * 31 + (i * i) * 13) % 23).to_f32()
+            let y = 8.0 + wob * 1.3
             c.line(ui.canvas.Pt.new((i - 1).to_f32() * step, prev), ui.canvas.Pt.new(i.to_f32() * step, y), st)
             prev = y
         }
