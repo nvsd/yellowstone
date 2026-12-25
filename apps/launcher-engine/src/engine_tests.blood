@@ -368,13 +368,22 @@ priv fn test_game_exe(root: str, drm_free: bool, exe: str) -> og_engine.launch.G
 priv fn launch_body(root: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process, og_engine.native.Ossl } fails { std.sys.IoError } {
     {
         // A tiny game that prints to both streams and exits with code 7.
-        let exe = if std.sys.host_is_windows() { "run.cmd" } else { "run.sh" }
-        let script = if std.sys.host_is_windows() { "@echo off\r\necho starting\r\necho bad thing 1>&2\r\nexit /b 7\r\n" } else { "#!/bin/sh\necho starting\necho bad thing >&2\nexit 7\n" }
-        og_engine.store.write_chunk(root, exe, 0u64, std.bytes.of_str(script), true)?
-        let ended = try { og_engine.launch.run(test_game_exe(root, true, exe), .None)? } catch {
-            og_engine.launch.LaunchError.Refused { .. } => { return false }
-            og_engine.launch.LaunchError.Spawn { .. } => { return false }
+        // On Windows a copy of cmd.exe plays the game, since games there are .exe files.
+        let win = std.sys.host_is_windows()
+        let exe = if win { "game.exe" } else { "run.sh" }
+        let g = test_game_exe(root, true, exe)
+        if win {
+            let comspec = std.sys.Env.var("ComSpec") ?? "C:\\Windows\\System32\\cmd.exe"
+            std.sys.Fs.write("${root}/game.exe", std.sys.Fs.read(comspec)?)?
+            g.args = ["/d", "/c", "echo starting& echo bad thing 1>&2& exit 7"]
+        } else {
+            og_engine.store.write_chunk(root, exe, 0u64, std.bytes.of_str("#!/bin/sh\necho starting\necho bad thing >&2\nexit 7\n"), true)?
         }
+        let ended = try { og_engine.launch.run(g, .None)? } catch {
+            og_engine.launch.LaunchError.Refused { why } => { dbg(why); return false }
+            og_engine.launch.LaunchError.Spawn { why } => { dbg(why); return false }
+        }
+        dbg(ended.exit_code)
         assert ended.exit_code == 7
         let .Some(r) = ended.crash else { return false }
         assert r.output_tail.contains("starting")

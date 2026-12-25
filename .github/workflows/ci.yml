@@ -75,4 +75,4 @@ jobs:
         run: |
           blood --version
           blood check --all-errors
-          blood test -k og_engine
+          blood test -k og_engine --show-output
