@@ -29,6 +29,7 @@ priv struct SharedStreamState {
     pub fps: u32 = 120u32
     pub video_codec: u8 = 2u8
     pub audio_codec: u8 = 1u8
+    pub full_range: bool = false
     pub bitrate_kbps: u32 = 60000u32
     pub fec_percent: u8 = 20u8
     pub current_game: str = "Desktop"
@@ -420,6 +421,13 @@ priv fn handle_client_connection(
             )
             let _ = geyser_host.native.HostHal.audio_start(if scfg.mute_host_audio { 1 } else { 0 })
             let enc_name = geyser_host.native.encoder_name()
+            let actual_codec_u32 = geyser_host.native.HostHal.video_actual_codec()
+            let actual_codec: u8 = if actual_codec_u32 >= 1u32 && actual_codec_u32 <= 3u32 {
+                actual_codec_u32.to_u8()
+            } else {
+                scfg.video_codec
+            }
+            let full_range = geyser_host.native.HostHal.video_is_full_range() != 0
             let udp_cipher = geyser_core.crypto.UdpCipher.new(conn.udp_key)
             let udp_key_b64 = udp_cipher.to_b64()
 
@@ -438,8 +446,9 @@ priv fn handle_client_connection(
                     st.width = aw[0]
                     st.height = ah[0]
                     st.fps = scfg.fps
-                    st.video_codec = scfg.video_codec
+                    st.video_codec = actual_codec
                     st.audio_codec = scfg.audio_codec
+                    st.full_range = full_range
                     st.bitrate_kbps = scfg.bitrate_kbps
                     st.fec_percent = scfg.fec_percent
                     st.frames_encoded = 0u64
@@ -449,10 +458,10 @@ priv fn handle_client_connection(
                     actual_width: aw[0]
                     actual_height: ah[0]
                     actual_fps: scfg.fps
-                    video_codec: scfg.video_codec
+                    video_codec: actual_codec
                     audio_codec: scfg.audio_codec
-                    full_range: true
-                    hdr_active: scfg.hdr
+                    full_range
+                    hdr_active: scfg.hdr && actual_codec == geyser_core.protocol.CODEC_HEVC_HDR10
                     sample_rate: geyser_core.audio.SAMPLE_RATE
                     audio_channels: geyser_core.audio.CHANNELS
                     media_port: cfg.media_port
@@ -601,8 +610,8 @@ priv fn media_streamer_loop(
     let next_frame_due_us: u64 = 0u64
 
     while running.load(std.sync.Ordering.Relaxed) {
-        let (active, sess_id, cli_ip, cli_port, udp_key, fps, codec, acodec, fec_pct) = shared_state.with { st =>
-            (st.active, st.session_id, st.client_ip, st.client_media_port, st.udp_key, st.fps, st.video_codec, st.audio_codec, st.fec_percent)
+        let (active, sess_id, cli_ip, cli_port, udp_key, fps, codec, acodec, full_range, fec_pct) = shared_state.with { st =>
+            (st.active, st.session_id, st.client_ip, st.client_media_port, st.udp_key, st.fps, st.video_codec, st.audio_codec, st.full_range, st.fec_percent)
         }
         if !active || cli_port == 0u16 {
             next_frame_due_us = 0u64
@@ -636,7 +645,7 @@ priv fn media_streamer_loop(
         )
         if enc_len > 0 {
             let ts = geyser_core.protocol.now_us()
-            let flags: u8 = geyser_core.protocol.FLAG_COLOR_FULL_RANGE
+            let flags: u8 = if full_range { geyser_core.protocol.FLAG_COLOR_FULL_RANGE } else { 0u8 }
             if is_key_out[0] != 0u32 {
                 flags = flags | geyser_core.protocol.FLAG_KEYFRAME
             }

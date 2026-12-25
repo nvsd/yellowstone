@@ -393,6 +393,14 @@ int32_t geyser_host_video_encoder_name(uint8_t *out, size_t cap) {
     return copy_cstr(g_enc_name, out, cap);
 }
 
+uint32_t geyser_host_video_actual_codec(void) {
+    return g_codec;
+}
+
+int32_t geyser_host_video_is_full_range(void) {
+    return 1;
+}
+
 int32_t geyser_host_video_encode_frame(uint8_t *out_buf, size_t out_cap,
                                        uint32_t *out_is_keyframe,
                                        uint32_t *out_capture_us,

@@ -39,6 +39,8 @@ void    geyser_host_video_stop(void);
 void    geyser_host_video_set_bitrate(uint32_t bitrate_kbps);
 void    geyser_host_video_force_keyframe(void);
 int32_t geyser_host_video_encoder_name(uint8_t *out, size_t cap);
+uint32_t geyser_host_video_actual_codec(void);
+int32_t geyser_host_video_is_full_range(void);
 
 // Captures and hardware-encodes one Annex-B frame into `out_buf` (capacity `out_cap`).
 // Returns encoded byte length (>0), 0 if no new frame yet, or <0 on fatal error.

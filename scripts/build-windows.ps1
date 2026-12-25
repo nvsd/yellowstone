@@ -26,15 +26,53 @@ if (-not (Get-Command blood -ErrorAction SilentlyContinue)) {
     exit 1
 }
 
+# Import MSVC / Windows SDK environment if not already running inside a VS Developer Prompt
+if (-not $env:LIB -or -not $env:INCLUDE) {
+    $VcVars = ""
+    $VsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path $VsWhere) {
+        $VsPath = & $VsWhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath 2>$null
+        if ($VsPath) {
+            $Cand = Join-Path $VsPath "VC\Auxiliary\Build\vcvars64.bat"
+            if (Test-Path $Cand) { $VcVars = $Cand }
+        }
+    }
+    if (-not $VcVars) {
+        $FallbackPaths = @(
+            "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat",
+            "C:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat",
+            "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat",
+            "C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Auxiliary\Build\vcvars64.bat",
+            "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+        )
+        foreach ($p in $FallbackPaths) {
+            if (Test-Path $p) { $VcVars = $p; break }
+        }
+    }
+    if ($VcVars) {
+        Write-Host "==> Importing MSVC / Windows SDK environment from $VcVars..." -ForegroundColor Cyan
+        cmd /c "`"$VcVars`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') {
+                Set-Item -Path "Env:$($matches[1])" -Value $matches[2]
+            }
+        }
+    }
+}
+
 Push-Location $Root
 try {
-    Write-Host "==> Checking & testing Blood core..." -ForegroundColor Cyan
+    Write-Host "==> Checking & testing Blood core + host encoder..." -ForegroundColor Cyan
     blood check
-    blood test geyser_core
+    if ($LASTEXITCODE -ne 0) { throw "blood check failed with exit code $LASTEXITCODE" }
+    blood test -k geyser_core
+    if ($LASTEXITCODE -ne 0) { throw "blood test geyser_core failed with exit code $LASTEXITCODE" }
+    blood test -k geyser_host
+    if ($LASTEXITCODE -ne 0) { throw "blood test geyser_host failed with exit code $LASTEXITCODE" }
 
     New-Item -ItemType Directory -Force -Path "dist\windows" | Out-Null
     Write-Host "==> Building native Windows geyser-host.exe (DXGI + Media Foundation + WASAPI + ViGEm)..." -ForegroundColor Cyan
     blood build geyser_host.main --release -o "dist\windows\geyser-host.exe"
+    if ($LASTEXITCODE -ne 0) { throw "blood build failed with exit code $LASTEXITCODE" }
 } finally {
     Pop-Location
 }

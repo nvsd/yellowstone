@@ -383,6 +383,7 @@ priv fn media_receiver_worker(
     let total_decode_us: u64 = 0u64
     let last_fb_us: u64 = geyser_core.protocol.now_us()
     let last_idr_req_us: u64 = 0u64
+    let last_loss_pct: f32 = 0.0f32
     let fb_seq: u32 = 100u32
     let start_us = geyser_core.protocol.now_us()
     let codec_label = if video_codec == geyser_core.protocol.CODEC_HEVC_HDR10 {
@@ -462,7 +463,7 @@ priv fn media_receiver_worker(
                                         (net_rtt_us.load(std.sync.Ordering.Relaxed).to_f64() / 1000.0).to_f32(),
                                         (dec_us_out[0].to_f64() / 1000.0).to_f32(),
                                         (abr.current_bitrate_kbps.to_f64() / 1000.0).to_f32(),
-                                        0.0f32,
+                                        last_loss_pct,
                                         reasm.fec_shards_recovered.to_u32(),
                                         reasm.frames_dropped,
                                         out_w[0],
@@ -511,6 +512,7 @@ priv fn media_receiver_worker(
             if (now - last_fb_us) >= 200000u64 {
                 last_fb_us = now
                 let fb = abr.step_feedback(now, dec_us_out[0])
+                last_loss_pct = (fb.loss_permille.to_f64() / 10.0).to_f32()
                 let fb_bytes = fb.encode_array()
                 let fhdr = geyser_core.protocol.MediaPacketHeader {
                     packet_type: geyser_core.protocol.PKT_TELEMETRY_FEEDBACK

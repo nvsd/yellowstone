@@ -49,6 +49,8 @@ shareable extern service HostHal {
     fn video_set_bitrate(bitrate_kbps: u32) = "geyser_host_video_set_bitrate"
     fn video_force_keyframe() = "geyser_host_video_force_keyframe"
     fn video_encoder_name(mut out: [u8]) -> i32 = "geyser_host_video_encoder_name"
+    fn video_actual_codec() -> u32 = "geyser_host_video_actual_codec"
+    fn video_is_full_range() -> i32 = "geyser_host_video_is_full_range"
 
     fn video_encode_frame(
         mut out_buf: [u8],

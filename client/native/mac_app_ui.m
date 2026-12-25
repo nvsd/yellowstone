@@ -314,9 +314,16 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
 
 - (void)flagsChanged:(NSEvent *)event {
     NSUInteger now = event.modifierFlags;
-    BOOL down = (now > _lastModFlags);
+    uint16_t kc = event.keyCode;
+    NSEventModifierFlags mask = 0;
+    if (kc == 0x37 || kc == 0x36) mask = NSEventModifierFlagCommand;
+    else if (kc == 0x38 || kc == 0x3C) mask = NSEventModifierFlagShift;
+    else if (kc == 0x3A || kc == 0x3D) mask = NSEventModifierFlagOption;
+    else if (kc == 0x3B || kc == 0x3E) mask = NSEventModifierFlagControl;
+    else if (kc == 0x39) mask = NSEventModifierFlagCapsLock;
+    BOOL down = (mask != 0) ? ((now & mask) != 0) : (now > _lastModFlags);
     _lastModFlags = now;
-    geyser_cli_input_push_internal(1, down ? 1 : 0, (uint32_t)event.keyCode, 0, 0);
+    geyser_cli_input_push_internal(1, down ? 1 : 0, (uint32_t)kc, 0, 0);
 }
 
 - (void)sendMouseMove:(NSEvent *)event {
