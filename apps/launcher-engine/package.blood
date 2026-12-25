@@ -16,9 +16,8 @@ Package {
         // OpenSSL is not wired into the macOS and Windows builds yet, so those
         // use a placeholder that refuses everything.
         macos: Link {
-            c_sources: ["native/og_crypto_none.c", "native/og_http.c"]
+            c_sources: ["native/og_crypto_none.c", "native/og_http_none.c"]
             c_flags: ["-O2"]
-            libs: ["curl"]
         }
         windows: Link {
             c_sources: ["native/og_crypto_none.c", "native/og_http_none.c"]

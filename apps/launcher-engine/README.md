@@ -25,7 +25,7 @@ Plain structs and free functions. The launcher UI polls `queue.Queue` each frame
 
 ## Still stand-ins or missing
 - `depot.blood`, `core.blood`, `pqcrypto.blood`, `pkg/depot`, `pkg/sdk` are not in this repository. `plan.Manifest` mirrors the expected depot types. The SignedManifest and EntitlementTicket byte layouts, the chunk id hash, and the DrmEnvelope format are unknown, so `trust.unwrap_drm_key` refuses.
-- HTTPS uses libcurl with certificate and host checks on, https only, no automatic redirects (`native/og_http.c`). Linux and macOS link the system libcurl; Windows builds a placeholder that fails every request. Concurrent downloads are not wired yet: `http.fetch_chunk` fetches one chunk per call and `api.free_slots` says how many may run.
+- HTTPS uses libcurl with certificate and host checks on, https only, no automatic redirects (`native/og_http.c`). Linux links the system libcurl; macOS and Windows build a placeholder that fails every request. Concurrent downloads are not wired yet: `http.fetch_chunk` fetches one chunk per call and `api.free_slots` says how many may run.
 - Gamepad and keyboard navigation live in the UI package.
 
 ## Test
