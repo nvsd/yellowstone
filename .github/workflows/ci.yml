@@ -12,7 +12,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install Blood toolchain
         run: |
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh | sh
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh -o install.sh
+          sh install.sh --version 0.0.22
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Check, test, and benchmark Blood workspace
         run: |
