@@ -47,8 +47,11 @@ pub fn auth_problem(s: State) -> str {
     if !s.auth_email.contains("@") { return "Enter the email address for your account." }
     if s.auth_pass.len() == 0 { return "Enter your password." }
     if s.auth_tab == 1 && s.auth_pass.len() < 12 { return "Use at least 12 characters for your password." }
-    "Signing in needs the server. Connect the engine to continue."
+    AUTH_NEEDS_SERVER
 }
+
+/// Shown when the form is valid but the launcher has no server to send it to.
+pub const AUTH_NEEDS_SERVER: str = "Signing in needs a server. Start the launcher with --server to continue."
 
 priv fn input_style(t: Tok, empty: bool, bad: bool) -> ui.Style {
     ui.Style { bg: .Some(t.surface), border_w: 1.0, border: .Some(if bad { t.danger } else { t.border_strong }), radius: 10.0, color: .Some(if empty { t.text3 } else { t.text }) }

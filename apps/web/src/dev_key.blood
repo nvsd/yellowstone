@@ -1,0 +1,188 @@
+/// Developer portal: the publisher key (`/dev/g/{slug}/key`).
+///
+/// Only public keys are ever accepted: a paste that looks like a private key is refused
+/// before anything is sent or stored. The web client does no cryptography. It reads the
+/// shape and length of the paste (`key_shape`); the fingerprint comes from the server.
+namespace og.web
+
+/// The line shown under the key field for each paste state.
+pub fn key_state_note(shape: KeyShape) -> str {
+    if shape.state == "private" { return "That looks like a private key. It was not sent or stored. Paste the public key that `og keys public` prints." }
+    if shape.state == "malformed" { return "That is not base64 or PEM text. Paste the output of `og keys public` unchanged." }
+    if shape.state == "wrong_algorithm" { return "That is not an ML-DSA-65 public key. Open Games verifies manifests with ML-DSA-65 only." }
+    if shape.state == "wrong_length" { return "Wrong length: ${shape.bytes} bytes. An ML-DSA-65 public key is 1952 bytes." }
+    if shape.state == "empty" { return "Paste the public key first." }
+    ""
+}
+
+priv fn active_row(history: Vec<PublisherKeyRow>) -> Option<PublisherKeyRow> {
+    for k in history {
+        if k.active { return .Some(k.clone()) }
+    }
+    .None
+}
+
+/// The page body. `pasted` and `error` refill the form after a failed check.
+pub fn key_body_html(g: Game, history: Vec<PublisherKeyRow>, history_ok: bool, pasted: str, error: str) -> str {
+    let here: str = "/dev/g/${enc(g.slug)}/key"
+    let has: bool = g.publisher_key.len() > 0
+    let s: str = "<div class='dp-grid dp-g2'><div class='dp-col'>"
+    if has {
+        let fp: str = "Fingerprint not reported by this API"
+        let rows: str = "${dp_kv_mono("Algorithm", "ML-DSA-65 (FIPS 204)")}${dp_kv_mono("Public key size", "1952 bytes")}"
+        if active_row(history) is .Some(k) {
+            fp = k.fingerprint.clone()
+            rows.push("${dp_kv_mono("Registered", "${k.registered} UTC")}${dp_kv_mono("Builds signed", dp_num(k.builds_signed))}")
+        }
+        let card: str = "<div class='card'><div class='dp-keyhead'><span class='tile tile--lg' style='background:var(--g7)'></span><div class='og-grow'><div class='t-title'>ML-DSA-65 public key</div><div class='mono muted t-small dp-break dp-all'>${esc(fp)}</div></div>${badge("active", "Active")}</div><dl class='dp-kv'>${rows}</dl></div>"
+        s.push(dp_tray("Current key", "ok", "", card, "<div class='tray__foot'><span class='t-small muted'>The private key never leaves your machine.</span></div>"))
+    } else {
+        s.push(dp_tray("Current key", "idle", "", dp_empty("No publisher key registered", "Builds cannot be verified or published until you register a key. Generate one with the CLI, then paste the public half below.", ""), ""))
+    }
+    let verb: str = if has { "Rotate key" } else { "Register key" }
+    let bad: str = if error.len() > 0 { " aria-invalid='true'" } else { "" }
+    let form: str = "<form class='tray' action='${here}/check' method='post'><div class='tray__head'>${eyebrow("warn", verb)}</div><div class='card'><div class='form'><div class='form__row'><label class='label' for='f-pk'>New public key</label><textarea class='textarea input--mono dp-sm' id='f-pk' name='public_key' rows='4' required spellcheck='false' placeholder='Paste base64 or PEM, 1952 bytes'${bad}>${esc(pasted)}</textarea>"
+    if error.len() > 0 {
+        form.push("<span class='help help--error'>${esc(error)}</span>")
+    } else {
+        form.push("<span class='help'>Only the public key. Never paste a private key here.</span>")
+    }
+    form.push("</div>${dp_banner("info", "Press Check key to see the fingerprint before anything is registered. Compare it with what the CLI printed.")}")
+    if has { form.push(dp_banner("warn", "After rotation, new pushes must be signed with the new key. Builds already published stay verifiable against the key that signed them.")) }
+    form.push("</div></div><div class='dp-foot2'><a class='btn' href='${here}'>Clear</a><button class='btn btn--primary' type='submit'>Check key</button></div></form>")
+    s.push(form)
+    s.push("</div><div class='dp-col'>")
+    let cli: str = "<div class='card'><div class='dp-steps'>${dp_code("1", "og keys generate --out publisher.key")}${dp_code("2", "og keys public publisher.key")}${dp_code("3", "og push ./build --game ${g.slug} --channel beta")}<div class='help'>Step 2 prints the public key to paste on the left.</div></div></div>"
+    s.push(dp_tray("Set up the CLI", "violet", "", cli, ""))
+    if !history_ok {
+        s.push(dp_tray("Key history", "idle", "", "<div class='card'><div class='dp-empty dp-empty--sm'>Key history is not reported by this API yet.</div></div>", ""))
+    } else if history.len() == 0 {
+        s.push(dp_tray("Key history", "idle", "", "<div class='card'><div class='dp-empty dp-empty--sm'>No keys yet.</div></div>", ""))
+    } else {
+        let t: str = "<div class='card card--flush'><div class='table-wrap'><table class='table'><thead><tr><th>Fingerprint</th><th>Registered</th><th>Status</th></tr></thead><tbody>"
+        for k in history {
+            let state: str = if k.active { badge("active", "Active") } else { badge("queued", "Retired") }
+            let short: str = if k.fingerprint.len() > 19 { "${k.fingerprint[0..19]}..." } else { k.fingerprint.clone() }
+            t.push("<tr><td class='mono dp-nowrap' title='${esc(k.fingerprint)}'>${esc(short)}</td><td class='mono dp-nowrap'>${esc(k.registered)}</td><td>${state}</td></tr>")
+        }
+        t.push("</tbody></table></div></div>")
+        s.push(dp_tray("Key history", "idle", "", t, ""))
+    }
+    s.push("</div></div>")
+    s
+}
+
+/// The confirm dialog shown after a key passes the shape check. `fingerprint` is empty
+/// when the API cannot preview one.
+pub fn key_confirm_dialog(g: Game, history: Vec<PublisherKeyRow>, pasted: str, fingerprint: str) -> str {
+    let here: str = "/dev/g/${enc(g.slug)}/key"
+    let has: bool = g.publisher_key.len() > 0
+    let body: str = if has {
+        "<p>New pushes must be signed with the new key from now on. This cannot be undone, but you can rotate again.</p>"
+    } else {
+        "<p>Check that the fingerprint matches what the CLI printed.</p>"
+    }
+    if fingerprint.len() > 0 {
+        body.push(dp_code(if has { "New" } else { "Fingerprint" }, fingerprint))
+    } else {
+        body.push(dp_banner("idle", "This API does not preview fingerprints. The key has the right shape (1952 bytes); compare the fingerprint after it is registered."))
+    }
+    if has {
+        if active_row(history) is .Some(k) { body.push("<div class='dp-gap'>${dp_code("Old", k.fingerprint)}</div>") }
+    }
+    let fields: str = "<input type='hidden' name='public_key' value='${esc(pasted)}'>"
+    dp_dialog(if has { "Rotate publisher key?" } else { "Register this key?" }, art_style(g), body, here, here, fields, if has { "Rotate key" } else { "Register key" })
+}
+
+priv fn key_view(ctx: Ctx, req: http.Request, slug: str, pasted: str, error: str, confirm: bool, status: u16) -> http.Response needs { Backend, DevApi } {
+    let p: DevPage = dev_load(ctx, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let history_ok: bool = true
+    let history: Vec<PublisherKeyRow> = try { DevApi.key_history(ctx.token, slug)? } catch {
+        ApiError { .. } => {
+            history_ok = false
+            []
+        }
+    }
+    let overlay: str = ""
+    if confirm {
+        let fp: str = try { DevApi.key_fingerprint(ctx.token, slug, pasted)? } catch { ApiError { .. } => "" }
+        overlay = key_confirm_dialog(p.g, history, pasted, fp)
+    }
+    let intro: str = "The ML-DSA-65 public key that verifies every manifest you push with <span class='mono'>og push</span>. Players' launchers reject builds that fail this check."
+    let s: str = "<div class='dp-page'>${dev_header(p, "/key", "Publisher key", intro, "")}${notice(req)}${key_body_html(p.g, history, history_ok, pasted, error)}</div>${overlay}"
+    html(status, shell(ctx, "Publisher key: ${p.g.title}", "/dev", "", s))
+}
+
+/// `/dev/g/{slug}/key`.
+pub fn dev_key_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
+    if ctx.user is .None { return need_login("/dev/g/${enc(slug)}/key") }
+    key_view(ctx, req, slug, "", "", false, 200)
+}
+
+/// `POST .../key/check`: reads the paste's shape. A good key comes back with the confirm
+/// dialog and its fingerprint; anything else comes back with the reason on the field.
+/// Nothing is registered here.
+pub fn dev_key_check_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
+    if ctx.user is .None { return need_login("/dev/g/${enc(slug)}/key") }
+    let pasted: str = field(form_of(req), "public_key").trim()
+    let shape: KeyShape = key_shape(pasted)
+    if shape.state == "private" { return key_view(ctx, req, slug, "", key_state_note(shape), false, 422) }
+    if shape.state != "parsed" { return key_view(ctx, req, slug, pasted, key_state_note(shape), false, 422) }
+    key_view(ctx, req, slug, pasted, "", true, 200)
+}
+
+/// `POST /dev/g/{slug}/key`: `POST /api/dev/games/{slug}/keys`, after the same shape check.
+pub fn dev_key_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
+    let here: str = "/dev/g/${enc(slug)}/key"
+    if ctx.user is .None { return need_login(here) }
+    let pasted: str = field(form_of(req), "public_key").trim()
+    let shape: KeyShape = key_shape(pasted)
+    if shape.state != "parsed" { return redirect_note(here, "err", key_state_note(shape)) }
+    let had: bool = try { dev_game(ctx, slug)?.publisher_key.len() > 0 } catch { ApiError { .. } => false }
+    DevApi.register_key(ctx.token, slug, pasted) catch {
+        ApiError { message, .. } => return redirect_note(here, "err", message)
+    }
+    redirect_note(here, "ok", if had { "Key rotated. The old key is retired." } else { "Publisher key registered." })
+}
+
+test "publisher key: a private key is refused and never echoed back" {
+    provide { Backend.Mock, DevApi.Mock, Site(SiteConfig { css: "" }) } {
+        let r = http.call(.Post, "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "email=dev%40example.com&password=developerpass")
+        let token: str = http.Cookie.get(r.header("Set-Cookie") ?? "", "og_session") ?? ""
+        let res = http.call_req(http.TestReq.post("/dev/g/tidewrights/key/check").header("Cookie", "og_session=${token}").header("Content-Type", "application/x-www-form-urlencoded").body_text("public_key=-----BEGIN+PRIVATE+KEY-----%0ASECRETSECRET%0A-----END+PRIVATE+KEY-----"))
+        assert res.status == 422
+        let html: str = res.body_text() ?? ""
+        assert html.contains("looks like a private key")
+        assert !html.contains("SECRETSECRET")
+        let direct = http.call(.Post, "/dev/g/tidewrights/key", "Cookie: og_session=${token}\r\nContent-Type: application/x-www-form-urlencoded\r\n", "public_key=-----BEGIN+PRIVATE+KEY-----%0ASECRETSECRET")
+        assert (direct.header("Location") ?? "").contains("err=")
+        assert Backend.dev_games(token)?[0].publisher_key.len() == 0
+    }
+}
+
+test "publisher key: check shows a fingerprint, then register and rotate keep history" {
+    provide { Backend.Mock, DevApi.Mock, Site(SiteConfig { css: "" }) } {
+        let r = http.call(.Post, "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "email=dev%40example.com&password=developerpass")
+        let token: str = http.Cookie.get(r.header("Set-Cookie") ?? "", "og_session") ?? ""
+        let key_a: str = "${std.text.repeat("A", 2603)}="
+        let key_b: str = "${std.text.repeat("B", 2603)}="
+        let check = http.call_req(http.TestReq.post("/dev/g/tidewrights/key/check").header("Cookie", "og_session=${token}").header("Content-Type", "application/x-www-form-urlencoded").body_text("public_key=${key_a}"))
+        assert check.status == 200
+        let html: str = check.body_text() ?? ""
+        assert html.contains("Register this key?")
+        assert html.contains(mock_fingerprint(key_a))
+        assert Backend.dev_games(token)?[0].publisher_key.len() == 0
+        let short = http.call_req(http.TestReq.post("/dev/g/tidewrights/key/check").header("Cookie", "og_session=${token}").header("Content-Type", "application/x-www-form-urlencoded").body_text("public_key=AAAAAAAA"))
+        assert short.status == 422
+        assert (short.body_text() ?? "").contains("Wrong length: 6 bytes")
+        DevApi.register_key(token, "tidewrights", key_a)?
+        DevApi.register_key(token, "tidewrights", key_b)?
+        let history = DevApi.key_history(token, "tidewrights")?
+        assert history.len() == 2
+        assert history[0].active
+        assert history[0].fingerprint == mock_fingerprint(key_b)
+        assert !history[1].active
+    }
+}
