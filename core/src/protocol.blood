@@ -290,7 +290,7 @@ pub fn MediaPacketHeader.decode(buf: [u8]) -> MediaPacketHeader fails { Error } 
     }
 }
 
-/// 28-byte telemetry feedback payload sent from macOS client -> Windows host over UDP.
+/// 24-byte telemetry feedback payload sent from macOS client -> Windows host over UDP.
 @derive(Copy, Eq)
 pub struct ClientFeedback {
     pub rtt_us: u32
@@ -300,13 +300,12 @@ pub struct ClientFeedback {
     pub fec_recovered: u16
     pub decode_us: u32
     pub requested_bitrate_kbps: u32
-    pub requested_fec_percent: u8 = 15u8
 }
 
-pub const CLIENT_FEEDBACK_SIZE: u64 = 28u64
+pub const CLIENT_FEEDBACK_SIZE: u64 = 24u64
 
-pub fn ClientFeedback.encode_array(f: ClientFeedback) -> [u8; 28] {
-    let out: [u8; 28] = [0u8; 28]
+pub fn ClientFeedback.encode_array(f: ClientFeedback) -> [u8; 24] {
+    let out: [u8; 24] = [0u8; 24]
     put_u32_be(mut out, 0u64, f.rtt_us)
     put_u32_be(mut out, 4u64, f.jitter_us)
     put_u32_be(mut out, 8u64, i32_to_bits(f.delay_gradient_us))
@@ -314,15 +313,13 @@ pub fn ClientFeedback.encode_array(f: ClientFeedback) -> [u8; 28] {
     put_u16_be(mut out, 14u64, f.fec_recovered)
     put_u32_be(mut out, 16u64, f.decode_us)
     put_u32_be(mut out, 20u64, f.requested_bitrate_kbps)
-    out[24] = f.requested_fec_percent
     out
 }
 
 pub fn ClientFeedback.decode(buf: [u8]) -> ClientFeedback fails { Error } {
-    if buf.len() < 24u64 {
+    if buf.len() < CLIENT_FEEDBACK_SIZE {
         fail Error.Protocol { msg: "client feedback payload truncated" }
     }
-    let req_fec: u8 = if buf.len() >= CLIENT_FEEDBACK_SIZE { buf[24] } else { 15u8 }
     ClientFeedback {
         rtt_us: get_u32_be(buf, 0u64)
         jitter_us: get_u32_be(buf, 4u64)
@@ -331,7 +328,6 @@ pub fn ClientFeedback.decode(buf: [u8]) -> ClientFeedback fails { Error } {
         fec_recovered: get_u16_be(buf, 14u64)
         decode_us: get_u32_be(buf, 16u64)
         requested_bitrate_kbps: get_u32_be(buf, 20u64)
-        requested_fec_percent: req_fec
     }
 }
 

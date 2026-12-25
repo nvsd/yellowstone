@@ -105,10 +105,6 @@ static id<MTLRenderPipelineState> g_pipeline_hdr = nil;
 static CVMetalTextureCacheRef g_tex_cache = NULL;
 static CAMetalLayer *__weak g_metal_layer = nil;
 static NSLock *g_metal_lock = nil;
-static NSLock *g_pending_lock = nil;
-static CVPixelBufferRef g_pending_pb = NULL;
-static CVDisplayLinkRef g_display_link = NULL;
-static _Atomic int32_t g_display_link_active = 0;
 
 // VideoToolbox decoder globals
 static VTDecompressionSessionRef g_vt_dec = NULL;
@@ -116,53 +112,11 @@ static CMVideoFormatDescriptionRef g_fmt_desc = NULL;
 static uint32_t g_dec_codec = 2; // 1=H264, 2=HEVC, 3=HEVC HDR10
 static _Atomic int32_t g_dec_hdr = 0;
 static _Atomic int32_t g_dec_sharpen = 1;
-static _Atomic int32_t g_dec_full_range = 0; // Matches Windows NVENC BT.709 16..235 default!
 static _Atomic uint64_t g_decoded_frames = 0;
 static _Atomic uint32_t g_present_w = 0;
 static _Atomic uint32_t g_present_h = 0;
 static uint32_t g_last_w = 0;
 static uint32_t g_last_h = 0;
-
-static void present_pixel_buffer_metal(CVPixelBufferRef pb);
-
-static CVReturn display_link_cb(CVDisplayLinkRef displayLink,
-                                const CVTimeStamp *inNow,
-                                const CVTimeStamp *inOutputTime,
-                                CVOptionFlags flagsIn,
-                                CVOptionFlags *flagsOut,
-                                void *displayLinkContext) {
-    (void)displayLink; (void)inNow; (void)inOutputTime; (void)flagsIn; (void)flagsOut; (void)displayLinkContext;
-    if (!g_pending_lock) return kCVReturnSuccess;
-    CVPixelBufferRef pb = NULL;
-    [g_pending_lock lock];
-    if (g_pending_pb) {
-        pb = g_pending_pb;
-        g_pending_pb = NULL;
-    }
-    [g_pending_lock unlock];
-    if (pb) {
-        present_pixel_buffer_metal(pb);
-        CVPixelBufferRelease(pb);
-    }
-    return kCVReturnSuccess;
-}
-
-static void stop_display_link(void) {
-    atomic_store_explicit(&g_display_link_active, 0, memory_order_release);
-    if (g_display_link) {
-        CVDisplayLinkStop(g_display_link);
-        CVDisplayLinkRelease(g_display_link);
-        g_display_link = NULL;
-    }
-    if (g_pending_lock) {
-        [g_pending_lock lock];
-        if (g_pending_pb) {
-            CVPixelBufferRelease(g_pending_pb);
-            g_pending_pb = NULL;
-        }
-        [g_pending_lock unlock];
-    }
-}
 
 void geyser_cli_metal_get_video_size(uint32_t *out_w, uint32_t *out_h) {
     if (out_w) *out_w = atomic_load(&g_present_w);
@@ -177,8 +131,6 @@ static NSData *g_pps = nil;
 // Attach CAMetalLayer from mac_app_ui.m
 void geyser_cli_metal_attach_layer(void *layer_ptr, int32_t hdr_enabled) {
     if (!g_metal_lock) g_metal_lock = [[NSLock alloc] init];
-    if (!g_pending_lock) g_pending_lock = [[NSLock alloc] init];
-    stop_display_link();
     [g_metal_lock lock];
     CAMetalLayer *layer = (__bridge CAMetalLayer *)layer_ptr;
     if (layer) {
@@ -209,7 +161,7 @@ void geyser_cli_metal_attach_layer(void *layer_ptr, int32_t hdr_enabled) {
         layer.device = g_mtl_device;
         layer.maximumDrawableCount = 2; // Double-buffered to eliminate multi-frame VSync input lag
         layer.presentsWithTransaction = NO;
-        layer.displaySyncEnabled = NO;  // CVDisplayLink paces presentation cleanly to 120Hz ProMotion VBlank!
+        layer.displaySyncEnabled = NO;  // WindowServer composites tear-free without stalling nextDrawable!
         if (hdr_enabled) {
             layer.pixelFormat = MTLPixelFormatRGBA16Float;
             layer.wantsExtendedDynamicRangeContent = YES;
@@ -226,18 +178,6 @@ void geyser_cli_metal_attach_layer(void *layer_ptr, int32_t hdr_enabled) {
         g_metal_layer = nil;
     }
     [g_metal_lock unlock];
-
-    if (layer) {
-        if (CVDisplayLinkCreateWithActiveCGDisplays(&g_display_link) == kCVReturnSuccess && g_display_link) {
-            CVDisplayLinkSetOutputCallback(g_display_link, display_link_cb, NULL);
-            if (CVDisplayLinkStart(g_display_link) == kCVReturnSuccess) {
-                atomic_store_explicit(&g_display_link_active, 1, memory_order_release);
-            } else {
-                CVDisplayLinkRelease(g_display_link);
-                g_display_link = NULL;
-            }
-        }
-    }
 }
 
 static void present_pixel_buffer_metal(CVPixelBufferRef pb) {
@@ -326,33 +266,14 @@ static void present_pixel_buffer_metal(CVPixelBufferRef pb) {
     }
     if (cvY) CFRelease(cvY);
     if (cvUV) CFRelease(cvUV);
-    CVMetalTextureCacheFlush(cache, 0);
     [g_metal_lock unlock];
 }
 
-@interface GeyserDecodeWaiter : NSObject
-@property (nonatomic, strong) dispatch_semaphore_t sem;
-@property (nonatomic, assign) CVPixelBufferRef pixelBuffer;
-@property (nonatomic, assign) OSStatus status;
-@end
-
-@implementation GeyserDecodeWaiter
-- (instancetype)init {
-    self = [super init];
-    if (self) {
-        _sem = dispatch_semaphore_create(0);
-        _pixelBuffer = NULL;
-        _status = noErr;
-    }
-    return self;
-}
-- (void)dealloc {
-    if (_pixelBuffer) {
-        CVPixelBufferRelease(_pixelBuffer);
-        _pixelBuffer = NULL;
-    }
-}
-@end
+typedef struct {
+    dispatch_semaphore_t sem;
+    CVPixelBufferRef pixelBuffer;
+    OSStatus status;
+} DecodeContext;
 
 static void vt_decode_callback(void *decompressionOutputRefCon,
                                void *sourceFrameRefCon,
@@ -366,13 +287,13 @@ static void vt_decode_callback(void *decompressionOutputRefCon,
     (void)presentationTimeStamp;
     (void)presentationDuration;
 
-    if (sourceFrameRefCon) {
-        GeyserDecodeWaiter *waiter = (__bridge_transfer GeyserDecodeWaiter *)sourceFrameRefCon;
-        waiter.status = status;
+    DecodeContext *ctx = (DecodeContext *)sourceFrameRefCon;
+    if (ctx) {
+        ctx->status = status;
         if (status == noErr && imageBuffer) {
-            waiter.pixelBuffer = (CVPixelBufferRef)CFRetain(imageBuffer);
+            ctx->pixelBuffer = (CVPixelBufferRef)CFRetain(imageBuffer);
         }
-        dispatch_semaphore_signal(waiter.sem);
+        dispatch_semaphore_signal(ctx->sem);
     }
 }
 
@@ -406,9 +327,7 @@ static int rebuild_vt_decoder_from_param_sets(void) {
     };
     OSType out_pixfmt = (g_dec_codec == 3)
         ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-        : (atomic_load(&g_dec_full_range)
-            ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
-            : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+        : kCVPixelFormatType_420YpCbCr8BiPlanarFullRange;
     NSDictionary *dst_attrs = @{
         (NSString *)kCVPixelBufferPixelFormatTypeKey: @(out_pixfmt),
         (NSString *)kCVPixelBufferMetalCompatibilityKey: @YES,
@@ -459,10 +378,6 @@ void geyser_cli_video_shutdown(void) {
 
 void geyser_cli_video_set_sharpening(int32_t enabled) {
     atomic_store(&g_dec_sharpen, enabled ? 1 : 0);
-}
-
-void geyser_cli_video_set_full_range(int32_t full_range) {
-    atomic_store(&g_dec_full_range, full_range ? 1 : 0);
 }
 
 uint64_t geyser_cli_video_decoded_frames(void) {
@@ -564,45 +479,33 @@ int32_t geyser_cli_video_decode_annexb(const uint8_t *annexb, size_t len,
     CFRelease(block);
     if (st != noErr || !sb) return -4;
 
-    GeyserDecodeWaiter *waiter = [[GeyserDecodeWaiter alloc] init];
-    void *retainedWaiter = (__bridge_retained void *)waiter;
+    DecodeContext ctx;
+    ctx.sem = dispatch_semaphore_create(0);
+    ctx.pixelBuffer = NULL;
+    ctx.status = noErr;
 
     VTDecodeInfoFlags out_flags = 0;
-    st = VTDecompressionSessionDecodeFrame(g_vt_dec, sb, 0, retainedWaiter, &out_flags);
+    st = VTDecompressionSessionDecodeFrame(g_vt_dec, sb, 0, &ctx, &out_flags);
     CFRelease(sb);
-    if (st != noErr) {
-        // Release callback's ownership since callback will not fire on synchronous error
-        GeyserDecodeWaiter *unused = (__bridge_transfer GeyserDecodeWaiter *)retainedWaiter;
-        (void)unused;
-        return -5;
-    }
+    if (st != noErr) return -5;
 
-    long timed_out = dispatch_semaphore_wait(waiter.sem, dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC));
+    dispatch_semaphore_wait(ctx.sem, dispatch_time(DISPATCH_TIME_NOW, 80 * NSEC_PER_MSEC));
     uint64_t t1 = cli_now_us();
 
-    if (timed_out != 0 || waiter.status != noErr || !waiter.pixelBuffer) {
+    if (ctx.status != noErr || !ctx.pixelBuffer) {
+        if (ctx.pixelBuffer) CVPixelBufferRelease(ctx.pixelBuffer);
         return -6;
     }
 
-    CVPixelBufferRef pb = (CVPixelBufferRef)CFRetain(waiter.pixelBuffer);
-    g_last_w = (uint32_t)CVPixelBufferGetWidth(pb);
-    g_last_h = (uint32_t)CVPixelBufferGetHeight(pb);
+    g_last_w = (uint32_t)CVPixelBufferGetWidth(ctx.pixelBuffer);
+    g_last_h = (uint32_t)CVPixelBufferGetHeight(ctx.pixelBuffer);
     if (out_width) *out_width = g_last_w;
     if (out_height) *out_height = g_last_h;
     if (out_decode_us) *out_decode_us = (uint32_t)(t1 - t0);
 
-    // Non-blocking freshness-first handoff to 120Hz CVDisplayLink (so UDP/audio receiver never stalls on Metal!)
-    if (atomic_load_explicit(&g_display_link_active, memory_order_acquire) && g_pending_lock) {
-        CVPixelBufferRef old_pb = NULL;
-        [g_pending_lock lock];
-        old_pb = g_pending_pb;
-        g_pending_pb = pb; // Transfers our retain to pending slot
-        [g_pending_lock unlock];
-        if (old_pb) CVPixelBufferRelease(old_pb);
-    } else {
-        present_pixel_buffer_metal(pb);
-        CVPixelBufferRelease(pb);
-    }
+    // Zero-copy Metal presentation onto CAMetalLayer
+    present_pixel_buffer_metal(ctx.pixelBuffer);
+    CVPixelBufferRelease(ctx.pixelBuffer);
     atomic_fetch_add(&g_decoded_frames, 1);
     return 0;
 }

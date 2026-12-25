@@ -258,8 +258,7 @@ pub fn run_stream_session(
     let host_media_addr = std.sys.SocketAddr.v4(host_ip, sinfo.media_port)
     let host_input_addr = std.sys.SocketAddr.v4(host_ip, sinfo.input_port)
 
-    // Initialize VideoToolbox hardware decoder (matching host BT.709 color range!) & CoreAudio HAL
-    geyser_client.native.ClientHal.video_set_full_range(if sinfo.full_range { 1 } else { 0 })
+    // Initialize VideoToolbox hardware decoder & CoreAudio HAL
     let vrc = geyser_client.native.ClientHal.video_init(
         sinfo.actual_width,
         sinfo.actual_height,
@@ -273,7 +272,7 @@ pub fn run_stream_session(
     defer geyser_client.native.ClientHal.video_shutdown()
 
     if gui_mode {
-        let _ = geyser_client.native.ClientHal.audio_init(25u32)
+        let _ = geyser_client.native.ClientHal.audio_init(20u32)
         geyser_client.native.ClientHal.input_start_gamepads()
         let title = "${conn.peer_name} — ${sinfo.actual_width}×${sinfo.actual_height} @ ${sinfo.actual_fps}Hz"
         geyser_client.native.ClientHal.ui_open_stream_window(
@@ -407,7 +406,6 @@ priv fn media_receiver_worker(
     geyser_client.native.ClientHal.elevate_thread(1)
 
     let reasm = geyser_core.media.FrameReassembler.new()
-    let audio_rx = geyser_core.audio.AudioFecReceiver.new()
     let min_br = if lock_bitrate { max_bitrate_kbps } else { 8000u32 }
     let abr = geyser_core.congestion.AbrController.new(min_br, max_bitrate_kbps, max_bitrate_kbps, base_fec)
     let pacer = geyser_core.congestion.FramePacer.new(target_fps)
@@ -468,14 +466,12 @@ priv fn media_receiver_worker(
             }
             if maybe_hdr is .Some(hdr) {
                 if hdr.session_id == session_id {
+                    abr.on_packet_received(hdr.seq, hdr.timestamp_us, now)
+
                     if hdr.packet_type == geyser_core.protocol.PKT_VIDEO_DATA
                         || hdr.packet_type == geyser_core.protocol.PKT_VIDEO_FEC
                     {
-                        // Track ABR sequence & delay gradient strictly on video packets (separate from audio seq space!)
-                        abr.on_packet_received(hdr.seq, hdr.timestamp_us, now)
-
-                        let next_af = reasm.push_shard(hdr, plain.view_of(), now)
-                        while next_af is .Some(af) {
+                        if reasm.push_shard(hdr, plain.view_of(), now) is .Some(af) {
                             if af.fec_recovered > 0u16 {
                                 abr.on_fec_recovered(af.fec_recovered.to_u64())
                             }
@@ -519,107 +515,71 @@ priv fn media_receiver_worker(
                                 if max_frames > 0u64 && decoded_count >= max_frames {
                                     break
                                 }
-                            } else if now - last_idr_req_us > 300000u64 {
+                            } else if now - last_idr_req_us > 150000u64 {
                                 last_idr_req_us = now
                                 send_idr_request(media_sock, host_media_addr, cipher, session_id, mut fb_seq, mut tx_fb)
                             }
-                            next_af = reasm.pop_ready(geyser_core.protocol.now_us())
-                        }
-                        if max_frames > 0u64 && decoded_count >= max_frames {
-                            break
                         }
                     } else if hdr.packet_type == geyser_core.protocol.PKT_AUDIO_DATA && gui_mode {
-                        if (hdr.flags & geyser_core.protocol.FLAG_AUDIO_ADPCM) != 0u8 {
-                            let ok = try {
+                        let ok = if (hdr.flags & geyser_core.protocol.FLAG_AUDIO_ADPCM) != 0u8 {
+                            try {
                                 geyser_core.audio.decode_stereo_adpcm(plain.view_of(), mut audio_pcm)?
                                 true
                             } catch {
                                 _ => false
                             }
-                            if ok && !audio_pcm.is_empty() {
-                                geyser_client.native.ClientHal.audio_push_i16(audio_pcm.view_of())
-                            }
                         } else {
-                            // Lossless PCM16 with 3+1 XOR FEC repair & strict chronological reordering!
-                            audio_rx.push_packet(
-                                hdr.frame_id,
-                                hdr.shard_index,
-                                hdr.data_shards,
-                                hdr.parity_shards,
-                                plain.view_of(),
-                                now,
-                                mut audio_pcm,
-                            )
-                            if !audio_pcm.is_empty() {
-                                geyser_client.native.ClientHal.audio_push_i16(audio_pcm.view_of())
+                            try {
+                                geyser_core.audio.decode_pcm16_le(plain.view_of(), mut audio_pcm)?
+                                true
+                            } catch {
+                                _ => false
                             }
+                        }
+                        if ok && !audio_pcm.is_empty() {
+                            geyser_client.native.ClientHal.audio_push_i16(audio_pcm.view_of())
                         }
                     }
                 }
             }
-        }
-
-        // Run periodic reorder-release, stale expiry, IDR recovery, and 200ms ABR feedback on every loop
-        let tick_now = geyser_core.protocol.now_us()
-        if !got.is_some() {
-            // Release any reorder-held frames once an older straggler exceeds REORDER_GRACE_US
-            let ready_af = reasm.pop_ready(tick_now)
-            while ready_af is .Some(af) {
-                let is_key = if (af.flags & geyser_core.protocol.FLAG_KEYFRAME) != 0u8 { 1 } else { 0 }
-                let drc = geyser_client.native.ClientHal.video_decode_annexb(
-                    af.data.view_of(),
-                    is_key,
-                    af.timestamp_us,
-                    mut dec_us_out,
-                    mut out_w,
-                    mut out_h,
-                )
-                if drc == 0 {
-                    pacer.on_present(geyser_core.protocol.now_us())
-                    decoded_count += 1u64
-                    total_decode_us += dec_us_out[0].to_u64()
+        } else {
+            // Periodic stale frame expiry, IDR recovery, and 200ms ABR feedback
+            let _ = reasm.expire_stale(now, 45000u64)
+            if reasm.needs_idr && (now - last_idr_req_us) > 150000u64 {
+                last_idr_req_us = now
+                send_idr_request(media_sock, host_media_addr, cipher, session_id, mut fb_seq, mut tx_fb)
+            }
+            if (now - last_fb_us) >= 200000u64 {
+                last_fb_us = now
+                let fb = abr.step_feedback(now, dec_us_out[0])
+                last_loss_pct = (fb.loss_permille.to_f64() / 10.0).to_f32()
+                let fb_bytes = fb.encode_array()
+                let fhdr = geyser_core.protocol.MediaPacketHeader {
+                    packet_type: geyser_core.protocol.PKT_TELEMETRY_FEEDBACK
+                    flags: 0u8
+                    session_id
+                    seq: fb_seq
+                    frame_id: 0u32
+                    shard_index: 0u16
+                    data_shards: 1u16
+                    parity_shards: 0u16
+                    payload_len: geyser_core.protocol.CLIENT_FEEDBACK_SIZE.to_u16()
+                    timestamp_us: now
                 }
-                ready_af = reasm.pop_ready(geyser_core.protocol.now_us())
+                fb_seq += 1u32
+                try {
+                    geyser_core.transport.seal_media_datagram(
+                        cipher,
+                        geyser_core.crypto.DIR_CLIENT_TO_HOST_FEEDBACK,
+                        fhdr,
+                        fb_bytes,
+                        mut tx_fb,
+                    )?
+                    let _ = std.sys.Net.send_to(media_sock, host_media_addr, tx_fb.view_of())?
+                } catch {
+                    _ => ()
+                }
             }
-            let _ = reasm.expire_stale(tick_now, 45000u64)
-        }
-        if reasm.needs_idr && (tick_now - last_idr_req_us) > 300000u64 {
-            last_idr_req_us = tick_now
-            send_idr_request(media_sock, host_media_addr, cipher, session_id, mut fb_seq, mut tx_fb)
-        }
-        if (tick_now - last_fb_us) >= 200000u64 {
-            last_fb_us = tick_now
-            abr.on_rtt_sample(net_rtt_us.load(std.sync.Ordering.Relaxed))
-            let fb = abr.step_feedback(tick_now, dec_us_out[0])
-            last_loss_pct = (fb.loss_permille.to_f64() / 10.0).to_f32()
-            let fb_bytes = fb.encode_array()
-            let fhdr = geyser_core.protocol.MediaPacketHeader {
-                packet_type: geyser_core.protocol.PKT_TELEMETRY_FEEDBACK
-                flags: 0u8
-                session_id
-                seq: fb_seq
-                frame_id: 0u32
-                shard_index: 0u16
-                data_shards: 1u16
-                parity_shards: 0u16
-                payload_len: geyser_core.protocol.CLIENT_FEEDBACK_SIZE.to_u16()
-                timestamp_us: tick_now
-            }
-            fb_seq += 1u32
-            try {
-                geyser_core.transport.seal_media_datagram(
-                    cipher,
-                    geyser_core.crypto.DIR_CLIENT_TO_HOST_FEEDBACK,
-                    fhdr,
-                    fb_bytes,
-                    mut tx_fb,
-                )?
-                let _ = std.sys.Net.send_to(media_sock, host_media_addr, tx_fb.view_of())?
-            } catch {
-                _ => ()
-            }
-        }
-        if !got.is_some() {
             std.time.sleep(std.time.nanos(250000u64))
         }
     }

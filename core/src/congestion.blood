@@ -123,47 +123,36 @@ pub fn AbrController.step_feedback(
 
     let fec_rec = if c.window_fec_recovered > 65535u64 { 65535u16 } else { c.window_fec_recovered.to_u16() }
 
-    // Decision logic: sustained delay-gradient overuse OR real packet loss.
-    // Wi-Fi naturally has 1-3ms airtime jitter, so require >4.0ms sustained delay gradient
-    // across 3 feedback intervals (~600ms) before trimming bitrate on delay alone!
-    let delay_overuse = c.ewma_delay_grad_us > 4000.0
-    let heavy_loss = loss_permille >= 25u16 // >= 2.5% packet loss
-    let mild_loss = loss_permille >= 8u16   // >= 0.8% packet loss
+    // Decision logic: delay-gradient overuse OR packet loss
+    let delay_overuse = c.ewma_delay_grad_us > 1800.0 // >1.8ms queuing buildup
+    let heavy_loss = loss_permille >= 30u16 // >= 3% packet loss
+    let mild_loss = loss_permille >= 8u16 // >= 0.8% packet loss
 
     if heavy_loss {
-        // Fast multiplicative decrease (0.80x) + boost FEC to absorb burst drops
+        // Fast multiplicative decrease (0.78x) + boost FEC to absorb burst drops
         c.overuse_streak += 1u32
         c.clean_streak = 0u32
-        let next = (c.current_bitrate_kbps.to_f64() * 0.80).to_u32()
+        let next = (c.current_bitrate_kbps.to_f64() * 0.78).to_u32()
         c.current_bitrate_kbps = clamp_u32(next, c.min_bitrate_kbps, c.max_bitrate_kbps)
-        let boosted = c.base_fec_percent.to_u64() + 12u64
-        c.current_fec_percent = if boosted > 35u64 { 35u8 } else { boosted.to_u8() }
-    } else if mild_loss {
+        let boosted = c.base_fec_percent.to_u64() + 15u64
+        c.current_fec_percent = if boosted > 40u64 { 40u8 } else { boosted.to_u8() }
+    } else if delay_overuse || mild_loss {
         c.overuse_streak += 1u32
         c.clean_streak = 0u32
         if c.overuse_streak >= 2u32 {
-            let next = (c.current_bitrate_kbps.to_f64() * 0.92).to_u32()
+            // Gentle pre-emptive slowdown before bufferbloat causes dropped frames
+            let next = (c.current_bitrate_kbps.to_f64() * 0.90).to_u32()
             c.current_bitrate_kbps = clamp_u32(next, c.min_bitrate_kbps, c.max_bitrate_kbps)
             let boosted = c.base_fec_percent.to_u64() + 8u64
-            c.current_fec_percent = if boosted > 30u64 { 30u8 } else { boosted.to_u8() }
-        }
-    } else if delay_overuse {
-        c.overuse_streak += 1u32
-        c.clean_streak = 0u32
-        if c.overuse_streak >= 3u32 {
-            // Gentle pre-emptive slowdown before sustained bufferbloat causes dropped frames
-            let next = (c.current_bitrate_kbps.to_f64() * 0.92).to_u32()
-            c.current_bitrate_kbps = clamp_u32(next, c.min_bitrate_kbps, c.max_bitrate_kbps)
-            let boosted = c.base_fec_percent.to_u64() + 5u64
-            c.current_fec_percent = if boosted > 30u64 { 30u8 } else { boosted.to_u8() }
+            c.current_fec_percent = if boosted > 35u64 { 35u8 } else { boosted.to_u8() }
         }
     } else {
-        // Healthy link: smooth recovery toward max_bitrate_kbps
+        // Healthy link: additive + gentle multiplicative recovery toward max_bitrate_kbps
         c.overuse_streak = 0u32
         c.clean_streak += 1u32
         if c.clean_streak >= 3u32 {
-            let add = c.current_bitrate_kbps / 16u32
-            let step = if add < 1500u32 { 1500u32 } else { add }
+            let add = c.current_bitrate_kbps / 20u32
+            let step = if add < 1000u32 { 1000u32 } else { add }
             let next = c.current_bitrate_kbps + step
             c.current_bitrate_kbps = clamp_u32(next, c.min_bitrate_kbps, c.max_bitrate_kbps)
         }
@@ -186,7 +175,6 @@ pub fn AbrController.step_feedback(
         fec_recovered: fec_rec
         decode_us
         requested_bitrate_kbps: c.current_bitrate_kbps
-        requested_fec_percent: c.current_fec_percent
     }
 }
 
