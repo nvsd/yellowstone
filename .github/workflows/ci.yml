@@ -16,6 +16,7 @@ jobs:
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - name: Check, test, and benchmark Blood workspace
         run: |
+          blood pkg fetch
           blood check --all-errors
           blood test --show-output
           blood bench --samples 5
@@ -86,6 +87,44 @@ jobs:
           blood pkg fetch
           blood check --all-errors
           blood test -k og_engine --show-output
+
+  # Launcher account flow against the web client's mock API server, over HTTPS. The
+  # launcher's transport accepts only https with certificate checks, so the mock is put
+  # behind a TLS proxy with a throwaway certificate that is trusted inside this job only.
+  launcher-e2e:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OpenSSL and libcurl headers, clang and socat
+        run: sudo apt-get update -q && sudo apt-get install -y -q libssl-dev libcurl4-openssl-dev clang socat
+      - name: Install Blood toolchain (pinned, checksum verified by the installer)
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh -o install.sh
+          sh install.sh --version 0.0.22
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build and start the mock API server
+        run: |
+          blood pkg fetch
+          blood build og.web.main -o "$RUNNER_TEMP/og-web"
+          nohup "$RUNNER_TEMP/og-web" --mock-api > "$RUNNER_TEMP/og-web.log" 2>&1 &
+      - name: Put it behind HTTPS with a certificate trusted in this job only
+        run: |
+          cd "$RUNNER_TEMP"
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout e2e-key.pem -out e2e-cert.pem -days 1 \
+            -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost"
+          sudo cp e2e-cert.pem /usr/local/share/ca-certificates/og-e2e.crt
+          sudo update-ca-certificates
+          nohup socat OPENSSL-LISTEN:8443,reuseaddr,fork,cert=e2e-cert.pem,key=e2e-key.pem,verify=0 TCP:127.0.0.1:8788 > socat.log 2>&1 &
+          for i in $(seq 1 30); do curl -fsS https://localhost:8443/health && break; sleep 1; done
+          curl -fsS https://localhost:8443/health
+      - name: Launcher tests, including sign in, claim, redeem and checkout end to end
+        working-directory: apps
+        env:
+          OG_E2E_BASE: https://localhost:8443
+        run: |
+          blood pkg fetch
+          blood check --all-errors
+          blood test -k launcher --show-output
 
   launcher-windows-package:
     runs-on: windows-latest

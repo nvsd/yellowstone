@@ -72,7 +72,7 @@ priv fn shot(path: str, page: u64, dark: bool, variant: str) -> u8 needs { ui.Wi
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, std.sys.Host, og_engine.native.Http, og_engine.native.Ossl } {
+    provide { ui.WindowHost, std.sys.Host, og_engine.native.Http, og_engine.native.Ossl, og_engine.native.Shell } {
         let args = std.os.args()
         let out = ""
         let page: u64 = 0
