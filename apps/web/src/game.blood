@@ -18,11 +18,10 @@ pub fn entitlement_for(ctx: Ctx, slug: str) -> str needs { Backend } {
     ""
 }
 
-/// Stand-in art for screenshot `i`: the game's two colours at a different angle each time.
+/// Image `i` of the listing. Without a usable address it falls back to the game's two
+/// colours at a different angle each time.
 priv fn shot_style(g: Game, i: u64) -> str {
-    let angle: u64 = (150 + i * 55) % 360
-    let x: u64 = (78 + i * 37) % 100
-    "background:radial-gradient(circle at ${x}% 22%,rgba(255,255,255,.34),transparent 42%),linear-gradient(${angle}deg,${css_hex(g.art_from)},${css_hex(g.art_to)})"
+    image_style(if i < g.media.len() { g.media[i] } else { "" }, g, 110 + (i % 5) * 35)
 }
 
 priv fn shots_block(g: Game, at: u64) -> str {
@@ -34,10 +33,10 @@ priv fn shots_block(g: Game, at: u64) -> str {
         return s
     }
     let cur: u64 = at % n
-    s.push("<div class='og-shot' role='img' aria-label='${esc(g.media[cur])}' style='${shot_style(g, cur)}'></div><div class='og-shotbar'><div class='og-thumbs'>")
+    s.push("<div class='og-shot' role='img' aria-label='${esc(g.title)}, image ${cur + 1} of ${n}' style='${shot_style(g, cur)}'></div><div class='og-shotbar'><div class='og-thumbs'>")
     for i in 0..n {
         let on: str = if i == cur { " aria-current='true'" } else { "" }
-        s.push("<a class='og-thumb' href='${base}?shot=${i}' aria-label='${esc(g.media[i])}'${on} style='${shot_style(g, i)}'></a>")
+        s.push("<a class='og-thumb' href='${base}?shot=${i}' aria-label='Image ${i + 1}'${on} style='${shot_style(g, i)}'></a>")
     }
     s.push("</div><span class='mono muted t-small og-shotbar__pos'>${cur + 1} / ${n}</span><a class='icon-btn' href='${base}?shot=${(cur + n - 1) % n}' aria-label='Previous screenshot'><span class='i i-chevron-left' aria-hidden='true'></span></a><a class='icon-btn' href='${base}?shot=${(cur + 1) % n}' aria-label='Next screenshot'><span class='i i-chevron-right' aria-hidden='true'></span></a></div></section>")
     s

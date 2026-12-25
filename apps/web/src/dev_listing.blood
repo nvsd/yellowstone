@@ -71,7 +71,7 @@ pub fn listing_form(g: Game, e: ListingErrors) -> str {
     for i in 0..g.media.len() {
         let cover: str = if i == 0 { "<span class='badge'>Cover</span>" } else { "" }
         let first: str = if i == 0 { "" } else { "<button type='submit' name='cover_media' value='${i}'>Make cover</button>" }
-        media.push("<div class='dp-shot' style='${art_style(g)}'><input type='hidden' name='media' value='${esc(g.media[i])}'><span class='dp-shot__name'>${esc(g.media[i])}</span>${cover}<span class='dp-shot__tools'>${first}<button type='submit' name='rm_media' value='${i}' aria-label='Remove ${esc(g.media[i])}'>Remove</button></span></div>")
+        media.push("<div class='dp-shot' style='${image_style(g.media[i], g, 150)}'><input type='hidden' name='media' value='${esc(g.media[i])}'><span class='dp-shot__name'>${esc(g.media[i])}</span>${cover}<span class='dp-shot__tools'>${first}<button type='submit' name='rm_media' value='${i}' aria-label='Remove ${esc(g.media[i])}'>Remove</button></span></div>")
     }
     media.push("</div>")
     if g.media.len() == 0 { media.push("<div class='dp-empty dp-empty--sm'>No images yet. The store shows the game's colours until you add one.</div>") }

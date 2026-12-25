@@ -308,23 +308,23 @@ priv fn t_get(path: str, token: str) -> str needs { http.App } {
 test "webhooks: tabs, filters, the drawer and redelivery" {
     provide { Backend.Mock, DevApi.Mock, Site(SiteConfig { css: "" }) } {
         let token: str = t_cookie()
-        let pay: str = t_get("/dev/g/tidewrights/webhooks", token)
+        let pay: str = t_get("/dev/g/factorio/webhooks", token)
         assert pay.contains("payment.completed")
         assert pay.contains("Rejected: bad signature")
         assert !pay.contains("Redeliver")
-        let failed: str = t_get("/dev/g/tidewrights/webhooks?tab=payments&filter=fail", token)
+        let failed: str = t_get("/dev/g/factorio/webhooks?tab=payments&filter=fail", token)
         assert !failed.contains("Entitlement granted")
         assert failed.contains("Duplicate, ignored")
-        let bugs: str = t_get("/dev/g/tidewrights/webhooks?tab=bugs", token)
+        let bugs: str = t_get("/dev/g/factorio/webhooks?tab=bugs", token)
         assert bugs.contains("Redeliver")
         assert bugs.contains("1 retrying")
-        assert t_get("/dev/g/tidewrights/webhooks?tab=bugs&delivery=dlv_b2", token).contains("x-og-delivery: dlv_b2")
-        assert t_get("/dev/g/hollow-circuit/webhooks?tab=bugs", token).contains("No deliveries yet.")
+        assert t_get("/dev/g/factorio/webhooks?tab=bugs&delivery=dlv_b2", token).contains("x-og-delivery: dlv_b2")
+        assert t_get("/dev/g/v-rising/webhooks?tab=bugs", token).contains("No deliveries yet.")
         let h: str = "Cookie: og_session=${token}\r\nContent-Type: application/x-www-form-urlencoded\r\n"
-        let again = http.call(.Post, "/dev/g/tidewrights/webhooks/redeliver", h, "id=dlv_b2&tab=bugs")
+        let again = http.call(.Post, "/dev/g/factorio/webhooks/redeliver", h, "id=dlv_b2&tab=bugs")
         assert (again.header("Location") ?? "").contains("ok=")
-        assert t_get("/dev/g/tidewrights/webhooks?tab=bugs", token).contains("Redelivery queued")
-        let incoming = http.call(.Post, "/dev/g/tidewrights/webhooks/redeliver", h, "id=dlv_p3&tab=payments")
+        assert t_get("/dev/g/factorio/webhooks?tab=bugs", token).contains("Redelivery queued")
+        let incoming = http.call(.Post, "/dev/g/factorio/webhooks/redeliver", h, "id=dlv_p3&tab=payments")
         assert (incoming.header("Location") ?? "").contains("err=")
     }
 }
@@ -332,25 +332,25 @@ test "webhooks: tabs, filters, the drawer and redelivery" {
 test "discord: field errors, the saved webhook stays hidden, and each status shows" {
     provide { Backend.Mock, DevApi.Mock, Site(SiteConfig { css: "" }) } {
         let token: str = t_cookie()
-        let page: str = t_get("/dev/g/tidewrights/discord", token)
+        let page: str = t_get("/dev/g/factorio/discord", token)
         assert page.contains("Connected")
         assert page.contains("discord.com/api/webhooks/••••")
         assert !page.contains("1184430018/mock")
-        assert t_get("/dev/g/hollow-circuit/discord", token).contains("Not configured")
-        let bad = http.call_req(http.TestReq.post("/dev/g/tidewrights/discord").header("Cookie", "og_session=${token}").header("Content-Type", "application/x-www-form-urlencoded").body_text("server_id=tidewrights-hq&role_id=1184417720350011402"))
+        assert t_get("/dev/g/v-rising/discord", token).contains("Not configured")
+        let bad = http.call_req(http.TestReq.post("/dev/g/factorio/discord").header("Cookie", "og_session=${token}").header("Content-Type", "application/x-www-form-urlencoded").body_text("server_id=factorio-hq&role_id=1184417720350011402"))
         assert bad.status == 422
         let html: str = bad.body_text() ?? ""
         assert html.contains("Server IDs are 17 to 20 digits.")
-        assert html.contains("tidewrights-hq")
+        assert html.contains("factorio-hq")
         assert Backend.dev_games(token)?[0].discord_server_id == "1184402957731840051"
         let h: str = "Cookie: og_session=${token}\r\nContent-Type: application/x-www-form-urlencoded\r\n"
-        assert (http.call(.Post, "/dev/g/tidewrights/discord/sync", h, "").header("Location") ?? "").contains("ok=")
-        assert (http.call(.Post, "/dev/g/tidewrights/discord/test", h, "").header("Location") ?? "").contains("ok=")
-        assert (http.call(.Post, "/dev/g/hollow-circuit/discord/sync", h, "").header("Location") ?? "").contains("err=")
+        assert (http.call(.Post, "/dev/g/factorio/discord/sync", h, "").header("Location") ?? "").contains("ok=")
+        assert (http.call(.Post, "/dev/g/factorio/discord/test", h, "").header("Location") ?? "").contains("ok=")
+        assert (http.call(.Post, "/dev/g/v-rising/discord/sync", h, "").header("Location") ?? "").contains("err=")
         // A role ID ending in 0 is the mock's "bot role too low" case.
-        let low = http.call(.Post, "/dev/g/tidewrights/discord", h, "server_id=1184402957731840051&role_id=1184417720350011400")
+        let low = http.call(.Post, "/dev/g/factorio/discord", h, "server_id=1184402957731840051&role_id=1184417720350011400")
         assert (low.header("Location") ?? "").contains("ok=")
         assert Backend.dev_games(token)?[0].discord_release_webhook.len() > 0
-        assert t_get("/dev/g/tidewrights/discord", token).contains("The bot cannot manage the owner role")
+        assert t_get("/dev/g/factorio/discord", token).contains("The bot cannot manage the owner role")
     }
 }

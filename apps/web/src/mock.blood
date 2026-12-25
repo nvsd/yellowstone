@@ -51,7 +51,16 @@ pub struct MockDb {
     pub counter: u64
 }
 
-priv fn seed_game(slug: str, title: str, developer: str, tag: str, price_cents: u64, from: str, to: str, i: u64, blurb: str) -> Game {
+/// SAMPLE ART. The cover and screenshots of a real game, addressed on its publisher's public
+/// store CDN by app id, so the mock looks like a real store. Nothing is copied into this
+/// repository; a real listing's `media` comes from its developer.
+priv fn sample_media(app: u64, shots: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["https://cdn.cloudflare.steamstatic.com/steam/apps/${app}/capsule_616x353.jpg"]
+    for s in shots { out.push("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/${app}/${s}.1920x1080.jpg") }
+    out
+}
+
+priv fn seed_game(slug: str, title: str, developer: str, tag: str, price_cents: u64, from: str, to: str, i: u64, blurb: str, app: u64, shots: Vec<str>) -> Game {
     let os: Vec<str> = if i % 4 == 0 {
         ["windows", "macos", "linux"]
     } else if i % 4 == 1 {
@@ -77,7 +86,7 @@ priv fn seed_game(slug: str, title: str, developer: str, tag: str, price_cents: 
         installed_bytes: (i + 2) * 2_900_000_000,
         latest_version: "1.${i % 5 + 1}.${i}",
         discord_invite: if i % 2 == 0 { "https://discord.gg/mock-${slug}" } else { "" },
-        media: ["Screenshot 1", "Screenshot 2", "Screenshot 3"],
+        media: sample_media(app, shots),
         art_from: from.clone(),
         art_to: to.clone(),
         owner_id: if i < 3 { 1 } else { 0 },
@@ -93,18 +102,30 @@ priv fn seed_game(slug: str, title: str, developer: str, tag: str, price_cents: 
 
 pub fn MockDb.seed() -> MockDb {
     let games: Vec<Game> = [
-        seed_game("tidewrights", "Tidewrights", "Kelp & Lantern", "Strategy", 1799, "#1E3A8A", "#0EA5E9", 0, "Raise a harbour city between two tides. Every twelve minutes the sea takes back what you built too low."),
-        seed_game("hollow-circuit", "Hollow Circuit", "Kelp & Lantern", "Action", 3999, "#111827", "#7C3AED", 1, ""),
-        seed_game("paper-kingdoms", "Paper Kingdoms", "Kelp & Lantern", "Strategy", 1499, "#F59E0B", "#F97316", 2, ""),
-        seed_game("low-orbit-diner", "Low Orbit Diner", "Second Shift", "Simulation", 1499, "#0F172A", "#F43F5E", 3, ""),
-        seed_game("saltmarsh-run", "Saltmarsh Run", "Reedbed Games", "Racing", 1249, "#065F46", "#84CC16", 4, "Airboat racing through a marsh that floods and drains as you drive. Eight-player lobbies, no fixed track."),
-        seed_game("nightline-express", "Nightline Express", "Platform Nine", "Adventure", 3499, "#0B1026", "#1D4ED8", 5, ""),
-        seed_game("glasswing", "Glasswing", "Thin Air Studio", "Adventure", 0, "#A5B4FC", "#F0ABFC", 6, "A short flying game about crossing one valley on borrowed wings."),
-        seed_game("orchard-and-iron", "Orchard & Iron", "Mossgate", "RPG", 3999, "#7F1D1D", "#B45309", 7, "A slow RPG about inheriting a failing orchard and the forge under it. Sixty hours, one valley, four seasons."),
-        seed_game("driftcourt", "Driftcourt", "Halfvolley", "Sports", 0, "#0891B2", "#22D3EE", 8, ""),
-        seed_game("kilnfire", "Kilnfire", "Wet Clay Collective", "Puzzle", 999, "#7C2D12", "#EA580C", 9, ""),
-        seed_game("sundial-protocol", "Sundial Protocol", "Gnomon Works", "RPG", 5999, "#312E81", "#C026D3", 10, ""),
-        seed_game("emberwake", "Emberwake", "Brass Meridian", "Action", 2924, "#18181B", "#DC2626", 11, "A ship that burns its own hull for speed. Outrun the fleet, then find something to rebuild with."),
+        seed_game("factorio", "Factorio", "Wube Software", "Strategy", 1799, "#3B2A1A", "#D97706", 0, "Crash on an alien world and build a factory that runs itself. Mine, automate, defend, and launch a rocket when the belts finally keep up.", 427520, ["ss_36e4d8e5540805f5ed492d24d784ed9ba661752b", "ss_171f398a8e347fad650a9c1b6c3b77c612781510", "ss_0bf814493f247b6baa093511b46c352cf9e98435"]),
+        seed_game("v-rising", "V Rising", "Stunlock Studios", "Action", 3999, "#1F1326", "#9F1239", 1, "Wake as a weakened vampire, raise a castle, and hunt for blood in an open world that burns you at noon.", 1604030, ["ss_19d6b903fd65c410af902a8c5f62c820cfe09292", "ss_4a88ba3b0353f3d43f045e5230c9d600e19daae8", "ss_262496a8c3ed1335d63398fe06f8dd4d43d311cf"]),
+        seed_game("rimworld", "RimWorld", "Ludeon Studios", "Strategy", 1499, "#3F3A2E", "#A16207", 2, "A colony sim told by an AI storyteller. Three survivors, one crash site, and whatever the planet throws at them next.", 294100, ["80e383ef19353058791efe17a6485849246c9c17/ss_80e383ef19353058791efe17a6485849246c9c17", "a6158c5cef23ac8157b37dd3eb17f3c2d2649e93/ss_a6158c5cef23ac8157b37dd3eb17f3c2d2649e93", "cccfece4c643fd32d438642fbea1b980bc519a48/ss_cccfece4c643fd32d438642fbea1b980bc519a48"]),
+        seed_game("two-point-hospital", "Two Point Hospital", "Two Point Studios", "Simulation", 1499, "#0F766E", "#5EEAD4", 3, "Design a hospital, cure very unusual illnesses, and keep the staff room stocked.", 535930, ["ss_513fe00a570aae8aa17f0c7c34441d900ecea67d", "ss_239c16a6a0faf1463d043503a828a1e443bd8d70", "ss_37b485ac8c86b35d0d28afbb9d2f8370db45c87c"]),
+        seed_game("art-of-rally", "art of rally", "Funselektor", "Racing", 1249, "#9A3412", "#FDBA74", 4, "A stylised love letter to the golden era of rally. Top-down stages, sixty years of cars, and very little grip.", 550320, ["ss_032d3b8d120b113e1b1cf06da250dff616226ea6", "ss_a461baa1a4ae2eefb76ff0826666dc95ed6c6bb9", "ss_9e6de963c60552e484d87ebf720ce1f4cf40f441"]),
+        seed_game("valheim", "Valheim", "Iron Gate", "Adventure", 3499, "#0F2A2E", "#C2410C", 5, "Survive and build in a Viking afterlife with up to ten friends. Sail further out and the world pushes back harder.", 892970, ["5a31353178f635b67f0c8720ebb8a1a95b637276/ss_5a31353178f635b67f0c8720ebb8a1a95b637276", "bc7c361dab1780543a3ceca50c8fba831e5bc8db/ss_bc7c361dab1780543a3ceca50c8fba831e5bc8db", "ss_a600a7d4ca954543e22f571a9629521a13f82143"]),
+        seed_game("sky", "Sky: Children of the Light", "thatgamecompany", "Adventure", 0, "#A5B4FC", "#FDE68A", 6, "A gentle flying adventure across seven realms, played alongside strangers who can become friends.", 2325290, ["277dc717f75415c623cdff485ef0ce30916523da/ss_277dc717f75415c623cdff485ef0ce30916523da", "35da3179278af4f4846831fca8898e1a5f3ca80e/ss_35da3179278af4f4846831fca8898e1a5f3ca80e", "1154941ab3ec11e456a53828e841fea742356760/ss_1154941ab3ec11e456a53828e841fea742356760"]),
+        seed_game("lies-of-p", "Lies of P", "NEOWIZ", "RPG", 3999, "#111827", "#7F1D1D", 7, "A dark retelling of Pinocchio. Fight through a ruined Belle Epoque city, and decide when to lie.", 1627720, ["ss_cef0c2964b82e2b80ab0756da08f61c27d9fa33c", "ss_b510d9d65802c3cc776d1296c3daa1e9a79e3615", "ss_132a6579a7c2f3241e55ef9ce3eae798786168ad"]),
+        seed_game("omega-strikers", "Omega Strikers", "Odyssey Interactive", "Sports", 0, "#1D4ED8", "#F472B6", 8, "Three-a-side knockout striker. Score goals, knock rivals off the arena, and rank up.", 1869590, ["ss_57d9db1c58d20100531e333432165e7ec8db8a93", "ss_ed246d7a93d6f06c3a5c865756b613b03d1a05e2", "ss_5f129c92983ce0f8c9b449e9ba51d9f2f1c44d7c"]),
+        seed_game("baba-is-you", "Baba Is You", "Hempuli", "Puzzle", 999, "#111111", "#DB2777", 9, "A puzzle game where the rules are blocks you can push. Change the rules, change how the level works.", 736260, ["ss_908c8a4fd0ffec9f29341eb50eb7f074c105342f", "ss_9eadb1cdc09f574d49d32a722d7bda5813c96a64", "ss_c535fc337bdb15bfe35a164cc13db7ec92fd1f44"]),
+        seed_game("baldurs-gate-3", "Baldur's Gate 3", "Larian Studios", "RPG", 5999, "#1C1917", "#B45309", 10, "Gather a party and return to the Forgotten Realms in a story of fellowship, betrayal and a parasite behind your eye.", 1086940, ["ss_c73bc54415178c07fef85f54ee26621728c77504", "ss_73d93bea842b93914d966622104dcb8c0f42972b", "ss_cf936d31061b58e98e0c646aee00e6030c410cda"]),
+        seed_game("hollow-knight-silksong", "Hollow Knight: Silksong", "Team Cherry", "Action", 2924, "#7F1D1D", "#0E7490", 11, "Climb a haunted kingdom of silk and song as Hornet, in the sequel to Hollow Knight.", 1030300, ["26950369fe4b03c2268620eb9815c8a246aa0b06/ss_26950369fe4b03c2268620eb9815c8a246aa0b06", "09ccaa6c16f158f9df8298feb5d196098506a028/ss_09ccaa6c16f158f9df8298feb5d196098506a028", "d1a893ec6357b347a55ed929833ba793b57a79d2/ss_d1a893ec6357b347a55ed929833ba793b57a79d2"]),
+        seed_game("stellaris", "Stellaris", "Paradox Development Studio", "Strategy", 3999, "#0B1026", "#7C3AED", 12, "Grand strategy among the stars. Explore, meet other empires, and decide what kind of power yours becomes.", 281990, ["ss_f844372cc220e3858aa17205e9fec0ae79a4e665", "ss_692532123e560e6b866baee59b1e310a291a110d", "ss_7f4d7cc160c43e77aa523e910b365e0ca436e6bb"]),
+        seed_game("slay-the-spire-2", "Slay the Spire 2", "Mega Crit", "Strategy", 2499, "#7C2D12", "#0F766E", 13, "The deckbuilding roguelike returns. New cards, new characters, and the Spire has changed again.", 2868840, ["1a373a95229aab0cfd97f553ecbe86092364bb9c/ss_1a373a95229aab0cfd97f553ecbe86092364bb9c", "f3af7cb9693b9c4b6a7555227db3fef943db3992/ss_f3af7cb9693b9c4b6a7555227db3fef943db3992", "c3db69efd984ef012ae85c5b426663720152f0a4/ss_c3db69efd984ef012ae85c5b426663720152f0a4"]),
+        seed_game("brotato", "Brotato", "Blobfish", "Action", 499, "#3F3F46", "#A1A1AA", 14, "A potato with six weapons against waves of aliens. Short runs, a lot of builds.", 1942280, ["ss_79be0eea0299da76bc50cef160fb669509f74e0b", "ss_61ad3d242282311207828c1a7d87c1c9d7b4d8bf", "ss_9d7d1532397e65d39a3b63e3b25bd3adf7a81b37"]),
+        seed_game("wingspan", "Wingspan", "Monster Couch", "Strategy", 1999, "#7DD3FC", "#F9A8D4", 15, "A relaxing card-driven strategy game about attracting birds to your wildlife preserves.", 1054490, ["ss_1b94d6aaf9550715516a0f28a5cfcb76d48cf367", "ss_513e0c6f6d0a185b3673884df1fe6246f9df4be1", "ss_a3d342ed702b9872a9dd01f9e99054645bb5733d"]),
+        seed_game("across-the-obelisk", "Across the Obelisk", "Dreamsite Games", "RPG", 1999, "#312E81", "#CA8A04", 16, "A co-op deckbuilding roguelite. Pick four heroes, build their decks, and choose your road.", 1385380, ["32f3bd9d23e4bdfe81494bef4cdbb9ba672c0b83/ss_32f3bd9d23e4bdfe81494bef4cdbb9ba672c0b83", "dda9af3fe21a7864acaa5b48991f9959972c9c61/ss_dda9af3fe21a7864acaa5b48991f9959972c9c61", "c0fd97b514bc02215beea35cc3fa86f1a874db97/ss_c0fd97b514bc02215beea35cc3fa86f1a874db97"]),
+        seed_game("icarus", "ICARUS", "RocketWerkz", "Adventure", 3499, "#44403C", "#A8A29E", 17, "Session-based survival on a terraforming project gone wrong. Drop in, get the job done, and make it back to orbit.", 1149460, ["ss_71323ca651735d89764fa9e62c5d1756a9b64d4f", "ss_aa5a09717e6432d3bd61e6d7b20ac622c6f27502", "ss_30776e22c695c02c12a2bb28967e3dae52615e39"]),
+        seed_game("stardew-valley", "Stardew Valley", "ConcernedApe", "Simulation", 1499, "#166534", "#FACC15", 18, "Inherit your grandfather's old farm plot and make a new life in the valley.", 413150, ["ss_b887651a93b0525739049eb4194f633de2df75be", "ss_9ac899fe2cda15d48b0549bba77ef8c4a090a71c", "ss_4fa0866709ede3753fdf2745349b528d5e8c4054"]),
+        seed_game("hades", "Hades", "Supergiant Games", "Action", 2499, "#7F1D1D", "#EA580C", 19, "Defy the god of the dead and hack your way out of the Underworld, one escape attempt at a time.", 1145360, ["ss_c0fed447426b69981cf1721756acf75369801b31", "ss_8a9f0953e8a014bd3df2789c2835cb787cd3764d", "ss_68300459a8c3daacb2ec687adcdbf4442fcc4f47"]),
+        seed_game("hollow-knight", "Hollow Knight", "Team Cherry", "Action", 1499, "#0F172A", "#475569", 20, "A hand-drawn action adventure through a vast ruined kingdom of insects and heroes.", 367520, ["ss_5384f9f8b96a0b9934b2bc35a4058376211636d2", "ss_d5b6edd94e77ba6db31c44d8a3c09d807ab27751", "ss_a81e4231cc8d55f58b51a4a938898af46503cae5"]),
+        seed_game("terraria", "Terraria", "Re-Logic", "Adventure", 999, "#15803D", "#38BDF8", 21, "Dig, fight, explore, build. A sandbox where the world is yours to shape and the bosses are yours to beat.", 105600, ["ss_8c03886f214d2108cafca13845533eaa3d87d83f", "ss_ae168a00ab08104ba266dc30232654d4b3c919e5", "ss_9edd98caaf9357c2f40758f354475a56e356e8b0"]),
+        seed_game("slay-the-spire", "Slay the Spire", "Mega Crit", "Strategy", 2499, "#7C2D12", "#1E3A8A", 22, "Card game meets roguelike. Craft a deck, meet strange creatures, and climb.", 646570, ["ss_c171816f7ecd35b5b46d2fa27532f4c5b8ca3cc5", "ss_01aa3e7759e457bfbf2422f31c325d7b3ba8a6eb", "ss_b757436d08ba08292796bfed9c60e7cc99d5f2c3"]),
+        seed_game("efootball", "eFootball", "KONAMI", "Sports", 0, "#1E3A8A", "#22D3EE", 23, "Free-to-play football with licensed clubs, online leagues and weekly live events.", 1665460, ["3b0db0c05317dec6063cfcdbc1ed7d079a33c87d/ss_3b0db0c05317dec6063cfcdbc1ed7d079a33c87d", "6c864a19497fbad11d70fd3078819e341b53e710/ss_6c864a19497fbad11d70fd3078819e341b53e710", "19198cc1acc851a60c4f29f5b906b1e1890eaa8a/ss_19198cc1acc851a60c4f29f5b906b1e1890eaa8a"]),
     ]
     // Sample discounts so the sale states have something to show.
     games[0].was_cents = 2999
@@ -122,11 +143,11 @@ pub fn MockDb.seed() -> MockDb {
     }
     // Sample portal data for the first game: every scan state, a rejected build, and the
     // settings the webhook and Discord screens read. All of it is invented.
-    builds.push(Build { slug: "tidewrights", channel: "beta", version: "1.2.0-beta.2", uploaded: "2026-12-24 21:14", size_bytes: 2_740_000_000, binfmt: "PE32+ x86-64, 1 executable; Mach-O, 1 executable; ELF x86-64, 2 executables", signature: "unchecked", scan: "scanning", published: false, changelog: "" })
-    builds.push(Build { slug: "tidewrights", channel: "nightly", version: "1.2.0-n.412", uploaded: "2026-12-25 03:00", size_bytes: 2_760_000_000, binfmt: "PE32+ x86-64, 1 executable", signature: "unchecked", scan: "clean", published: false, changelog: "" })
-    builds.push(Build { slug: "tidewrights", channel: "nightly", version: "1.2.0-n.411", uploaded: "2026-12-24 03:00", size_bytes: 2_760_000_000, binfmt: "PE32+ x86-64, 1 executable", signature: "invalid", scan: "failed", published: false, changelog: "" })
+    builds.push(Build { slug: "factorio", channel: "beta", version: "1.2.0-beta.2", uploaded: "2026-12-24 21:14", size_bytes: 2_740_000_000, binfmt: "PE32+ x86-64, 1 executable; Mach-O, 1 executable; ELF x86-64, 2 executables", signature: "unchecked", scan: "scanning", published: false, changelog: "" })
+    builds.push(Build { slug: "factorio", channel: "nightly", version: "1.2.0-n.412", uploaded: "2026-12-25 03:00", size_bytes: 2_760_000_000, binfmt: "PE32+ x86-64, 1 executable", signature: "unchecked", scan: "clean", published: false, changelog: "" })
+    builds.push(Build { slug: "factorio", channel: "nightly", version: "1.2.0-n.411", uploaded: "2026-12-24 03:00", size_bytes: 2_760_000_000, binfmt: "PE32+ x86-64, 1 executable", signature: "invalid", scan: "failed", published: false, changelog: "" })
     games[0].support_webhook = "https://hooks.kelpandlantern.example/og/bugs"
-    games[0].checkout_url_template = "https://pay.kelpandlantern.example/buy/tidewrights?intent={intent_id}&return={return_url}"
+    games[0].checkout_url_template = "https://pay.kelpandlantern.example/buy/factorio?intent={intent_id}&return={return_url}"
     games[0].discord_server_id = "1184402957731840051"
     games[0].discord_owner_role_id = "1184417720350011402"
     games[0].discord_release_webhook = "https://discord.com/api/webhooks/1184430018/mock"
@@ -146,25 +167,25 @@ pub fn MockDb.seed() -> MockDb {
         games,
         changelogs,
         reviews: [
-            Review { slug: "tidewrights", user_id: 2, author: "Sample Player", recommend: true, body: "The tide timer makes every build decision matter.", date: "2026-12-20" },
-            Review { slug: "tidewrights", user_id: 901, author: "quaywatcher", recommend: true, body: "Four of us shared one harbour for a weekend. Losing the low docks hurt in the best way.", date: "2026-12-14" },
-            Review { slug: "tidewrights", user_id: 902, author: "ninefathoms", recommend: false, body: "Lovely to look at, but the storm seasons come too often for a relaxed game.", date: "2026-12-09" },
-            Review { slug: "saltmarsh-run", user_id: 901, author: "quaywatcher", recommend: true, body: "No fixed track means every lobby is a new race.", date: "2026-12-11" },
-            Review { slug: "glasswing", user_id: 902, author: "ninefathoms", recommend: true, body: "Forty quiet minutes. Worth claiming.", date: "2026-11-30" },
-            Review { slug: "hollow-circuit", user_id: 903, author: "solderjoint", recommend: false, body: "Needs a patch for controller support before I can recommend it.", date: "2026-12-02" },
-            Review { slug: "hollow-circuit", user_id: 901, author: "quaywatcher", recommend: true, body: "Hard, fair and fast.", date: "2026-12-05" },
+            Review { slug: "factorio", user_id: 2, author: "Sample Player", recommend: true, body: "The tide timer makes every build decision matter.", date: "2026-12-20" },
+            Review { slug: "factorio", user_id: 901, author: "quaywatcher", recommend: true, body: "Four of us shared one harbour for a weekend. Losing the low docks hurt in the best way.", date: "2026-12-14" },
+            Review { slug: "factorio", user_id: 902, author: "ninefathoms", recommend: false, body: "Lovely to look at, but the storm seasons come too often for a relaxed game.", date: "2026-12-09" },
+            Review { slug: "art-of-rally", user_id: 901, author: "quaywatcher", recommend: true, body: "No fixed track means every lobby is a new race.", date: "2026-12-11" },
+            Review { slug: "sky", user_id: 902, author: "ninefathoms", recommend: true, body: "Forty quiet minutes. Worth claiming.", date: "2026-11-30" },
+            Review { slug: "v-rising", user_id: 903, author: "solderjoint", recommend: false, body: "Needs a patch for controller support before I can recommend it.", date: "2026-12-02" },
+            Review { slug: "v-rising", user_id: 901, author: "quaywatcher", recommend: true, body: "Hard, fair and fast.", date: "2026-12-05" },
         ],
         ents: [
-            MockEnt { user_id: 2, slug: "tidewrights", status: "active" },
-            MockEnt { user_id: 2, slug: "kilnfire", status: "revoked" },
+            MockEnt { user_id: 2, slug: "factorio", status: "active" },
+            MockEnt { user_id: 2, slug: "baba-is-you", status: "revoked" },
         ],
         intents: [],
         builds,
         batches: [],
-        keys: [MockKey { code: "MOCK-KILN-0001", slug: "kilnfire", batch: 0, used: false }],
+        keys: [MockKey { code: "MOCK-KILN-0001", slug: "baba-is-you", batch: 0, used: false }],
         deliveries: [
-            WebhookDelivery { slug: "tidewrights", at: "2026-12-24 18:02", event: "checkout.completed", status: 200 },
-            WebhookDelivery { slug: "tidewrights", at: "2026-12-24 18:40", event: "checkout.completed", status: 401 },
+            WebhookDelivery { slug: "factorio", at: "2026-12-24 18:02", event: "checkout.completed", status: 200 },
+            WebhookDelivery { slug: "factorio", at: "2026-12-24 18:40", event: "checkout.completed", status: 401 },
         ],
         counter: 100,
     }
@@ -669,7 +690,7 @@ pub layer Backend.Mock: Backend {
 test "mock: a free game can be claimed and then shows in the library" {
     provide { Backend.Mock } {
         let token = Backend.login("player@example.com", "playerpass")?
-        Backend.claim_free(token, "glasswing")?
+        Backend.claim_free(token, "sky")?
         let owned = Backend.entitlements(token)?
         assert owned.len() == 3
     }
@@ -678,7 +699,7 @@ test "mock: a free game can be claimed and then shows in the library" {
 test "mock: a paid checkout becomes an entitlement only after it is settled" {
     provide { Backend.Mock } {
         let token = Backend.login("player@example.com", "playerpass")?
-        let intent = Backend.checkout_intent(token, "emberwake")?
+        let intent = Backend.checkout_intent(token, "hollow-knight-silksong")?
         assert Backend.intent(token, intent.id)?.status == "pending"
         assert Backend.entitlements(token)?.len() == 2
         Backend.mock_settle(intent.id, true)?
@@ -691,7 +712,7 @@ test "mock: a redeem key works once" {
     provide { Backend.Mock } {
         let token = Backend.login("dev@example.com", "developerpass")?
         let got = Backend.redeem(token, " MOCK-KILN-0001 ")?
-        assert got.slug == "kilnfire"
+        assert got.slug == "baba-is-you"
         let again: bool = try { let _ = Backend.redeem(token, "MOCK-KILN-0001")?; true } catch { ApiError { .. } => false }
         assert !again
     }
@@ -700,18 +721,18 @@ test "mock: a redeem key works once" {
 test "mock: only owners of a game can review it" {
     provide { Backend.Mock } {
         let token = Backend.login("player@example.com", "playerpass")?
-        let ok: bool = try { Backend.post_review(token, "emberwake", true, "great")?; true } catch { ApiError { .. } => false }
+        let ok: bool = try { Backend.post_review(token, "hollow-knight-silksong", true, "great")?; true } catch { ApiError { .. } => false }
         assert !ok
-        Backend.post_review(token, "tidewrights", false, "changed my mind")?
+        Backend.post_review(token, "factorio", false, "changed my mind")?
         // Posting again edits the player's review instead of adding a second one.
-        assert Backend.reviews("tidewrights")?.len() == 3
+        assert Backend.reviews("factorio")?.len() == 3
     }
 }
 
 test "mock: a developer cannot edit someone else's game" {
     provide { Backend.Mock } {
         let token = Backend.login("player@example.com", "playerpass")?
-        let ok: bool = try { let _ = Backend.dev_builds(token, "tidewrights")?; true } catch { ApiError { .. } => false }
+        let ok: bool = try { let _ = Backend.dev_builds(token, "factorio")?; true } catch { ApiError { .. } => false }
         assert !ok
     }
 }

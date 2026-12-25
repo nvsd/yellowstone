@@ -190,7 +190,7 @@ test "mock api: sign in, then read the session and library" {
 test "mock api: catalogue, detail and errors" {
     provide { Backend.Mock, MockApi } {
         assert http.call(.Get, "/api/games?q=marsh&os=linux").status == 200
-        assert http.call(.Get, "/api/games/tidewrights").status == 200
+        assert http.call(.Get, "/api/games/factorio").status == 200
         assert http.call(.Get, "/api/games/nope").status == 404
         assert http.call(.Post, "/api/auth/login", "", "not json").status == 400
         assert http.call(.Post, "/api/auth/login", "", r#"{"email":"x@example.com","password":"bad"}"#).status == 401
