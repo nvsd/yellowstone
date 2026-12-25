@@ -197,3 +197,94 @@ test "plan manifest shape rejects gaps and unsafe paths" {
     esc.files[1].path = "../../etc/passwd"
     assert !og_engine.plan.manifest_shape_ok(esc)
 }
+
+priv fn store_body(root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    {
+        // Chunks arrive out of order; the file is built in place.
+        og_engine.store.write_chunk(root, "bin/game", 5u64, std.bytes.of_str("WORLD"), true)?
+        og_engine.store.write_chunk(root, "bin/game", 0u64, std.bytes.of_str("HELLO"), true)?
+        og_engine.store.write_chunk(root, "old.dat", 0u64, std.bytes.of_str("xx"), false)?
+        assert std.sys.Fs.read_text("${root}/bin/game")? == "HELLOWORLD"
+        let st = std.sys.Fs.stat("${root}/bin/game")?
+        assert (st.mode & 73u16) != 0u16
+        let st2 = std.sys.Fs.stat("${root}/old.dat")?
+        assert (st2.mode & 73u16) == 0u16
+
+        let got = std.bytes.Bytes.new()
+        og_engine.store.read_chunk(root, "bin/game", 5u64, 5u64, mut got)?
+        assert got.to_str()? == "WORLD"
+
+        og_engine.store.set_len(root, "bin/game", 7u64)?
+        assert std.sys.Fs.read_text("${root}/bin/game")? == "HELLOWO"
+
+        let escaped = try { og_engine.store.write_chunk(root, "../evil", 0u64, std.bytes.of_str("x"), false)?; true } catch { std.sys.IoError { .. } => false }
+        assert !escaped
+
+        let gone: Vec<str> = ["old.dat", "never-there.dat"]
+        assert og_engine.store.prune(root, gone)? == 1u64
+        assert !std.sys.Fs.exists("${root}/old.dat")?
+
+        let part = og_engine.plan.Partial { slug: "moss", version: "1.0", done: ["bin/game@0"] }
+        og_engine.store.save_partial(root, part)?
+        let .Some(back) = og_engine.store.load_partial(root, "moss") else { return false }
+        assert back.done.len() == 1u64
+        assert og_engine.store.load_partial(root, "other").is_none()
+        og_engine.store.clear_partial(root, "moss")
+        assert og_engine.store.load_partial(root, "moss").is_none()
+    }
+    true
+}
+
+test "store streams chunks to disk, resumes state and prunes" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("og-engine")?
+        let root = tmp.path()
+        let ok = try { store_body(root)? } catch { _ => false }
+        tmp.close_quiet()
+        assert ok
+    }
+}
+
+priv fn test_game(root: str, drm_free: bool) -> og_engine.launch.Game {
+    og_engine.launch.Game { slug: "moss", version: "1.0", install_root: root.clone(), exe: "run.sh", args: [], drm_free, ticket_path: "" }
+}
+
+priv fn launch_body(root: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    {
+        og_engine.store.write_chunk(root, "run.sh", 0u64, std.bytes.of_str("#!/bin/sh\necho starting\necho bad thing >&2\nexit 7\n"), true)?
+        let ended = try { og_engine.launch.run(test_game(root, true), .None)? } catch {
+            og_engine.launch.LaunchError.Refused { .. } => { return false }
+            og_engine.launch.LaunchError.Spawn { .. } => { return false }
+        }
+        assert ended.exit_code == 7
+        let .Some(r) = ended.crash else { return false }
+        assert r.output_tail.contains("starting")
+        assert r.output_tail.contains("bad thing")
+    }
+    true
+}
+
+test "launch captures exit code and output of a crashing game" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("og-launch")?
+        let root = tmp.path()
+        let ok = try { launch_body(root)? } catch { _ => false }
+        tmp.close_quiet()
+        assert ok
+    }
+}
+
+test "launch refuses a DRM game without a verified ticket" {
+    let g = test_game("/nowhere", false)
+    let no_ticket = try { og_engine.launch.check_may_start(g, .None)?; true } catch {
+        og_engine.launch.LaunchError.Refused { .. } => false
+        og_engine.launch.LaunchError.Spawn { .. } => true
+    }
+    assert !no_ticket
+    let t = og_engine.launch.Ticket { public_key: [1u8], body: [2u8], signature: [3u8] }
+    let forged = try { og_engine.launch.check_may_start(g, .Some(t))?; true } catch {
+        og_engine.launch.LaunchError.Refused { .. } => false
+        og_engine.launch.LaunchError.Spawn { .. } => true
+    }
+    assert !forged
+}
