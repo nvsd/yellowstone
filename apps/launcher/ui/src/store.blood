@@ -120,7 +120,7 @@ priv fn featured_tray(mut v: ui.View<Msg>, s: State, t: Tok) {
             let g = e.games[f]
             v.row("card", ui.Box { h: .Fill, gap: 20.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.all(8.0), ..card_style(t) }) }) { mut v =>
                 v.on_click(Msg.Open(f))
-                cover(mut v, "cover", f, "", .Fixed(380.0), 236.0)
+                cover(mut v, "cover", f, "", .Fixed(380.0), 304.0)
                 v.col("info", ui.Box { gap: 10.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 12.0, bottom: 8.0 } }) { mut v =>
                     txt(mut v, "title", g.title, 28.0, ui.FACE_MEDIUM, t.text)
                     para(mut v, "blurb", g.blurb, 14.0, t.text2)
@@ -182,8 +182,36 @@ priv fn side_cards(mut v: ui.View<Msg>, s: State, t: Tok) {
 
 priv fn skeleton_grid(mut v: ui.View<Msg>, t: Tok) {
     let four = [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]
+    // Same blocks as the loaded page, so nothing jumps when the catalog arrives.
+    v.row("top", ui.Box { gap: 12.0 }) { mut v =>
+        v.col("featured", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+            tray_head(mut v, "FEATURED THIS WEEK", t.idle, "", t)
+            v.row("card", ui.Box { gap: 20.0, align: .Center, style: v.style(ui.Style { pad: ui.Insets.all(8.0), ..card_style(t) }) }) { mut v =>
+                v.rect("cover", ui.Box { w: .Fixed(380.0), h: .Fixed(304.0), style: v.style(ui.Style { bg: .Some(t.sunken), radius: 9.0 }) })
+                v.col("info", ui.Box { gap: 12.0 }) { mut v =>
+                    skeleton(mut v, "a", 240.0, 28.0, t)
+                    skeleton(mut v, "b", 320.0, 14.0, t)
+                    skeleton(mut v, "c", 180.0, 22.0, t)
+                    skeleton(mut v, "d", 132.0, 44.0, t)
+                }
+            }
+        }
+        v.col("side", ui.Box { w: .Fixed(320.0), gap: 12.0 }) { mut v =>
+            for k in 0..2u64 {
+                v.col_ix(k, ui.Box { h: .Fill, gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
+                    v.row("head", ui.Box { h: .Fixed(34.0), align: .Center, pad: ui.Insets.xy(12.0, 4.0) }) { mut v => skeleton(mut v, "l", 84.0, 10.0, t) }
+                    v.col("card", ui.Box { h: .Fill, gap: 8.0, style: v.style(card_style(t)) }) { mut v =>
+                        skeleton(mut v, "a", 140.0, 16.0, t)
+                        skeleton(mut v, "b", 220.0, 12.0, t)
+                    }
+                }
+            }
+        }
+    }
+    v.row("tabs", ui.Box { h: .Fixed(34.0), align: .Center }) { mut v => skeleton(mut v, "t", 330.0, 34.0, t) }
+    v.row("chips", ui.Box { h: .Fixed(28.0), align: .Center }) { mut v => skeleton(mut v, "c", 600.0, 28.0, t) }
     v.col("catalog", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
-        tray_head(mut v, "LOADING THE STORE", t.idle, "", t)
+        tray_head(mut v, "GAMES", t.idle, "", t)
         v.grid("grid", ui.Box { gap: 6.0 }, four) { mut v =>
             for i in 0..8u64 {
                 v.col_ix(i, ui.Box { h: .Fill, gap: 10.0, style: v.style(ui.Style { pad: ui.Insets { left: 6.0, top: 6.0, right: 6.0, bottom: 12.0 }, ..card_style(t) }) }) { mut v =>

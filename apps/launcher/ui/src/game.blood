@@ -100,7 +100,11 @@ priv fn purchase_tray(mut v: ui.View<Msg>, s: State, i: u64, g: Game, t: Tok) {
         v.row("foot", ui.Box { gap: 6.0 }) { mut v =>
             if g.owned {
                 action_button(mut v, "act", i, g, offline, .Fill, 44.0, t)
-                icon_button(mut v, "more", .More, false, t, Msg.Menu(i))
+                v.row("more", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0), align: .Center, justify: .Center, style: v.style(ui.Style { pad: ui.Insets.all(0.0), ..secondary_style(t) }) }) { mut v =>
+                    v.on_click(Msg.Menu(i))
+                    v.describe(0u8, "more")
+                    icon(mut v, "i", .More, 16.0, t.text2)
+                }
             } else if offline {
                 button_disabled(mut v, "act", "Unavailable offline", primary_style(t), .Fill, 44.0)
             } else if g.pending {

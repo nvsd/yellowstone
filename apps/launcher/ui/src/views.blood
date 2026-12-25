@@ -338,8 +338,9 @@ priv fn shortcut(mut v: ui.View<Msg>, key: str, cap: str, label: str, t: Tok) {
 
 pub fn draw_settings(s: State, t: Tok, mut v: ui.View<Msg>) {
     let e = s.eng
-    v.col("narrow", ui.Box { max_w: 760.0, gap: 24.0 }) { mut v =>
     txt(mut v, "title", "Settings", 20.0, ui.FACE_MEDIUM, t.text)
+    v.row("cols", ui.Box { gap: 12.0 }) { mut v =>
+    v.col("left", ui.Box { gap: 12.0 }) { mut v =>
     v.col("account", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
         tray_head(mut v, "ACCOUNT", t.ok, "", t)
         setting(mut v, "user", "Signed in", "Your Open Games account", e.user, false, t)
@@ -371,6 +372,8 @@ pub fn draw_settings(s: State, t: Tok, mut v: ui.View<Msg>) {
             chip(mut v, "c3", "50 MB/s", e.bandwidth_cap_kbps == 50000, t, Msg.SetCap(3))
         }
     }
+    }
+    v.col("right", ui.Box { gap: 12.0 }) { mut v =>
     v.col("look", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
         tray_head(mut v, "APPEARANCE", t.warn, "", t)
         switch_row(mut v, "dark", "Dark theme", "Same layout, darker surfaces", s.dark, t, Msg.ToggleDark)
@@ -384,6 +387,7 @@ pub fn draw_settings(s: State, t: Tok, mut v: ui.View<Msg>) {
             shortcut(mut v, "s4", "Enter", "Activate the focused control", t)
             shortcut(mut v, "s5", "Esc", "Close the top layer or go back", t)
         }
+    }
     }
     }
 }
