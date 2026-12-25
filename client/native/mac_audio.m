@@ -42,6 +42,13 @@ static OSStatus audio_render_cb(void *inRefCon,
     uint32_t w = atomic_load_explicit(&g_ring_w, memory_order_acquire);
     uint32_t avail = w - r;
 
+    // Consumer-only drift trim (true lock-free SPSC: only render callback modifies g_ring_r!)
+    if (avail > g_max_samples && avail > g_target_samples + need) {
+        uint32_t trim = ((avail - g_target_samples) / 2) * 2;
+        r += trim;
+        avail -= trim;
+    }
+
     if (avail < need) {
         // Play what we have with smooth linear ramp to zero to eliminate clicks
         for (uint32_t i = 0; i < avail; i++) {
@@ -129,11 +136,9 @@ void geyser_cli_audio_push_i16(const int16_t *samples, size_t sample_count) {
     uint32_t r = atomic_load_explicit(&g_ring_r, memory_order_acquire);
     uint32_t w = atomic_load_explicit(&g_ring_w, memory_order_relaxed);
     uint32_t avail = w - r;
-
-    // Gentle drift trim if producer runs ahead of macOS CoreAudio clock
-    if (avail > g_max_samples) {
-        uint32_t trim = ((avail - g_target_samples) / 2) * 2;
-        atomic_store_explicit(&g_ring_r, r + trim, memory_order_release);
+    if (avail + (uint32_t)sample_count >= CLI_AUDIO_RING_CAP) {
+        // Buffer full — drop incoming chunk rather than racing on consumer's g_ring_r
+        return;
     }
 
     const float scale = 1.0f / 32768.0f;

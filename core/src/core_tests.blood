@@ -575,23 +575,23 @@ test "recommendation engine picks optimal pc monitor mode and bitrate for wifi a
     assert wifi_rec.recommended.width == 2560u32
     assert wifi_rec.recommended.height == 1440u32
     assert wifi_rec.recommended.fps == 120u32
-    assert wifi_rec.recommended.bitrate_kbps == 80000u32
+    assert wifi_rec.recommended.bitrate_kbps == 100000u32
     assert !wifi_rec.recommended.lock_bitrate
     // Quality picks sharpest supported PC mode (2560x1440@120Hz) at higher bitrate
     assert wifi_rec.quality.width == 2560u32
     assert wifi_rec.quality.height == 1440u32
     assert wifi_rec.quality.fps == 120u32
-    assert wifi_rec.quality.bitrate_kbps == 100000u32
-    // Low latency picks native-aspect 1920x1080@120Hz at 50 Mbps
+    assert wifi_rec.quality.bitrate_kbps == 150000u32
+    // Low latency picks native-aspect 1920x1080@120Hz at 60 Mbps
     assert wifi_rec.low_latency.width == 1920u32
     assert wifi_rec.low_latency.height == 1080u32
-    assert wifi_rec.low_latency.bitrate_kbps == 50000u32
+    assert wifi_rec.low_latency.bitrate_kbps == 60000u32
 
     // Wired Ethernet (0.5ms ping, 0.1ms jitter) unlocks higher bitrate & bitrate lock
     let eth_rec = geyser_core.recommend.build_recommendations(host_info, 3456u32, 2234u32, 120u32, 500u64, 100u64)
     assert eth_rec.link_label == "Wired / Ultra-Fast LAN"
     assert eth_rec.recommended.lock_bitrate
-    assert eth_rec.quality.bitrate_kbps == 150000u32
+    assert eth_rec.quality.bitrate_kbps == 200000u32
 }
 
 pub fn bench_fec_encode_16x4_1120b(mut b: std.perf.Bencher) -> u64 {

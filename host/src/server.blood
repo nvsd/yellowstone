@@ -661,6 +661,62 @@ priv fn media_streamer_loop(
             continue
         }
 
+        let target = std.sys.SocketAddr.v4(cli_ip, cli_port)
+        let cipher = geyser_core.crypto.UdpCipher.new(udp_key)
+
+        // Drain all ready 5ms stereo audio chunks continuously (48kHz stereo = 800 samples per 120Hz frame,
+        // so draining in a loop ensures zero dropped samples and crisp glitch-free audio!)
+        for _ in 0u64..8u64 {
+            let samples_read = geyser_host.native.HostHal.audio_read_i16(mut audio_pcm)
+            if samples_read < 2 {
+                break
+            }
+            let a_slice = audio_pcm[0..samples_read.to_u64()]
+            let a_flags: u8 = 0u8
+            let ok = if acodec == geyser_core.protocol.AUDIO_ADPCM {
+                a_flags = geyser_core.protocol.FLAG_AUDIO_ADPCM
+                try {
+                    geyser_core.audio.encode_stereo_adpcm(a_slice, mut audio_encoded)?
+                    true
+                } catch {
+                    _ => false
+                }
+            } else {
+                geyser_core.audio.encode_pcm16_le(a_slice, mut audio_encoded)
+                true
+            }
+            if ok && !audio_encoded.is_empty() {
+                let ahdr = geyser_core.protocol.MediaPacketHeader {
+                    packet_type: geyser_core.protocol.PKT_AUDIO_DATA
+                    flags: a_flags
+                    session_id: sess_id
+                    seq
+                    frame_id
+                    shard_index: 0u16
+                    data_shards: 1u16
+                    parity_shards: 0u16
+                    payload_len: audio_encoded.len().to_u16()
+                    timestamp_us: geyser_core.protocol.now_us()
+                }
+                seq += 1u32
+                try {
+                    geyser_core.transport.seal_media_datagram(
+                        cipher,
+                        geyser_core.crypto.DIR_HOST_TO_CLIENT_MEDIA,
+                        ahdr,
+                        audio_encoded.view_of(),
+                        mut wire_buf,
+                    )?
+                    let _ = std.sys.Net.send_to(media_sock, target, wire_buf.view_of())?
+                } catch {
+                    _ => ()
+                }
+            }
+            if samples_read < 480 {
+                break
+            }
+        }
+
         let now = geyser_core.protocol.now_us()
         let frame_period_us = if fps > 0u32 { 1000000u64 / fps.to_u64() } else { 16666u64 }
         if next_frame_due_us == 0u64 {
@@ -675,9 +731,6 @@ priv fn media_streamer_loop(
             continue
         }
         next_frame_due_us = now + frame_period_us
-
-        let target = std.sys.SocketAddr.v4(cli_ip, cli_port)
-        let cipher = geyser_core.crypto.UdpCipher.new(udp_key)
 
         // 1. Capture + Hardware Encode Video Frame
         let enc_len = geyser_host.native.HostHal.video_encode_frame(
@@ -765,52 +818,6 @@ priv fn media_streamer_loop(
                     st.frames_encoded += 1u64
                     st.last_capture_us = cap_us_out[0]
                     st.last_encode_us = enc_us_out[0]
-                }
-            }
-        }
-
-        // 2. Capture + Send 5ms Audio Chunk (Lossless PCM16 or 4:1 ADPCM)
-        let samples_read = geyser_host.native.HostHal.audio_read_i16(mut audio_pcm)
-        if samples_read >= 2 {
-            let a_slice = audio_pcm[0..samples_read.to_u64()]
-            let a_flags: u8 = 0u8
-            let ok = if acodec == geyser_core.protocol.AUDIO_ADPCM {
-                a_flags = geyser_core.protocol.FLAG_AUDIO_ADPCM
-                try {
-                    geyser_core.audio.encode_stereo_adpcm(a_slice, mut audio_encoded)?
-                    true
-                } catch {
-                    _ => false
-                }
-            } else {
-                geyser_core.audio.encode_pcm16_le(a_slice, mut audio_encoded)
-                true
-            }
-            if ok && !audio_encoded.is_empty() {
-                let ahdr = geyser_core.protocol.MediaPacketHeader {
-                    packet_type: geyser_core.protocol.PKT_AUDIO_DATA
-                    flags: a_flags
-                    session_id: sess_id
-                    seq
-                    frame_id
-                    shard_index: 0u16
-                    data_shards: 1u16
-                    parity_shards: 0u16
-                    payload_len: audio_encoded.len().to_u16()
-                    timestamp_us: geyser_core.protocol.now_us()
-                }
-                seq += 1u32
-                try {
-                    geyser_core.transport.seal_media_datagram(
-                        cipher,
-                        geyser_core.crypto.DIR_HOST_TO_CLIENT_MEDIA,
-                        ahdr,
-                        audio_encoded.view_of(),
-                        mut wire_buf,
-                    )?
-                    let _ = std.sys.Net.send_to(media_sock, target, wire_buf.view_of())?
-                } catch {
-                    _ => ()
                 }
             }
         }

@@ -168,29 +168,29 @@ pub fn recommend_for_preset(
     let bitrate_kbps: u32 = match preset {
         RecommendPreset.Balanced => {
             if tier == 2u8 {
-                if high_res { 110000u32 } else { 90000u32 }
+                if high_res { 150000u32 } else { 110000u32 }
             } else if tier == 1u8 {
-                if high_res { 80000u32 } else { 70000u32 }
+                if high_res { 100000u32 } else { 80000u32 }
             } else {
-                40000u32
+                50000u32
             }
         }
         RecommendPreset.Quality => {
             if tier == 2u8 {
-                if high_res { 150000u32 } else { 120000u32 }
+                if high_res { 200000u32 } else { 150000u32 }
             } else if tier == 1u8 {
-                if high_res { 100000u32 } else { 85000u32 }
+                if high_res { 150000u32 } else { 110000u32 }
             } else {
-                55000u32
+                75000u32
             }
         }
         RecommendPreset.LowLatency => {
             if tier == 2u8 {
-                70000u32
+                80000u32
             } else if tier == 1u8 {
-                50000u32
+                60000u32
             } else {
-                30000u32
+                35000u32
             }
         }
     }

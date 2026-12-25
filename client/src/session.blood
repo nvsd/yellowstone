@@ -272,7 +272,7 @@ pub fn run_stream_session(
     defer geyser_client.native.ClientHal.video_shutdown()
 
     if gui_mode {
-        let _ = geyser_client.native.ClientHal.audio_init(10u32)
+        let _ = geyser_client.native.ClientHal.audio_init(20u32)
         geyser_client.native.ClientHal.input_start_gamepads()
         let title = "${conn.peer_name} — ${sinfo.actual_width}×${sinfo.actual_height} @ ${sinfo.actual_fps}Hz"
         geyser_client.native.ClientHal.ui_open_stream_window(

@@ -579,11 +579,11 @@ static void apply_codec_api_settings(uint32_t fps, uint32_t bitrate_kbps) {
     v.vt = VT_UI4; v.ulVal = bitrate_kbps * 1000;
     ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncCommonMaxBitRate, &v);
 
-    // Tight low-latency VBV buffer (1.5 frames, capped at 180 KB) so 1440p/4K IDR keyframes
-    // never spike past ~200 KB and trigger IP fragmentation over Wi-Fi!
+    // Tight low-latency VBV buffer (1.5 frames, capped at 220 KB) so 1440p/4K IDR keyframes
+    // never spike past the ~263 KB non-fragmented Wi-Fi MTU limit while allowing high bitrates!
     UINT32 vbv_bytes = (UINT32)(((uint64_t)bitrate_kbps * 1000ULL / 8ULL) * 3ULL / (fps > 0 ? (uint64_t)fps * 2ULL : 120ULL));
     if (vbv_bytes < 65536u) vbv_bytes = 65536u;
-    if (vbv_bytes > 180000u) vbv_bytes = 180000u;
+    if (vbv_bytes > 220000u) vbv_bytes = 220000u;
     v.vt = VT_UI4; v.ulVal = vbv_bytes;
     ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncCommonBufferSize, &v);
 
@@ -921,6 +921,7 @@ void geyser_host_video_set_bitrate(uint32_t bitrate_kbps) {
         v.vt = VT_UI4;
         v.ulVal = bitrate_kbps * 1000;
         ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncCommonMeanBitRate, &v);
+        ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncCommonMaxBitRate, &v);
     }
     LeaveCriticalSection(&g_video_lock);
 }
