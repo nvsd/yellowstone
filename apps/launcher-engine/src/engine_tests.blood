@@ -288,3 +288,58 @@ test "launch refuses a DRM game without a verified ticket" {
     }
     assert !forged
 }
+
+priv fn url_bad(base: str, slug: str, ch: str, v: str) -> bool {
+    try { og_engine.api.manifest_url(base, slug, ch, v)?; false } catch { og_engine.api.ApiError.BadInput { .. } => true }
+}
+
+test "api urls are https only and reject odd input" {
+    assert og_engine.api.manifest_url("https://og.example", "moss", "main", "1.2.0")? == "https://og.example/api/depot/moss/main/1.2.0/manifest"
+    assert og_engine.api.chunk_url("https://og.example", "ab12_cd")? == "https://og.example/api/depot/chunks/ab12_cd"
+    assert url_bad("http://og.example", "moss", "main", "1.0")
+    assert url_bad("https://og.example", "moss", "main/../x", "1.0")
+    assert url_bad("https://og.example", "moss", "main", "..")
+    assert url_bad("https://og.example", "Moss!", "main", "1.0")
+}
+
+test "api chunk responses: accept, follow, retry with backoff, deny, give up" {
+    assert og_engine.api.on_chunk_response(200u64, 0u64, 10u64, 10u64) == og_engine.api.Next.Accept
+    assert og_engine.api.on_chunk_response(200u64, 0u64, 9u64, 10u64) == og_engine.api.Next.Retry { after_ms: 500u64 }
+    assert og_engine.api.on_chunk_response(302u64, 0u64, 0u64, 10u64) == og_engine.api.Next.Follow
+    assert og_engine.api.on_chunk_response(403u64, 0u64, 0u64, 10u64) == og_engine.api.Next.Denied
+    assert og_engine.api.on_chunk_response(404u64, 0u64, 0u64, 10u64) == og_engine.api.Next.GiveUp
+    assert og_engine.api.on_chunk_response(503u64, 2u64, 0u64, 10u64) == og_engine.api.Next.Retry { after_ms: 2000u64 }
+    assert og_engine.api.on_chunk_response(0u64, 5u64, 0u64, 10u64) == og_engine.api.Next.GiveUp
+    assert og_engine.api.redirect_ok("https://r2.example/x?sig=1")
+    assert !og_engine.api.redirect_ok("http://r2.example/x")
+    assert og_engine.api.free_slots(4u64, 1u64) == 3u64
+    assert og_engine.api.free_slots(4u64, 9u64) == 0u64
+}
+
+test "api actions drive the queue and refuse wrong states" {
+    let q = og_engine.queue.new_queue()
+    let ni = og_engine.queue.InstallState.NotInstalled
+    assert og_engine.api.primary_action(ni, false) == og_engine.api.Action.Install
+    assert og_engine.api.primary_action(og_engine.queue.InstallState.Ready, false) == og_engine.api.Action.Play
+    assert og_engine.api.apply(mut q, "moss", ni, og_engine.api.Action.Play) == og_engine.api.Effect.Refused
+    assert og_engine.api.apply(mut q, "moss", ni, og_engine.api.Action.Install) == og_engine.api.Effect.StartDownload
+    assert q.items.len() == 1u64
+    let qd = og_engine.queue.InstallState.Queued
+    assert og_engine.api.apply(mut q, "moss", qd, og_engine.api.Action.Pause) == og_engine.api.Effect.Nothing
+    assert q.items[0].paused
+    assert og_engine.api.primary_action(qd, true) == og_engine.api.Action.Resume
+    assert og_engine.api.apply(mut q, "moss", qd, og_engine.api.Action.Resume) == og_engine.api.Effect.StartDownload
+    assert og_engine.api.apply(mut q, "moss", qd, og_engine.api.Action.Cancel) == og_engine.api.Effect.DeletePartial
+    assert q.items.is_empty()
+    assert og_engine.api.apply(mut q, "../x", ni, og_engine.api.Action.Install) == og_engine.api.Effect.Refused
+}
+
+test "osreg registers the scheme and reads links from args" {
+    assert og_engine.osreg.linux_desktop_entry("/opt/og/launcher").contains("MimeType=x-scheme-handler/opengames;")
+    assert og_engine.osreg.windows_reg("C:\\OG\\launcher.exe").contains("C:\\\\OG\\\\launcher.exe")
+    assert og_engine.osreg.macos_plist_fragment().contains("<string>opengames</string>")
+    let a: Vec<str> = ["launcher", "--uri", "opengames://install/moss"]
+    assert og_engine.osreg.uri_from_args(a) == .Some(og_engine.uri.Action.Install { slug: "moss" })
+    let b: Vec<str> = ["launcher", "opengames://nope/moss"]
+    assert og_engine.osreg.uri_from_args(b).is_none()
+}
