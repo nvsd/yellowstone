@@ -36,3 +36,43 @@ jobs:
         shell: pwsh
         run: |
           clang-cl /c /W3 /O2 /DWIN32_LEAN_AND_MEAN /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS /Ihost/native host/native/win_host.c /Fowin_host.obj
+
+  engine-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OpenSSL and libcurl headers
+        run: sudo apt-get update -q && sudo apt-get install -y -q libssl-dev libcurl4-openssl-dev clang
+      - name: Install Blood toolchain (pinned, checksum verified by the installer)
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh -o install.sh
+          sh install.sh --version 0.0.22
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check and test the launcher engine
+        working-directory: apps/launcher-engine
+        run: |
+          blood check --all-errors
+          blood test -k og_engine
+
+  engine-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood toolchain (pinned version and SHA-256)
+        shell: pwsh
+        run: |
+          $zip = "blood-0.0.22-windows-x86_64.zip"
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.22/$zip" -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne "52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff") { throw "Blood toolchain checksum mismatch: $hash" }
+          Expand-Archive $zip -DestinationPath "$env:RUNNER_TEMP\blood"
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\blood" -Recurse -Filter blood.exe | Select-Object -First 1
+          if (-not $exe) { throw "blood.exe not found in archive" }
+          Add-Content $env:GITHUB_PATH $exe.DirectoryName
+      - name: Check and test the launcher engine
+        shell: pwsh
+        working-directory: apps/launcher-engine
+        run: |
+          blood --version
+          blood check --all-errors
+          blood test -k og_engine --show-output
