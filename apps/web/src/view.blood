@@ -131,33 +131,39 @@ pub fn notice(req: http.Request) -> str {
     s
 }
 
-priv fn nav_link(href: str, label: str, current: str) -> str {
+priv fn nav_link(href: str, icon: str, label: str, current: str) -> str {
     let on: str = if href == current { " aria-current='page'" } else { "" }
-    "<a class='og-tab' href='${href}'${on}>${label}</a>"
+    "<a class='topnav__item' href='${href}'${on}><span class='i i-${icon}' aria-hidden='true'></span><span class='og-navlabel'>${label}</span></a>"
 }
 
-/// The whole document: top bar, then `body` inside the page column.
-/// `section` is `/`, `/library` or `/dev` and marks the current tab. `head` is extra
-/// trusted markup for `<head>` (the checkout page uses it to refresh itself).
+/// The whole document: one compact top bar, then `body` inside the page column.
+/// `section` is `/`, `/library`, `/redeem` or `/dev` and marks the current nav item. `head`
+/// is extra trusted markup for `<head>` (the checkout page uses it to refresh itself).
 pub fn shell(ctx: Ctx, title: str, section: str, head: str, body: str) -> str {
     let s: str = "<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width, initial-scale=1'>"
     s.push("<title>${esc(title)} · Open Games</title><link rel='stylesheet' href='/assets/site.css'>${head}</head>")
-    s.push("<body class='ys'><header class='og-top'><a class='og-logo' href='/'><span class='tile'></span>Open Games</a><nav class='og-tabs' aria-label='Sections'>")
-    s.push(nav_link("/", "Store", section))
-    s.push(nav_link("/library", "Library", section))
-    s.push(nav_link("/dev", "Developer", section))
-    s.push("</nav><form class='og-search' action='/' method='get' role='search'><input class='input' type='search' name='q' placeholder='Search games' aria-label='Search games'></form>")
-    s.push("<a class='btn btn--ghost' href='/redeem'>Redeem a key</a>")
+    s.push("<body class='ys'><header class='titlebar og-top'><a class='topbar__brand' href='/'><span class='tile'></span><span class='og-brandname'>Open Games</span></a><nav class='topnav' aria-label='Sections'>")
+    s.push(nav_link("/", "store", "Store", section))
+    s.push(nav_link("/library", "library", "Library", section))
+    s.push(nav_link("/redeem", "plus", "Redeem", section))
+    s.push(nav_link("/dev", "laptop", "Developer", section))
+    s.push("</nav>")
+    if ctx.mock {
+        s.push("<span class='badge og-mockbadge' title='Sample data only. Nothing here is purchased, signed or verified.'><span class='dot dot--warn'></span>Mock data</span>")
+    }
+    s.push("<form class='field og-search' action='/' method='get' role='search'><span class='i i-search' aria-hidden='true'></span><input type='search' name='q' placeholder='Search the store' aria-label='Search the store'></form>")
     if ctx.user is .Some(u) {
-        s.push("<a class='btn' href='/settings'>${esc(u.display_name)}</a><form action='/logout' method='post'><button class='btn btn--ghost' type='submit'>Log out</button></form>")
+        s.push("<details class='og-menu'><summary class='topbar__account' aria-label='Account: ${esc(u.display_name)}'><span class='avatar'></span><span class='og-acct truncate'>${esc(u.display_name)}</span><span class='i i-chevron-updown i--sm' aria-hidden='true'></span></summary>")
+        s.push("<div class='menu og-menu__pop'><div class='menu__panel'><div class='menu__label truncate'>${esc(u.email)}</div><a class='menu__item' href='/library'><span class='i i-library' aria-hidden='true'></span>Library</a><a class='menu__item' href='/settings'><span class='i i-settings' aria-hidden='true'></span>Settings</a><div class='menu__sep'></div>")
+        s.push("<form action='/logout' method='post'><button class='menu__item' type='submit'><span class='i i-logout' aria-hidden='true'></span>Log out</button></form></div></div></details>")
     } else {
         s.push("<a class='btn btn--primary' href='/login'>Sign in</a>")
     }
-    s.push("</header>")
+    s.push("</header><main class='page'>${body}</main>")
     if ctx.mock {
-        s.push("<div class='og-mock'>Mock backend: sample data only. Nothing here is purchased, signed or verified.</div>")
+        s.push("<footer class='og-foot'>Mock backend: sample data only. Nothing here is purchased, signed or verified.</footer>")
     }
-    s.push("<main class='page'>${body}</main></body></html>")
+    s.push("</body></html>")
     s
 }
 
