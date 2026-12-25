@@ -60,6 +60,7 @@ pub fn dev_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/dev/g/{slug}/support-test", 200)?
     b.add(.Post, "/dev/g/{slug}/builds/channel", 201)?
     b.add(.Post, "/dev/g/{slug}/builds/changelog", 202)?
+    b.add(.Post, "/dev/g/{slug}/key/check", 203)?
 }
 
 pub fn dev_dispatch(ctx: Ctx, req: http.Request, slug: str, id: u32) -> http.Response needs { Backend, DevApi } {
@@ -67,6 +68,7 @@ pub fn dev_dispatch(ctx: Ctx, req: http.Request, slug: str, id: u32) -> http.Res
         200 => dev_support_test_action(ctx, slug),
         201 => dev_channel_action(ctx, req, slug),
         202 => dev_changelog_action(ctx, req, slug),
+        203 => dev_key_check_action(ctx, req, slug),
         _ => error_page(ctx, 404, "That page does not exist."),
     }
 }
@@ -288,45 +290,6 @@ priv fn split_list(text: str, sep: str, max: u64) -> Vec<str> {
         if item.len() > 0 && out.len() < max { out.push(item) }
     }
     out
-}
-
-/// `/dev/g/{slug}/key`: register or rotate the ML-DSA-65 public key.
-pub fn dev_key_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
-    let here: str = "/dev/g/${enc(slug)}/key"
-    if ctx.user is .None { return need_login(here) }
-    let g: Game = dev_game(ctx, slug) catch {
-        ApiError { status, message } => return error_page(ctx, status, message)
-    }
-    let has: bool = g.publisher_key.len() > 0
-    let s: str = "<section class='tray'><div class='tray__head'>${eyebrow("info", "Current key")}"
-    if has {
-        s.push("${badge("active", "Registered")}</div><div class='card og-stack'><pre class='og-pre'>${esc(g.publisher_key)}</pre><span class='help'>Public key only. Manifests pushed with <span class='mono'>og push</span> must be signed by the matching private key, which never leaves your machine.</span></div>")
-    } else {
-        s.push("${badge("pending", "Missing")}</div><div class='card og-empty'><p class='t-title'>No publisher key</p><p class='muted'>Register one before pushing builds.</p></div>")
-    }
-    let heading: str = if has { "Rotate key" } else { "Register key" }
-    s.push("</section><section class='tray'><div class='tray__head'>${eyebrow("violet", heading)}</div><form class='card form' action='${here}' method='post'>")
-    s.push("<div class='form__row'><label class='label' for='public_key'>ML-DSA-65 public key</label><textarea class='textarea input--mono' id='public_key' name='public_key' required spellcheck='false'></textarea><span class='help'>Paste the public key only. Never paste a private key here.</span></div>")
-    if has {
-        s.push("<label class='check'><input type='checkbox' name='confirm' value='1' required>I understand that builds signed with the old key will stop verifying</label>")
-    }
-    s.push("<div><button class='btn btn--primary' type='submit'>${heading}</button></div></form></section>")
-    dev_shell(ctx, req, g, "/key", "Publisher key", "The key Open Games uses to verify the manifests you push.", s)
-}
-
-/// `POST /dev/g/{slug}/key`: `POST /api/dev/games/{slug}/keys`.
-pub fn dev_key_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
-    let here: str = "/dev/g/${enc(slug)}/key"
-    if ctx.user is .None { return need_login(here) }
-    let form: Vec<(str, str)> = form_of(req)
-    let key: str = field(form, "public_key")
-    if key.contains("PRIVATE") {
-        return redirect_note(here, "err", "That looks like a private key. It was not sent or stored. Paste the public key.")
-    }
-    Backend.dev_set_key(ctx.token, slug, key) catch {
-        ApiError { message, .. } => return redirect_note(here, "err", message)
-    }
-    redirect_note(here, "ok", "Publisher key saved.")
 }
 
 /// `/dev/g/{slug}/payments`: pricing model, external checkout and webhook secret.
