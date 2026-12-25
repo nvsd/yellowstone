@@ -74,6 +74,7 @@ pub fn add_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/mock/checkout", 36)?
     b.add(.Get, "/health", 37)?
     b.add(.Get, "/register", 38)?
+    b.add(.Get, "/favicon.ico", 39)?
 }
 
 pub fn dispatch(cfg: SiteConfig, req: http.Request) -> http.Response needs { Backend } {
@@ -83,6 +84,7 @@ pub fn dispatch(cfg: SiteConfig, req: http.Request) -> http.Response needs { Bac
             .with_content_type("text/css; charset=utf-8")
             .with_header("Cache-Control", "public, max-age=300")
     }
+    if id == 39 { return http.Response.no_content() }
     if id == 37 { return http.Response.text(200, "web: ok\napi: ${Backend.health()}\n") }
     let ctx: Ctx = ctx_of(cfg, req)
     if req.method() == .Post && !same_origin(req) {

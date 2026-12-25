@@ -1,0 +1,74 @@
+/// Request-level tests: the whole app is driven through `http.call`, with no socket.
+namespace og.web
+
+priv fn test_cfg() -> SiteConfig {
+    SiteConfig { css: "body{}" }
+}
+
+test "public pages answer 200" {
+    provide { Backend.Mock, Site(test_cfg()) } {
+        assert http.call(.Get, "/").status == 200
+        assert http.call(.Get, "/?q=marsh&os=linux&drm_free=1&price=paid").status == 200
+        assert http.call(.Get, "/g/tidewrights").status == 200
+        assert http.call(.Get, "/redeem").status == 200
+        assert http.call(.Get, "/login").status == 200
+        assert http.call(.Get, "/assets/site.css").status == 200
+        assert http.call(.Get, "/health").status == 200
+    }
+}
+
+test "an unknown game is a 404 page" {
+    provide { Backend.Mock, Site(test_cfg()) } {
+        assert http.call(.Get, "/g/no-such-game").status == 404
+    }
+}
+
+test "signed-out visitors are sent to sign in" {
+    provide { Backend.Mock, Site(test_cfg()) } {
+        let lib = http.call(.Get, "/library")
+        assert lib.status == 303
+        assert (lib.header("Location") ?? "") == "/login?next=%2Flibrary"
+        assert http.call(.Get, "/dev").status == 303
+        assert http.call(.Get, "/settings").status == 303
+        assert http.call(.Post, "/g/glasswing/claim").status == 303
+    }
+}
+
+test "signing in sets the session cookie and opens the library" {
+    provide { Backend.Mock, Site(test_cfg()) } {
+        let form: str = "Content-Type: application/x-www-form-urlencoded\r\n"
+        let r = http.call(.Post, "/login", form, "email=player%40example.com&password=playerpass&next=%2Flibrary")
+        assert r.status == 303
+        assert (r.header("Location") ?? "") == "/library"
+        let cookie: str = r.header("Set-Cookie") ?? ""
+        assert cookie.starts_with("og_session=mock-session-")
+        assert cookie.contains("HttpOnly")
+        let token: str = http.Cookie.get(cookie, "og_session") ?? ""
+        assert http.call(.Get, "/library", "Cookie: og_session=${token}\r\n").status == 200
+        assert http.call(.Get, "/dev/g/tidewrights", "Cookie: og_session=${token}\r\n").status == 404
+    }
+}
+
+test "a wrong password goes back to the form without a cookie" {
+    provide { Backend.Mock, Site(test_cfg()) } {
+        let r = http.call(.Post, "/login", "", "email=player%40example.com&password=nope")
+        assert r.status == 303
+        assert (r.header("Location") ?? "").starts_with("/login?")
+        assert r.header("Set-Cookie").is_none()
+    }
+}
+
+test "a form posted from another site is refused" {
+    provide { Backend.Mock, Site(test_cfg()) } {
+        let r = http.call(.Post, "/logout", "Host: shop.example\r\nOrigin: https://evil.example\r\n")
+        assert r.status == 403
+        let ok = http.call(.Post, "/logout", "Host: shop.example\r\nOrigin: https://shop.example\r\n")
+        assert ok.status == 303
+    }
+}
+
+test "the mock checkout page is absent when the mock is off" {
+    provide { Backend.Mock, Site(SiteConfig { css: "", mock: false }) } {
+        assert http.call(.Get, "/mock/checkout?intent=x").status == 404
+    }
+}

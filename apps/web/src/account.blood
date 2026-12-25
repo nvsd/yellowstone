@@ -19,13 +19,13 @@ pub fn login_page(ctx: Ctx, req: http.Request) -> http.Response {
     if register {
         s.push("<div class='form__row'><label class='label' for='display_name'>Display name</label><input class='input' id='display_name' name='display_name' autocomplete='nickname' maxlength='64'></div>")
     }
-    let pw_hint: str = if register { "new-password" } else { "current-password" }
+    let pw_rule: str = if register { "minlength='8' autocomplete='new-password'" } else { "autocomplete='current-password'" }
     s.push("<div class='form__row'><label class='label' for='email'>Email</label><input class='input' id='email' name='email' type='email' required autocomplete='email' value='${esc(query(req, "email"))}'></div>")
-    s.push("<div class='form__row'><label class='label' for='password'>Password</label><input class='input' id='password' name='password' type='password' required minlength='8' autocomplete='${pw_hint}'></div>")
+    s.push("<div class='form__row'><label class='label' for='password'>Password</label><input class='input' id='password' name='password' type='password' required ${pw_rule}></div>")
     let cta: str = if register { "Create account" } else { "Sign in" }
     s.push("<div><button class='btn btn--primary btn--block' type='submit'>${cta}</button></div>")
     if ctx.mock && !register {
-        s.push("<p class='help'>Mock accounts: <span class='mono'>player@example.com</span> / <span class='mono'>playerpass</span>, or <span class='mono'>dev@example.com</span> / <span class='mono'>devpass</span> for the developer portal.</p>")
+        s.push("<p class='help'>Mock accounts: <span class='mono'>player@example.com</span> / <span class='mono'>playerpass</span>, or <span class='mono'>dev@example.com</span> / <span class='mono'>developerpass</span> for the developer portal.</p>")
     }
     s.push("</form></section>")
     html(200, shell(ctx, cta, "", "", s))

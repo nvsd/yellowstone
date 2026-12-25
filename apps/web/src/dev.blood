@@ -65,7 +65,7 @@ priv fn dev_game(ctx: Ctx, slug: str) -> Game needs { Backend } fails { ApiError
 
 priv fn sub_link(slug: str, tail: str, label: str, current: str) -> str {
     let on: str = if tail == current { " aria-current='page'" } else { "" }
-    "<a class='nav__item' href='/dev/g/${enc(slug)}${tail}'${on}><span class='nav__label'>${label}</span></a>"
+    "<a class='nav__item' href='/dev/g/${enc(slug)}${tail}'${on}>${label}</a>"
 }
 
 /// A portal page for one game: side navigation, heading, then `body`.
@@ -103,7 +103,7 @@ pub fn dev_home_page(ctx: Ctx, req: http.Request) -> http.Response needs { Backe
     }
     s.push("</section><section class='tray og-narrow'><div class='tray__head'>${eyebrow("violet", "New game")}</div><form class='card form' action='/dev/games' method='post'>")
     s.push("<div class='form__row'><label class='label' for='title'>Title</label><input class='input' id='title' name='title' required maxlength='80'></div>")
-    s.push("<div class='form__row'><label class='label' for='slug'>Slug</label><input class='input input--mono' id='slug' name='slug' required pattern='[a-z0-9-]{2,48}' placeholder='my-game'><span class='help'>The address of the game page: <span class='mono'>/g/my-game</span>. Lowercase letters, digits and hyphens. It cannot be changed later.</span></div>")
+    s.push("<div class='form__row'><label class='label' for='slug'>Slug</label><input class='input input--mono' id='slug' name='slug' required pattern='(?:[a-z0-9]|-){2,48}' placeholder='my-game'><span class='help'>The address of the game page: <span class='mono'>/g/my-game</span>. Lowercase letters, digits and hyphens. It cannot be changed later.</span></div>")
     s.push("<div><button class='btn btn--primary' type='submit'>Create listing</button></div></form></section>")
     html(200, shell(ctx, "Developer portal", "/dev", "", s))
 }

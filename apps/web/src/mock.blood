@@ -75,7 +75,7 @@ priv fn seed_game(slug: str, title: str, developer: str, tag: str, price_cents: 
         pwyw: false,
         download_bytes: (i + 2) * 1_300_000_000,
         installed_bytes: (i + 2) * 2_900_000_000,
-        latest_version: "1.${i % 5}.${i}",
+        latest_version: "1.${i % 5 + 1}.${i}",
         discord_invite: if i % 2 == 0 { "https://discord.gg/mock-${slug}" } else { "" },
         media: ["Screenshot 1", "Screenshot 2", "Screenshot 3"],
         art_from: from.clone(),
@@ -116,7 +116,7 @@ pub fn MockDb.seed() -> MockDb {
     }
     let dev: MockUser = MockUser {
         user: User { id: 1, email: "dev@example.com", display_name: "Kelp & Lantern", is_dev: true },
-        password: "devpass",
+        password: "developerpass",
         discord: DiscordLink { linked: false, username: "", synced: "" },
     }
     let player: MockUser = MockUser {
@@ -652,7 +652,7 @@ test "mock: a paid checkout becomes an entitlement only after it is settled" {
 
 test "mock: a redeem key works once" {
     provide { Backend.Mock } {
-        let token = Backend.login("dev@example.com", "devpass")?
+        let token = Backend.login("dev@example.com", "developerpass")?
         let got = Backend.redeem(token, " MOCK-KILN-0001 ")?
         assert got.slug == "kilnfire"
         let again: bool = try { let _ = Backend.redeem(token, "MOCK-KILN-0001")?; true } catch { ApiError { .. } => false }
