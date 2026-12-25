@@ -38,3 +38,10 @@ shareable extern service Http {
         mut location: [u8],
     ) -> i64 = "og_http_post"
 }
+
+// Binding to native/og_open.c (og_open_win.c on Windows): opens an https page
+// in the default browser. 1 = started, 0 = refused, -1 = could not start.
+shareable extern service Shell {
+    fn url_ok(url: [u8]) -> i32 = "og_open_url_ok"
+    fn open_url(url: [u8]) -> i32 = "og_open_url"
+}

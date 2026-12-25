@@ -6,6 +6,7 @@ Plain structs and free functions. The launcher UI polls `queue.Queue` each frame
 |---|---|
 | `og_engine.uri` | Parses `opengames://install/{slug}`, `launch/{slug}`, `auth/callback`; rejects the rest |
 | `og_engine.osreg` | Text to register the scheme on Linux, Windows, macOS; reads a link from launcher args |
+| `og_engine.open` | Opens an https page in the default browser (checked in Blood and in C, no shell) |
 | `og_engine.paths` | OS-standard data and config folders; `safe_join` refuses paths that escape the install folder |
 | `og_engine.queue` | Install states, download queue, pause, resume, cancel, reorder, ETA, bandwidth cap, backoff |
 | `og_engine.plan` | Fresh install, delta update with chunk reuse and pruning, resume, repair of only bad chunks |
