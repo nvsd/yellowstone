@@ -57,6 +57,29 @@ jobs:
           blood check --all-errors
           blood test -k og_engine
 
+  engine-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood toolchain (pinned, checksum verified by the installer)
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh -o install.sh
+          sh install.sh --version 0.0.22
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Vendor OpenSSL 3.5+ (static libcrypto from Homebrew)
+        run: |
+          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+          ./apps/launcher-engine/scripts/vendor-openssl-macos.sh
+      - name: Check and test the launcher engine
+        working-directory: apps/launcher-engine
+        env:
+          OG_NET_TESTS: "1"
+          OG_EXPECT_PQ: "1"
+        run: |
+          blood pkg fetch
+          blood check --all-errors
+          blood test -k og_engine --show-output
+
   engine-windows:
     runs-on: windows-latest
     steps:

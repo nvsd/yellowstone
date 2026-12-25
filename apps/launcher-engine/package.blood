@@ -13,14 +13,18 @@ Package {
             c_flags: ["-O2"]
             libs: ["crypto", "curl"]
         }
-        // macOS: OpenSSL is not wired in yet, so crypto there is a placeholder
-        // that refuses everything, and there is no transport.
+        // macOS: HTTPS uses the system libcurl. Crypto links OpenSSL when
+        // scripts/vendor-openssl-macos.sh has been run, and is the refusing
+        // placeholder otherwise (see native/og_crypto_mac.c).
         // Windows: HTTPS uses WinHTTP (the operating system's TLS). Crypto links
         // OpenSSL when scripts/vendor-openssl-windows.ps1 has been run, and is
         // the refusing placeholder otherwise (see native/og_crypto_win.c).
         macos: Link {
-            c_sources: ["native/og_crypto_none.c", "native/og_http_none.c", "native/og_open.c"]
+            c_sources: ["native/og_crypto_mac.c", "native/og_http.c", "native/og_open.c"]
+            include_dirs: ["native/vendor/openssl/include"]
+            lib_dirs: ["native/vendor/openssl/lib"]
             c_flags: ["-O2"]
+            libs: ["curl"]
         }
         windows: Link {
             c_sources: ["native/og_crypto_win.c", "native/og_http_win.c", "native/og_open_win.c"]

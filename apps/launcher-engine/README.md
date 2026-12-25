@@ -24,14 +24,14 @@ Plain structs and free functions. The launcher UI polls `queue.Queue` each frame
 - A check passes only when OpenSSL returns exactly 1. ML-DSA-65 and X25519MLKEM768 need OpenSSL 3.5 or newer; on an older libcrypto they refuse.
 - Linux links the system `libcrypto`.
 - Windows links OpenSSL statically. Run `scripts/vendor-openssl-windows.ps1` first: it copies the headers and `libcrypto_static.lib` from an installed OpenSSL (3.5 or newer, checked) into `native/vendor/openssl` and prints the version and file hash. Without that step the build falls back to the refusing placeholder. The hash is logged but not yet pinned.
-- macOS currently builds `native/og_crypto_none.c`, a placeholder that refuses everything.
+- macOS links OpenSSL statically after `scripts/vendor-openssl-macos.sh` (Homebrew `openssl@3`, 3.5 or newer, checked), and falls back to the refusing placeholder without it. Not yet confirmed on a Mac: macOS CI has been queued.
 - CI job `launcher-windows-package` builds the launcher with OpenSSL linked in and uploads it as the `OpenGamesLauncher-windows-x64` artifact. The build is unsigned.
 - Tested on Linux against OpenSSL 3.5.10 (real signature accepted; changed message, signature or key rejected; KEM roundtrip; GCM tamper rejection; NIST GCM and SHA-256 vectors) and against 3.0.13 (post-quantum checks refuse). ML-DSA and ML-KEM were checked by roundtrip and tampering, not against published NIST vectors.
 
 ## Still stand-ins or missing
 - `depot.blood`, `core.blood`, `pqcrypto.blood`, `pkg/depot`, `pkg/sdk` are not in this repository. So the signed-manifest format (`install.SignedManifestV1`, marked `1-provisional`), the manifest shape (`plan.Manifest`) and the chunk id (SHA-256 hex) are this engine's own and provisional. DRM (PlatformLicense) builds are refused: `trust.unwrap_drm_key` has no envelope format to follow.
 - Installs work end to end from a local depot folder (`install.Source.LocalDir`), which the tests use. The same path runs over HTTPS (`Source.Https`) but has not been run against a real Open Games server.
-- HTTPS uses libcurl with certificate and host checks on, https only, no automatic redirects (`native/og_http.c`). Linux links the system libcurl. Windows uses WinHTTP, the operating system's own TLS (`native/og_http_win.c`), with the same rules. macOS builds a placeholder that fails every request. `http.post` sends JSON with the same rules. Concurrent downloads are not wired yet: `http.fetch_chunk` fetches one chunk per call and `api.free_slots` says how many may run.
+- HTTPS uses libcurl with certificate and host checks on, https only, no automatic redirects (`native/og_http.c`). Linux links the system libcurl. Windows uses WinHTTP, the operating system's own TLS (`native/og_http_win.c`), with the same rules. macOS links the system libcurl with the same code as Linux. `http.post` sends JSON with the same rules. Concurrent downloads are not wired yet: `http.fetch_chunk` fetches one chunk per call and `api.free_slots` says how many may run.
 - Gamepad and keyboard navigation live in the UI package.
 
 ## Test
