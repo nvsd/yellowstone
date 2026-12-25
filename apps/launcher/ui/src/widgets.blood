@@ -261,8 +261,21 @@ pub fn device_word() -> str {
     "computer"
 }
 
-/// Where games go by default, written the way this system writes paths.
-pub fn default_library_path() -> str {
+/// Where games go by default: a real folder under the user's own data folder. Falls back
+/// to `og-library` beside the launcher only when the system gives no home folder.
+pub fn default_library_path() -> str needs { std.sys.Env } {
+    if std.os.target() is .Windows {
+        let base = std.sys.Env.var("LOCALAPPDATA") ?? ""
+        return if base.len() > 0 { "${base}\\OpenGames\\library" } else { "og-library" }
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.len() == 0 { return "og-library" }
+    if std.os.target() is .MacOs { return "${home}/Library/Application Support/OpenGames/library" }
+    "${home}/.local/share/OpenGames/library"
+}
+
+/// The default install folder as shown before the real one is known (sample data, tests).
+pub fn library_label() -> str {
     if std.os.target() is .MacOs { return "~/Library/Application Support/OpenGames/library" }
     if std.os.target() is .Windows { return "%LOCALAPPDATA%\\OpenGames\\library" }
     "~/.local/share/OpenGames/library"
