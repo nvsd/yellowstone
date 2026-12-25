@@ -135,8 +135,22 @@ pub fn main() -> u8 {
             }
         }
         if depot.len() > 0 { load_depot_keys(mut state.eng, depot) }
-        // Covers are fetched once and cached; the window is open but empty while that runs.
-        let _ = load_art(mut state.eng, mut sh, art_dir(), !state.eng.offline_mode)
+        // Cached covers load at once. Missing ones are downloaded one game at a time with a
+        // frame shown in between, so the window has its content from the start and covers
+        // appear as they arrive.
+        let adir = art_dir()
+        let used = load_art(mut state.eng, mut sh, adir, false)
+        if !state.eng.offline_mode {
+            for gi in 0..state.eng.games.len() {
+                if !art_missing(state.eng, gi) || !sh.is_open() { continue }
+                state.work_note = "Downloading cover art"
+                scene.invalidate()
+                let kind = scene.step_host_with(state, mut sh, draw)
+                if !(kind is ui.engine.FrameKind.Idle) { let _ = sh.present(mut scene, kind, false) }
+                load_art_game(mut state.eng, mut sh, gi, adir, true, mut used)
+            }
+            state.work_note = ""
+        }
         state.eng.library_path = library.clone()
         state.src = Sources { depot: move depot, library: move library, token: std.sys.Env.var("OG_TOKEN") ?? "" }
         sh.run_with(mut scene, mut state, 16u64, draw, on_live)

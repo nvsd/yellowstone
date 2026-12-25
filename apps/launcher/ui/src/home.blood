@@ -141,7 +141,7 @@ pub fn draw_home(s: State, t: Tok, mut v: ui.View<Msg>) {
         if hero is .Some(h) {
             let g = e.games[h]
             v.row("card", ui.Box { gap: 16.0, align: .Center, style: v.style(card_style(t)) }) { mut v =>
-                art(mut v, "cover", g.art_plain, g.art_aspect, h, .Fixed(176.0), 110.0, 176.0)
+                art(mut v, "cover", g.art_plain, g.art_aspect, h, .Fixed(168.0), 96.0, 168.0)
                 v.col("info", ui.Box { gap: 6.0 }) { mut v =>
                     v.row("h", ui.Box { gap: 10.0, align: .Center }) { mut v =>
                         txt(mut v, "title", g.title, 20.0, ui.FACE_MEDIUM, t.text)
