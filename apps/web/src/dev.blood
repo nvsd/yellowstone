@@ -58,11 +58,15 @@ priv fn https_or_empty(url: str) -> bool {
 /// collide with the ids in `add_routes`.
 pub fn dev_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
     b.add(.Post, "/dev/g/{slug}/support-test", 200)?
+    b.add(.Post, "/dev/g/{slug}/builds/channel", 201)?
+    b.add(.Post, "/dev/g/{slug}/builds/changelog", 202)?
 }
 
 pub fn dev_dispatch(ctx: Ctx, req: http.Request, slug: str, id: u32) -> http.Response needs { Backend, DevApi } {
     match id {
         200 => dev_support_test_action(ctx, slug),
+        201 => dev_channel_action(ctx, req, slug),
+        202 => dev_changelog_action(ctx, req, slug),
         _ => error_page(ctx, 404, "That page does not exist."),
     }
 }
@@ -284,68 +288,6 @@ priv fn split_list(text: str, sep: str, max: u64) -> Vec<str> {
         if item.len() > 0 && out.len() < max { out.push(item) }
     }
     out
-}
-
-priv fn signature_badge(signature: str) -> str {
-    if signature == "verified" { return badge("active", "Verified") }
-    if signature == "invalid" { return badge("failed", "Invalid") }
-    badge("pending", "Not verified")
-}
-
-priv fn scan_badge(scan: str) -> str {
-    if scan == "clean" { return badge("clean", "Clean") }
-    if scan == "pending" { return badge("pending", "Pending") }
-    if scan == "scanning" { return badge("scanning", "Scanning") }
-    badge("failed", "Flagged")
-}
-
-/// `/dev/g/{slug}/builds`: uploaded builds per channel, with publish and promote.
-pub fn dev_builds_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
-    let here: str = "/dev/g/${enc(slug)}/builds"
-    if ctx.user is .None { return need_login(here) }
-    let g: Game = dev_game(ctx, slug) catch {
-        ApiError { status, message } => return error_page(ctx, status, message)
-    }
-    let builds: Vec<Build> = Backend.dev_builds(ctx.token, slug) catch {
-        ApiError { status, message } => return error_page(ctx, status, message)
-    }
-    let s: str = ""
-    if g.publisher_key.len() == 0 {
-        s.push(banner("warn", "No publisher key is registered, so pushed manifests cannot be verified and nothing can be published."))
-    }
-    if builds.len() == 0 {
-        s.push("<section class='tray'><div class='card og-empty'><p class='t-title'>No builds yet</p><p class='muted'>Push one with <span class='mono'>og push</span>. It appears here once uploaded.</p></div></section>")
-    }
-    for b in builds {
-        let state: str = if b.published { badge("active", "Live") } else { badge("queued", "Uploaded") }
-        s.push("<section class='tray'><div class='tray__head'><span class='og-pills'><span class='tag'>${esc(b.channel)}</span><span class='mono'>${esc(b.version)}</span></span>${state}</div><div class='card og-kv'>")
-        s.push("<div class='muted'>Uploaded</div><div class='mono'>${esc(b.uploaded)}</div><div class='muted'>Size</div><div class='mono'>${size_h(b.size_bytes)}</div>")
-        s.push("<div class='muted'>Executables (binfmt)</div><div class='mono'>${esc(b.binfmt)}</div><div class='muted'>Manifest signature</div><div>${signature_badge(b.signature)}</div><div class='muted'>Malware scan</div><div>${scan_badge(b.scan)}</div>")
-        if b.changelog.len() > 0 { s.push("<div class='muted'>Changelog</div><div>${esc(b.changelog)}</div>") }
-        s.push("</div>")
-        if !b.published {
-            let ready: bool = b.signature == "verified" && b.scan == "clean"
-            let off: str = if ready { "" } else { " disabled" }
-            let verb: str = if b.channel == "main" { "Publish" } else { "Publish to ${esc(b.channel)}" }
-            s.push("<form class='card form' action='${here}/publish' method='post'><input type='hidden' name='channel' value='${esc(b.channel)}'><input type='hidden' name='version' value='${esc(b.version)}'>")
-            s.push("<div class='form__row'><label class='label'>Changelog<textarea class='textarea' name='changelog' required maxlength='4000'${off}></textarea></label></div>")
-            s.push("<div class='og-split'><button class='btn btn--primary' type='submit'${off}>${verb}</button>")
-            if !ready { s.push("<span class='help'>Publishing unlocks when the manifest signature is verified and the scan is clean.</span>") }
-            s.push("</div></form>")
-        }
-        s.push("</section>")
-    }
-    dev_shell(ctx, req, g, "/builds", "Builds and channels", "Builds uploaded with <span class='mono'>og push</span>, by channel.", s)
-}
-
-pub fn dev_publish_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
-    let here: str = "/dev/g/${enc(slug)}/builds"
-    if ctx.user is .None { return need_login(here) }
-    let form: Vec<(str, str)> = form_of(req)
-    Backend.dev_publish(ctx.token, slug, field(form, "channel"), field(form, "version"), field(form, "changelog")) catch {
-        ApiError { message, .. } => return redirect_note(here, "err", message)
-    }
-    redirect_note(here, "ok", "Build published.")
 }
 
 /// `/dev/g/{slug}/key`: register or rotate the ML-DSA-65 public key.

@@ -139,3 +139,11 @@
 .dp-save{bottom:8px}
 }
 .dp-addmedia{margin-top:12px}
+.dp-break{overflow-wrap:anywhere}
+.dp-scanbar{margin-top:12px}
+.dp-gap{margin-top:6px}
+.dp-inner{margin:0}
+.dp-drawer .dp-result{align-items:flex-start;flex-wrap:wrap}
+.dp-live{font-size:16px;line-height:24px}
+.dp-banner a{color:var(--text-primary);text-decoration:underline}
+.dp-foot span{min-width:0}

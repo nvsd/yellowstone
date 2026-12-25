@@ -1,0 +1,366 @@
+/// Developer portal: builds and channels (`/dev/g/{slug}/builds`).
+///
+/// RULE: Publish and Promote are offered only for a build whose manifest signature the
+/// server reports as `verified` and whose scan is `clean`. "Verified" is never shown for
+/// anything else, and the actions check again before calling the API.
+namespace og.web
+
+pub fn signature_badge(signature: str) -> str {
+    if signature == "verified" { return badge("active", "Verified") }
+    if signature == "invalid" { return badge("failed", "Invalid") }
+    badge("pending", "Not verified")
+}
+
+pub fn scan_badge(scan: str) -> str {
+    if scan == "clean" { return badge("clean", "Clean") }
+    if scan == "pending" { return badge("pending", "Pending") }
+    if scan == "scanning" { return badge("scanning", "Scanning") }
+    badge("failed", "Flagged")
+}
+
+/// True only when a build may be published or promoted.
+pub fn build_ready(b: Build) -> bool {
+    b.signature == "verified" && b.scan == "clean"
+}
+
+/// The version that is live on `channel`, or empty. On main it is the game's latest
+/// version; elsewhere the first published build listed (the API lists newest first).
+pub fn live_version(g: Game, builds: Vec<Build>, channel: str) -> str {
+    let first: str = ""
+    for b in builds {
+        if b.channel == channel && b.published {
+            if channel == "main" && b.version == g.latest_version { return b.version.clone() }
+            if first.len() == 0 { first = b.version.clone() }
+        }
+    }
+    first
+}
+
+/// `live`, `uploaded`, `superseded` or `rejected`.
+pub fn build_state(b: Build, live: str) -> str {
+    if b.signature == "invalid" || b.scan == "failed" { return "rejected" }
+    if !b.published { return "uploaded" }
+    if b.version == live { "live" } else { "superseded" }
+}
+
+pub fn state_badge(state: str) -> str {
+    if state == "live" { return badge("active", "Live") }
+    if state == "uploaded" { return badge("downloading", "Uploaded") }
+    if state == "superseded" { return badge("queued", "Superseded") }
+    badge("failed", "Rejected")
+}
+
+priv fn extra_for(extras: Vec<BuildExtra>, b: Build) -> Option<BuildExtra> {
+    for x in extras {
+        if x.channel == b.channel && x.version == b.version { return .Some(x.clone()) }
+    }
+    .None
+}
+
+priv fn flow_node(lead: str, title: str, sub: str) -> str {
+    "<div class='dp-node'>${lead}<div><div class='dp-strong'>${esc(title)}</div><div class='mono muted dp-sm'>${esc(sub)}</div></div></div>"
+}
+
+pub fn release_flow(g: Game, builds: Vec<Build>) -> str {
+    let beta: str = live_version(g, builds, "beta")
+    let main: str = live_version(g, builds, "main")
+    let s: str = "<div class='card'><div class='dp-flow'>"
+    s.push(flow_node("<span class='i i-download' aria-hidden='true'></span>", "og push", "signed manifest"))
+    s.push("<div class='dp-conn'></div>")
+    s.push(flow_node("<span class='i i-check' aria-hidden='true'></span>", "Checks", "signature, binfmt, scan"))
+    s.push("<div class='dp-conn'></div>")
+    s.push(flow_node(dp_dot("violet"), "beta", if beta.len() > 0 { beta } else { "nothing live" }))
+    s.push("<div class='dp-conn'></div>")
+    s.push(flow_node(dp_dot("ok"), "main", if main.len() > 0 { main } else { "nothing live" }))
+    s.push("</div></div>")
+    s
+}
+
+/// The channel card: live strip, then the builds table for `channel`.
+pub fn builds_card(g: Game, builds: Vec<Build>, extras: Vec<BuildExtra>, channel: str) -> str {
+    let here: str = "/dev/g/${enc(g.slug)}/builds?channel=${enc(channel)}"
+    let live: str = live_version(g, builds, channel)
+    let s: str = "<div class='card card--flush'><div class='dp-strip-top'><div><span class='muted t-small'>Live on ${esc(channel)}</span><div class='mono dp-live'>${if live.len() > 0 { esc(live) } else { "Nothing published" }}</div></div><span class='dp-sp'></span>"
+    if channel != "main" && live.len() > 0 {
+        s.push("<a class='btn btn--sm' href='${here}&amp;dialog=promote'>Promote ${esc(live)} to main<span class='i i-arrow-right' aria-hidden='true'></span></a>")
+    }
+    s.push("</div>")
+    let rows: u64 = 0
+    let body: str = ""
+    for b in builds {
+        if b.channel != channel { continue }
+        rows += 1
+        let state: str = build_state(b, live)
+        let reused: str = if extra_for(extras, b) is .Some(x) { "${x.reused_pct}%" } else { "<span class='muted'>n/a</span>" }
+        let open: str = "${here}&amp;build=${enc(b.version)}"
+        let act: str = if state == "uploaded" {
+            if build_ready(b) {
+                "<a class='btn btn--sm btn--primary' href='${open}'>Publish</a>"
+            } else {
+                "<a class='btn btn--sm og-dim' href='${open}' aria-disabled='true' title='Waiting for the signature check and the scan'>Publish</a>"
+            }
+        } else {
+            "<a class='icon-btn icon-btn--sm icon-btn--ghost' href='${open}' aria-label='Details of ${esc(b.version)}'><span class='i i-chevron-right' aria-hidden='true'></span></a>"
+        }
+        body.push("<tr><td class='mono dp-strong dp-nowrap'><a class='dp-rowlink' href='${open}'>${esc(b.version)}</a></td><td class='mono dp-nowrap'>${esc(b.uploaded)}</td><td class='num dp-nowrap'>${size_h(b.size_bytes)}</td><td class='num'>${reused}</td><td>${signature_badge(b.signature)}</td><td>${scan_badge(b.scan)}</td><td>${state_badge(state)}</td><td class='dp-right'>${act}</td></tr>")
+    }
+    if rows == 0 {
+        s.push("<div class='dp-empty'><div class='t-title dp-empty__title'>No builds on ${esc(channel)}</div><div class='dp-empty__text'>Push one with <span class='mono'>og push ./build --game ${esc(g.slug)} --channel ${esc(channel)}</span>. It appears here once uploaded.</div></div></div>")
+        return s
+    }
+    s.push("<div class='table-wrap'><table class='table'><thead><tr><th>Version</th><th>Pushed (UTC)</th><th class='num'>Size</th><th class='num'>Reused</th><th>Signature</th><th>Scan</th><th>State</th><th></th></tr></thead><tbody>${body}</tbody></table></div></div>")
+    s
+}
+
+/// The detail drawer for one build.
+pub fn build_drawer(g: Game, builds: Vec<Build>, extras: Vec<BuildExtra>, b: Build) -> str {
+    let base: str = "/dev/g/${enc(g.slug)}/builds"
+    let close: str = "${base}?channel=${enc(b.channel)}"
+    let live: str = live_version(g, builds, b.channel)
+    let state: str = build_state(b, live)
+    let x: Option<BuildExtra> = extra_for(extras, b)
+    let sum: str = "<div class='card'><dl class='dp-kv'>${dp_kv_mono("Channel", b.channel)}${dp_kv_mono("Pushed", "${b.uploaded} UTC")}"
+    if x is .Some(e) {
+        sum.push(dp_kv_mono("Size", "${size_h(b.size_bytes)} in ${dp_num(e.chunks)} chunks"))
+        sum.push(dp_kv_mono("Reused from last", "${e.reused_pct}%"))
+    } else {
+        sum.push(dp_kv_mono("Size", size_h(b.size_bytes)))
+    }
+    let sig: str = if b.signature == "verified" { badge("active", "Verified, ML-DSA-65") } else if b.signature == "invalid" { badge("failed", "Invalid signature") } else { badge("pending", "Not verified") }
+    sum.push("${dp_kv("Manifest signature", sig)}${dp_kv("State", state_badge(state))}</dl></div>")
+    let s: str = dp_tray("Summary", "info", "", sum, "")
+    if b.signature == "invalid" {
+        s.push(dp_banner("danger", "The manifest signature does not match your registered publisher key. This build cannot be published. Push again with the current key."))
+    } else if b.signature != "verified" {
+        s.push(dp_banner("warn", "The server has not verified this manifest's signature, so the build cannot be published yet."))
+    }
+    if x is .Some(e) {
+        if e.exes.len() > 0 {
+            let t: str = "<div class='card card--flush'><div class='table-wrap'><table class='table'><thead><tr><th>File</th><th>Format</th><th>Arch</th><th>OS</th><th>Exec</th></tr></thead><tbody>"
+            for r in e.exes {
+                let tick: str = if r.executable { "<span class='i i-check' role='img' aria-label='Executable'></span>" } else { "" }
+                t.push("<tr><td class='mono dp-break'>${esc(r.path)}</td><td class='mono dp-nowrap'>${esc(r.format)}</td><td class='mono dp-nowrap'>${esc(r.arch)}</td><td>${os_label(r.os)}</td><td>${tick}</td></tr>")
+            }
+            t.push("</tbody></table></div></div>")
+            s.push(dp_tray("Executable report", "violet", "<span class='mono muted dp-sm'>binfmt</span>", t, "<div class='tray__foot'><span class='t-small muted'>OS support on the store page comes from this report. Marked files get 0755 on macOS and Linux.</span></div>"))
+        }
+    } else {
+        s.push(dp_tray("Executable report", "violet", "<span class='mono muted dp-sm'>binfmt</span>", "<div class='card'><span class='mono t-small'>${esc(b.binfmt)}</span></div>", ""))
+    }
+    let scan: str = "<div class='card'><div class='dp-result'>${scan_badge(b.scan)}<span class='t-small muted'>${if x is .Some(e) { esc(e.scan_note) } else { "" }}</span></div>"
+    if x is .Some(e) {
+        if b.scan == "scanning" { scan.push("<div class='progress dp-scanbar'><span style='width:${std.num.min(e.scan_pct, 100)}%'></span></div>") }
+    }
+    scan.push("</div>")
+    s.push(dp_tray("Malware scan", "ok", "", scan, ""))
+    if state == "uploaded" {
+        let ready: bool = build_ready(b)
+        let off: str = if ready { "" } else { " disabled" }
+        let form: str = "<form action='${base}/publish' method='post'><input type='hidden' name='channel' value='${esc(b.channel)}'><input type='hidden' name='version' value='${esc(b.version)}'><div class='tray dp-inner'><div class='card'><label class='label' for='f-cl'>Changelog</label><textarea class='textarea dp-gap' id='f-cl' name='changelog' rows='4' maxlength='4000' required placeholder='What changed in this build?'${off}></textarea><div class='help dp-gap'>Shown as patch notes on the store page and in the launcher.</div></div>"
+        form.push("<div class='dp-foot2'><a class='btn' href='${close}'>Not now</a><button class='btn btn--primary' type='submit'${off}>Publish to ${esc(b.channel)}</button></div>")
+        if !ready { form.push("<div class='tray__foot'><span class='t-small muted'>Publish unlocks when the signature is verified and the scan is clean.</span></div>") }
+        form.push("</div></form>")
+        s.push(form)
+    } else if state == "live" {
+        s.push("<form action='${base}/changelog' method='post'><input type='hidden' name='channel' value='${esc(b.channel)}'><input type='hidden' name='version' value='${esc(b.version)}'><div class='tray dp-inner'><div class='card'><label class='label' for='f-cl'>Changelog</label><textarea class='textarea dp-gap' id='f-cl' name='changelog' rows='4' maxlength='4000' required>${esc(b.changelog)}</textarea><div class='help dp-gap'>Shown as patch notes on the store page and in the launcher.</div></div><div class='tray__foot'><span class='t-small muted'>Live builds keep their changelog editable.</span><button class='btn btn--sm' type='submit'>Save changelog</button></div></div></form>")
+    } else if b.changelog.len() > 0 {
+        s.push(dp_tray("Changelog", "warn", "", "<div class='card'>${esc(b.changelog)}</div>", ""))
+    }
+    dp_drawer("Build ${b.version}", close, s)
+}
+
+priv fn channel_dialog(g: Game, channel: str, req: http.Request) -> str {
+    let base: str = "/dev/g/${enc(g.slug)}/builds"
+    let ferr: str = query(req, "ferr")
+    let bad: str = if ferr.len() > 0 { " aria-invalid='true'" } else { "" }
+    let help: str = if ferr.len() > 0 { "<span class='help help--error'>${esc(ferr)}</span>" } else { "<span class='help'>Lowercase, no spaces. Players switch channels from the launcher library.</span>" }
+    let body: str = "<div class='form'><div class='form__row'><label class='label' for='d-ch'>Channel name</label><input class='input input--mono' id='d-ch' name='name' required pattern='(?:[a-z0-9]|-){2,24}' placeholder='playtest' value='${esc(query(req, "name"))}'${bad} autofocus>${help}</div><label class='check'><input type='checkbox' name='invite_only' value='1'>Only for accounts I invite</label></div>"
+    dp_dialog("New channel", art_style(g), body, "${base}?channel=${enc(channel)}", "${base}/channel", "", "Create channel")
+}
+
+priv fn promote_dialog(g: Game, builds: Vec<Build>, extras: Vec<BuildExtra>, channel: str) -> str {
+    let base: str = "/dev/g/${enc(g.slug)}/builds"
+    let close: str = "${base}?channel=${enc(channel)}"
+    let live: str = live_version(g, builds, channel)
+    for b in builds {
+        if b.channel == channel && b.version == live {
+            if !build_ready(b) {
+                return dp_dialog("Promote to main", art_style(g), "<p>${esc(live)} cannot be promoted: its manifest signature is not verified or its scan is not clean.</p>", close, "", "", "<a class='btn btn--primary btn--xl' href='${close}&amp;build=${enc(live)}'>Open build</a>")
+            }
+            let fresh: str = if extra_for(extras, b) is .Some(x) { " About ${100 - std.num.min(x.reused_pct, 100)}% of the build is new data." } else { "" }
+            let body: str = "<p>Players on main get <span class='mono'>${esc(live)}</span> as an update.${fresh}</p><div class='form__row'><label class='label' for='d-cl'>Changelog</label><textarea class='textarea' id='d-cl' name='changelog' rows='4' maxlength='4000' required>${esc(b.changelog)}</textarea><span class='help'>Shown on the store page and posted to Discord.</span></div>"
+            let fields: str = "<input type='hidden' name='channel' value='main'><input type='hidden' name='from' value='${esc(channel)}'><input type='hidden' name='version' value='${esc(live)}'>"
+            return dp_dialog("Promote to main", art_style(g), body, close, "${base}/publish", fields, "Promote build")
+        }
+    }
+    ""
+}
+
+/// `/dev/g/{slug}/builds`: `?channel=` picks the channel, `?build=` opens a build,
+/// `?dialog=channel|promote` opens a dialog.
+pub fn dev_builds_page(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
+    let base: str = "/dev/g/${enc(slug)}/builds"
+    if ctx.user is .None { return need_login(base) }
+    let p: DevPage = dev_load(ctx, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let g: Game = p.g.clone()
+    let builds: Vec<Build> = Backend.dev_builds(ctx.token, slug) catch {
+        ApiError { status, message } => return error_page(ctx, status, message)
+    }
+    let extras: Vec<BuildExtra> = try { DevApi.build_extras(ctx.token, slug)? } catch { ApiError { .. } => [] }
+    let channels: Vec<str> = try { DevApi.channels(ctx.token, slug)? } catch {
+        ApiError { .. } => {
+            let found: Vec<str> = ["main"]
+            for b in builds {
+                if !found.contains(b.channel) { found.push(b.channel.clone()) }
+            }
+            found
+        }
+    }
+    let channel: str = query(req, "channel")
+    if !channels.contains(channel) { channel = "main" }
+    let here: str = "${base}?channel=${enc(channel)}"
+
+    let s: str = ""
+    if g.publisher_key.len() == 0 {
+        s.push(dp_banner("warn", "No publisher key is registered, so pushed manifests cannot be verified and nothing can be published. <a href='/dev/g/${enc(slug)}/key'>Register a key</a>."))
+    }
+    s.push(dp_tray("Release flow", "info", "", release_flow(g, builds), ""))
+    let items: Vec<(str, str)> = []
+    for c in channels { items.push(("${base}?channel=${enc(c)}", c.clone())) }
+    let count: u64 = 0
+    for b in builds {
+        if b.channel == channel { count += 1 }
+    }
+    s.push(dp_tray("Channel", "ok", dp_seg("Channels", items, here), builds_card(g, builds, extras, channel), "<div class='tray__foot'><span class='t-small muted'>Publish is available once the signature is verified and the scan is clean.</span><span class='mono muted dp-sm'>${count} builds</span></div>"))
+
+    let overlay: str = ""
+    let dialog: str = query(req, "dialog")
+    let open: str = query(req, "build")
+    if dialog == "channel" {
+        overlay = channel_dialog(g, channel, req)
+    } else if dialog == "promote" {
+        overlay = promote_dialog(g, builds, extras, channel)
+    } else if open.len() > 0 {
+        for b in builds {
+            if b.channel == channel && b.version == open { overlay = build_drawer(g, builds, extras, b) }
+        }
+    }
+    let actions: str = "<a class='btn' href='${here}&amp;dialog=channel'><span class='i i-plus' aria-hidden='true'></span>New channel</a>"
+    dev_frame(ctx, req, p, "/builds", "Builds and channels", "Builds arrive from <span class='mono'>og push</span>. Each one is signature checked, scanned and then published to a channel by you.", actions, s, overlay)
+}
+
+/// `POST .../builds/publish`: publish a build to its channel, or promote one to main
+/// (`from` names the channel it is live on). Refused here unless the build is verified
+/// and clean, whatever the API would say.
+pub fn dev_publish_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { Backend, DevApi } {
+    let base: str = "/dev/g/${enc(slug)}/builds"
+    if ctx.user is .None { return need_login(base) }
+    let form: Vec<(str, str)> = form_of(req)
+    let channel: str = field(form, "channel")
+    let version: str = field(form, "version")
+    let from: str = field(form, "from")
+    let source: str = if from.len() > 0 { from.clone() } else { channel.clone() }
+    let back: str = "${base}?channel=${enc(source)}"
+    let builds: Vec<Build> = Backend.dev_builds(ctx.token, slug) catch {
+        ApiError { message, .. } => return redirect_note(back, "err", message)
+    }
+    let ready: bool = false
+    let found: bool = false
+    for b in builds {
+        if b.channel == source && b.version == version {
+            found = true
+            ready = build_ready(b)
+        }
+    }
+    if !found { return redirect_note(back, "err", "That build was not found.") }
+    if !ready { return redirect_note(back, "err", "This build cannot be published: its manifest signature is not verified or its scan is not clean.") }
+    let changelog: str = field(form, "changelog").trim()
+    if changelog.len() == 0 { return redirect_note(back, "err", "Write a changelog before publishing.") }
+    Backend.dev_publish(ctx.token, slug, channel, version, changelog) catch {
+        ApiError { message, .. } => return redirect_note(back, "err", message)
+    }
+    redirect_note("${base}?channel=${enc(channel)}", "ok", "${version} is now live on ${channel}.")
+}
+
+/// `POST .../builds/channel`: create a channel.
+pub fn dev_channel_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { DevApi } {
+    let base: str = "/dev/g/${enc(slug)}/builds"
+    if ctx.user is .None { return need_login(base) }
+    let form: Vec<(str, str)> = form_of(req)
+    let name: str = field(form, "name").trim()
+    DevApi.create_channel(ctx.token, slug, name, field(form, "invite_only") == "1") catch {
+        ApiError { message, .. } => return redirect("${base}?dialog=channel&name=${enc(name)}&ferr=${enc(message)}")
+    }
+    redirect_note("${base}?channel=${enc(name)}", "ok", "Channel created.")
+}
+
+/// `POST .../builds/changelog`: edit the changelog of a live build.
+pub fn dev_changelog_action(ctx: Ctx, req: http.Request, slug: str) -> http.Response needs { DevApi } {
+    let base: str = "/dev/g/${enc(slug)}/builds"
+    if ctx.user is .None { return need_login(base) }
+    let form: Vec<(str, str)> = form_of(req)
+    let back: str = "${base}?channel=${enc(field(form, "channel"))}"
+    DevApi.save_changelog(ctx.token, slug, field(form, "channel"), field(form, "version"), field(form, "changelog")) catch {
+        ApiError { message, .. } => return redirect_note(back, "err", message)
+    }
+    redirect_note(back, "ok", "Changelog updated.")
+}
+
+priv fn t_build(version: str, signature: str, scan: str, published: bool) -> Build {
+    Build { slug: "g", channel: "beta", version: version.clone(), uploaded: "2026-12-24 21:14", size_bytes: 3_820_000_000, binfmt: "PE32+ x86-64", signature: signature.clone(), scan: scan.clone(), published, changelog: "" }
+}
+
+test "builds: only a verified and clean build is ready" {
+    assert build_ready(t_build("1", "verified", "clean", false))
+    assert !build_ready(t_build("1", "unchecked", "clean", false))
+    assert !build_ready(t_build("1", "invalid", "clean", false))
+    assert !build_ready(t_build("1", "verified", "scanning", false))
+    assert !build_ready(t_build("1", "verified", "pending", false))
+    assert !build_ready(t_build("1", "verified", "failed", false))
+}
+
+test "builds: states follow signature, scan and what is live" {
+    assert build_state(t_build("2", "verified", "clean", true), "2") == "live"
+    assert build_state(t_build("1", "verified", "clean", true), "2") == "superseded"
+    assert build_state(t_build("3", "verified", "scanning", false), "2") == "uploaded"
+    assert build_state(t_build("4", "invalid", "failed", false), "2") == "rejected"
+}
+
+test "builds: the drawer's Publish button is disabled unless verified and clean" {
+    let g: Game = Game { slug: "g", title: "G", developer: "D", description: "", tags: [], os: ["windows"], drm_mode: "DrmFree", price_cents: 0, pwyw: false, download_bytes: 0, installed_bytes: 0, latest_version: "", discord_invite: "", media: [], art_from: "#000", art_to: "#fff", owner_id: 1, publisher_key: "k", support_webhook: "", checkout_url_template: "", webhook_secret_set: false, discord_server_id: "", discord_owner_role_id: "", discord_release_webhook: "" }
+    let good: Build = t_build("1.0", "verified", "clean", false)
+    let ok: str = build_drawer(g, [good.clone()], [], good)
+    assert ok.contains("<button class='btn btn--primary' type='submit'>Publish to beta</button>")
+    assert ok.contains("Verified, ML-DSA-65")
+    for b in [t_build("1.0", "unchecked", "clean", false), t_build("1.0", "verified", "scanning", false), t_build("1.0", "verified", "pending", false)] {
+        let html: str = build_drawer(g, [b.clone()], [], b)
+        assert html.contains("type='submit' disabled>Publish to beta</button>")
+        assert !html.contains("type='submit'>Publish")
+    }
+    let unchecked: str = build_drawer(g, [t_build("1.0", "unchecked", "clean", false)], [], t_build("1.0", "unchecked", "clean", false))
+    assert !unchecked.contains("Verified")
+    let bad: Build = t_build("1.0", "invalid", "failed", false)
+    let rejected: str = build_drawer(g, [bad.clone()], [], bad)
+    assert !rejected.contains("Publish to")
+    assert rejected.contains("Invalid signature")
+}
+
+test "builds: the mock never lets a build be published, by page or by post" {
+    provide { Backend.Mock, DevApi.Mock, Site(SiteConfig { css: "" }) } {
+        let r = http.call(.Post, "/login", "Content-Type: application/x-www-form-urlencoded\r\n", "email=dev%40example.com&password=developerpass")
+        let token: str = http.Cookie.get(r.header("Set-Cookie") ?? "", "og_session") ?? ""
+        let h: str = "Cookie: og_session=${token}\r\nContent-Type: application/x-www-form-urlencoded\r\n"
+        let p = http.call(.Post, "/dev/g/tidewrights/builds/publish", h, "channel=nightly&version=1.2.0-n.412&changelog=x")
+        assert (p.header("Location") ?? "").contains("err=")
+        let promote = http.call(.Post, "/dev/g/tidewrights/builds/publish", h, "channel=main&from=beta&version=1.2.0-beta.2&changelog=x")
+        assert (promote.header("Location") ?? "").contains("err=")
+        for b in Backend.dev_builds(token, "tidewrights")? {
+            if b.channel == "nightly" { assert !b.published }
+        }
+        assert http.call(.Get, "/dev/g/tidewrights/builds?channel=nightly&build=1.2.0-n.411", h).status == 200
+        assert http.call(.Get, "/dev/g/tidewrights/builds?channel=beta&dialog=promote", h).status == 200
+        assert http.call(.Get, "/dev/g/tidewrights/builds?dialog=channel", h).status == 200
+    }
+}
