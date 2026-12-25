@@ -22,6 +22,7 @@ Package {
                 "AppKit",
                 "Foundation",
                 "Metal",
+                "MetalFX",
                 "QuartzCore",
                 "CoreVideo",
                 "CoreMedia",

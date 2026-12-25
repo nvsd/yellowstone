@@ -8,15 +8,23 @@
 
 #include "client_bridge.h"
 
-#define CLI_AUDIO_RING_CAP 32768 // Power-of-2 (~340ms stereo f32 capacity)
+#define CLI_AUDIO_RING_CAP 65536 // Power-of-2 (~682ms stereo f32 capacity)
+#define CLI_AUDIO_RING_MASK (CLI_AUDIO_RING_CAP - 1)
 
 static float g_ring[CLI_AUDIO_RING_CAP];
 static _Atomic uint32_t g_ring_r = 0;
 static _Atomic uint32_t g_ring_w = 0;
 static _Atomic int32_t g_muted = 0;
-static uint32_t g_target_samples = 960; // 10ms @ 48kHz stereo
-static uint32_t g_max_samples = 3840;   // 40ms drift trim threshold
+static uint32_t g_target_samples = 3360; // 35ms @ 48kHz stereo (96 samples/ms)
+static uint32_t g_max_samples = 13440;   // 140ms emergency ceiling
 static AudioComponentInstance g_au = NULL;
+
+// Consumer-only state (accessed strictly on the CoreAudio real-time render thread)
+static int32_t g_priming = 1;
+static double g_phase = 0.0; // Fractional stereo frame offset [0.0, 1.0)
+static float g_last_l = 0.0f;
+static float g_last_r = 0.0f;
+static uint32_t g_fade_in_rem = 0;
 
 static OSStatus audio_render_cb(void *inRefCon,
                                 AudioUnitRenderActionFlags *ioActionFlags,
@@ -29,12 +37,16 @@ static OSStatus audio_render_cb(void *inRefCon,
 
     float *out = (float *)ioData->mBuffers[0].mData;
     uint32_t need = inNumberFrames * 2;
-    if (!out) return noErr;
+    if (!out || inNumberFrames == 0) return noErr;
 
-    if (atomic_load(&g_muted)) {
+    if (atomic_load_explicit(&g_muted, memory_order_relaxed)) {
         memset(out, 0, need * sizeof(float));
-        uint32_t w = atomic_load(&g_ring_w);
-        atomic_store(&g_ring_r, w);
+        uint32_t w = atomic_load_explicit(&g_ring_w, memory_order_acquire);
+        atomic_store_explicit(&g_ring_r, w, memory_order_release);
+        g_priming = 1;
+        g_phase = 0.0;
+        g_last_l = 0.0f;
+        g_last_r = 0.0f;
         return noErr;
     }
 
@@ -42,43 +54,144 @@ static OSStatus audio_render_cb(void *inRefCon,
     uint32_t w = atomic_load_explicit(&g_ring_w, memory_order_acquire);
     uint32_t avail = w - r;
 
-    // Consumer-only drift trim (true lock-free SPSC: only render callback modifies g_ring_r!)
-    if (avail > g_max_samples && avail > g_target_samples + need) {
-        uint32_t trim = ((avail - g_target_samples) / 2) * 2;
-        r += trim;
-        avail -= trim;
+    // Ensure at least 2 full CoreAudio callbacks of jitter cushion (handles AirPods/BT 1024-frame callbacks)
+    uint32_t eff_target = g_target_samples;
+    if (eff_target < need * 2) eff_target = need * 2;
+    uint32_t eff_max = eff_target * 4;
+    if (eff_max < g_max_samples) eff_max = g_max_samples;
+    if (eff_max > CLI_AUDIO_RING_CAP - need * 2) eff_max = CLI_AUDIO_RING_CAP - need * 2;
+
+    // Pre-roll / rebuffering state: wait until we have a full jitter cushion before starting/resuming.
+    // This prevents getting trapped in a perpetual sawtooth underrun loop when avail < need.
+    if (g_priming) {
+        if (avail < eff_target) {
+            memset(out, 0, need * sizeof(float));
+            return noErr;
+        }
+        g_priming = 0;
+        g_phase = 0.0;
+        g_fade_in_rem = 64; // 1.33ms click-free fade-in
     }
 
-    if (avail < need) {
-        // Play what we have with smooth linear ramp to zero to eliminate clicks
-        for (uint32_t i = 0; i < avail; i++) {
-            float gain = (avail > 8) ? (1.0f - (float)i / (float)avail) : 0.0f;
-            out[i] = g_ring[(r + i) & (CLI_AUDIO_RING_CAP - 1)] * gain;
+    // Emergency backlog clamp (e.g., after a long OS pause): jump cleanly with a fade-in instead of playing stale lag
+    if (avail > eff_max && avail > eff_target + need + 4) {
+        uint32_t trim = ((avail - eff_target) / 2) * 2;
+        r += trim;
+        avail -= trim;
+        g_phase = 0.0;
+        g_fade_in_rem = 64;
+    }
+
+    // Smooth micro-resampling rate for click-free clock-skew & jitter control (±0.8% max, inaudible)
+    int32_t err_samples = (int32_t)avail - (int32_t)eff_target;
+    double rate = 1.0;
+    if (err_samples > 480) { // > +5ms above target -> gently speed up
+        double err_ms = (double)(err_samples - 480) / 96.0;
+        rate = 1.0 + err_ms * 0.00035;
+        if (rate > 1.008) rate = 1.008;
+    } else if (err_samples < -480) { // < -5ms below target -> gently slow down to rebuild cushion
+        double err_ms = (double)(-err_samples - 480) / 96.0;
+        rate = 1.0 - err_ms * 0.00035;
+        if (rate < 0.992) rate = 0.992;
+    }
+
+    // Calculate max stereo frames needed for this callback at current rate (+1 frame for linear interpolation)
+    uint32_t max_frames_needed = (uint32_t)((double)inNumberFrames * rate + g_phase) + 2;
+    uint32_t avail_frames = avail / 2;
+
+    if (avail_frames < max_frames_needed) {
+        // Real underrun: smoothly ramp down remaining audio (or last sample) to zero, then re-prime cleanly
+        uint32_t fade_frames = avail_frames < inNumberFrames ? avail_frames : inNumberFrames;
+        if (fade_frames > 0) {
+            for (uint32_t f = 0; f < fade_frames; f++) {
+                float gain = (fade_frames > 4) ? (1.0f - (float)f / (float)fade_frames) : 0.0f;
+                out[f * 2 + 0] = g_ring[(r + f * 2 + 0) & CLI_AUDIO_RING_MASK] * gain;
+                out[f * 2 + 1] = g_ring[(r + f * 2 + 1) & CLI_AUDIO_RING_MASK] * gain;
+            }
+            for (uint32_t f = fade_frames; f < inNumberFrames; f++) {
+                out[f * 2 + 0] = 0.0f;
+                out[f * 2 + 1] = 0.0f;
+            }
+        } else {
+            uint32_t tail = inNumberFrames < 32 ? inNumberFrames : 32;
+            for (uint32_t f = 0; f < tail; f++) {
+                float gain = 1.0f - (float)(f + 1) / (float)tail;
+                out[f * 2 + 0] = g_last_l * gain;
+                out[f * 2 + 1] = g_last_r * gain;
+            }
+            for (uint32_t f = tail; f < inNumberFrames; f++) {
+                out[f * 2 + 0] = 0.0f;
+                out[f * 2 + 1] = 0.0f;
+            }
         }
-        for (uint32_t i = avail; i < need; i++) {
-            out[i] = 0.0f;
-        }
-        atomic_store_explicit(&g_ring_r, r + avail, memory_order_release);
+        atomic_store_explicit(&g_ring_r, r + avail_frames * 2, memory_order_release);
+        g_priming = 1;
+        g_phase = 0.0;
+        g_last_l = 0.0f;
+        g_last_r = 0.0f;
         return noErr;
     }
 
-    for (uint32_t i = 0; i < need; i++) {
-        out[i] = g_ring[(r + i) & (CLI_AUDIO_RING_CAP - 1)];
+    double pos = g_phase;
+    if (rate == 1.0 && pos == 0.0) {
+        for (uint32_t f = 0; f < inNumberFrames; f++) {
+            float l = g_ring[(r + f * 2 + 0) & CLI_AUDIO_RING_MASK];
+            float rv = g_ring[(r + f * 2 + 1) & CLI_AUDIO_RING_MASK];
+            if (g_fade_in_rem > 0) {
+                float g = (float)(64 - g_fade_in_rem) / 64.0f;
+                l *= g;
+                rv *= g;
+                g_fade_in_rem--;
+            }
+            out[f * 2 + 0] = l;
+            out[f * 2 + 1] = rv;
+        }
+        r += inNumberFrames * 2;
+    } else {
+        for (uint32_t f = 0; f < inNumberFrames; f++) {
+            uint32_t idx = (uint32_t)pos;
+            float frac = (float)(pos - (double)idx);
+            uint32_t i0 = (r + idx * 2) & CLI_AUDIO_RING_MASK;
+            uint32_t i1 = (r + (idx + 1) * 2) & CLI_AUDIO_RING_MASK;
+            float l = g_ring[i0] + (g_ring[i1] - g_ring[i0]) * frac;
+            float rv = g_ring[(i0 + 1) & CLI_AUDIO_RING_MASK] +
+                       (g_ring[(i1 + 1) & CLI_AUDIO_RING_MASK] - g_ring[(i0 + 1) & CLI_AUDIO_RING_MASK]) * frac;
+            if (g_fade_in_rem > 0) {
+                float g = (float)(64 - g_fade_in_rem) / 64.0f;
+                l *= g;
+                rv *= g;
+                g_fade_in_rem--;
+            }
+            out[f * 2 + 0] = l;
+            out[f * 2 + 1] = rv;
+            pos += rate;
+        }
+        uint32_t whole = (uint32_t)pos;
+        g_phase = pos - (double)whole;
+        r += whole * 2;
     }
-    atomic_store_explicit(&g_ring_r, r + need, memory_order_release);
+
+    g_last_l = out[(inNumberFrames - 1) * 2 + 0];
+    g_last_r = out[(inNumberFrames - 1) * 2 + 1];
+    atomic_store_explicit(&g_ring_r, r, memory_order_release);
     return noErr;
 }
 
 int32_t geyser_cli_audio_init(uint32_t target_latency_ms) {
     geyser_cli_audio_shutdown();
-    if (target_latency_ms < 5) target_latency_ms = 5;
-    if (target_latency_ms > 50) target_latency_ms = 50;
+    if (target_latency_ms < 10) target_latency_ms = 10;
+    if (target_latency_ms > 100) target_latency_ms = 100;
     g_target_samples = target_latency_ms * 96;
     g_max_samples = g_target_samples * 4;
-    if (g_max_samples < 3840) g_max_samples = 3840;
+    if (g_max_samples < 7680) g_max_samples = 7680;
 
     atomic_store(&g_ring_r, 0);
     atomic_store(&g_ring_w, 0);
+    g_priming = 1;
+    g_phase = 0.0;
+    g_last_l = 0.0f;
+    g_last_r = 0.0f;
+    g_fade_in_rem = 64;
 
     AudioComponentDescription desc;
     desc.componentType = kAudioUnitType_Output;

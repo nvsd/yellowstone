@@ -32,6 +32,8 @@
     <false/>
     <key>CADisableMinimumFrameDurationOnPhone</key>
     <true/>
+    <key>NSApplicationUpdateCycleEnabled</key>
+    <false/>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Geyser discovers and streams Steam games directly from your Windows PC over your local network.</string>
 </dict>

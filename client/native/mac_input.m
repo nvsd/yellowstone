@@ -125,6 +125,9 @@ void geyser_cli_input_set_natural_scroll(int32_t translate_natural) {
     atomic_store(&g_translate_natural_scroll, translate_natural ? 1 : 0);
 }
 
+static int32_t g_last_cursor_kind = 0;
+static CFAbsoluteTime g_last_cursor_haptic = 0.0;
+
 void geyser_cli_input_set_cursor(int32_t visible, int32_t system_cursor,
                                  int32_t w, int32_t h, int32_t hx, int32_t hy,
                                  const uint8_t *rgba, size_t rgba_len) {
@@ -136,6 +139,21 @@ void geyser_cli_input_set_cursor(int32_t visible, int32_t system_cursor,
             return;
         }
         [NSCursor unhide];
+
+        // Zero-mod Semantic Pointing haptic detent: subtle Force Touch tap when the game
+        // switches from default arrow to an interactive target cursor (loot/button/attack).
+        BOOL was_arrow = (g_last_cursor_kind == 0);
+        BOOL is_interactive = (system_cursor == 2 || system_cursor == 3 || system_cursor == 7);
+        if (was_arrow && is_interactive) {
+            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+            if (now - g_last_cursor_haptic > 0.09) {
+                g_last_cursor_haptic = now;
+                [[NSHapticFeedbackManager defaultPerformer]
+                    performFeedbackPattern:NSHapticFeedbackPatternAlignment
+                           performanceTime:NSHapticFeedbackPerformanceTimeNow];
+            }
+        }
+        g_last_cursor_kind = system_cursor;
         if (system_cursor == 7 && rgbaData && w > 0 && h > 0 && rgbaData.length >= (NSUInteger)(w * h * 4)) {
             NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
                 initWithBitmapDataPlanes:NULL

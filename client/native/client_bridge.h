@@ -19,6 +19,9 @@ int32_t geyser_cli_list_broadcast_addrs(uint32_t *out_ips_be, uint32_t max_count
 int32_t geyser_cli_native_display_mode(uint32_t *out_w, uint32_t *out_h, uint32_t *out_hz);
 // Probes macOS Wi-Fi / AWDL (awdl0) / Tailscale (utun 100.64.0.0/10) network health into UTF-8 JSON.
 int32_t geyser_cli_probe_network_health(uint8_t *out_json, size_t cap);
+// Stream-scoped AWDL (awdl0) suppression (active only while streaming; restores `awdl0 up` on stop/quit).
+void    geyser_cli_set_awdl_policy(int32_t enabled);
+void    geyser_cli_set_awdl_suppressed(int32_t suppress);
 
 // VideoToolbox Hardware Decoder (H.264 / HEVC / HEVC 10-bit HDR) + Zero-Copy Metal Renderer
 // codec: 1 = H.264, 2 = HEVC, 3 = HEVC 10-bit HDR
@@ -26,6 +29,12 @@ int32_t geyser_cli_video_init(uint32_t width, uint32_t height, uint32_t codec,
                               int32_t hdr_enabled, int32_t cas_sharpening);
 void    geyser_cli_video_shutdown(void);
 void    geyser_cli_video_set_sharpening(int32_t enabled);
+
+// Apple Silicon AI features (MetalFX Spatial Scaler, ANE Low-Latency Frame-Gen)
+void    geyser_cli_ai_set_upscale(int32_t enabled);
+int32_t geyser_cli_ai_get_upscale(void);
+void    geyser_cli_ai_set_framegen(int32_t enabled);
+int32_t geyser_cli_ai_get_framegen(void);
 
 // Decodes one complete Annex-B access unit via Apple Silicon VideoToolbox and presents zero-copy
 // via CVMetalTextureCache -> CAMetalLayer (if a stream window is open).

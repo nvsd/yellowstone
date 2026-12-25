@@ -278,7 +278,7 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
     geyser_cli_input_set_pointer_lock(next ? 1 : 0);
     self.captureToast.stringValue = next
         ? @"  Pointer Locked (Raw FPS Mouse)  ·  Press ⌃⌥⌘G to Release  "
-        : @"  ⌃⌥⌘G Pointer Lock  ·  ⌥⌘O HUD  ·  ⌃⌘F Fullscreen  ";
+        : @"  ⌃⌥⌘G Pointer Lock  ·  ⌥⌘O HUD  ·  ⌥⌘U MetalFX  ·  ⌥⌘I ANE FrameGen  ";
 }
 
 - (void)keyDown:(NSEvent *)event {
@@ -290,6 +290,22 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
     }
     if ((f & NSEventModifierFlagOption) && (f & NSEventModifierFlagCommand) && event.keyCode == 0x1F) {
         [self toggleHud]; // ⌥⌘O
+        return;
+    }
+    if ((f & NSEventModifierFlagOption) && (f & NSEventModifierFlagCommand) && event.keyCode == 0x20) {
+        int32_t next = geyser_cli_ai_get_upscale() ? 0 : 1;
+        geyser_cli_ai_set_upscale(next); // ⌥⌘U: MetalFX Spatial AI Upscaler
+        self.captureToast.stringValue = next
+            ? @"  MetalFX AI Upscaling: ON (Retina Spatial Scaler)  "
+            : @"  MetalFX AI Upscaling: OFF (Direct Shader)  ";
+        return;
+    }
+    if ((f & NSEventModifierFlagOption) && (f & NSEventModifierFlagCommand) && event.keyCode == 0x22) {
+        int32_t next = geyser_cli_ai_get_framegen() ? 0 : 1;
+        geyser_cli_ai_set_framegen(next); // ⌥⌘I: Apple Silicon ANE 60->120Hz Frame-Gen
+        self.captureToast.stringValue = next
+            ? @"  ANE AI Frame-Gen (60→120Hz): ON (Auto-Bypass Static/120Hz)  "
+            : @"  ANE AI Frame-Gen: OFF (Native Host Cadence)  ";
         return;
     }
     if ((f & NSEventModifierFlagControl) && (f & NSEventModifierFlagCommand) && event.keyCode == 0x03) {
@@ -365,21 +381,49 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
 - (void)rightMouseDragged:(NSEvent *)event { [self sendMouseMove:event]; }
 - (void)otherMouseDragged:(NSEvent *)event { [self sendMouseMove:event]; }
 
-- (void)mouseDown:(NSEvent *)e { [self.window makeFirstResponder:self]; geyser_cli_input_push_internal(4, 0, 1, 1, 0); }
+- (void)mouseDown:(NSEvent *)e {
+    [self.window makeFirstResponder:self];
+    geyser_cli_input_push_internal(4, 0, 1, 1, 0);
+    // Temporal Ventriloquism: <2ms local Force Touch micro-pulse anchors click-to-visual perception
+    [[NSHapticFeedbackManager defaultPerformer]
+        performFeedbackPattern:NSHapticFeedbackPatternGeneric
+               performanceTime:NSHapticFeedbackPerformanceTimeNow];
+}
 - (void)mouseUp:(NSEvent *)e { geyser_cli_input_push_internal(4, 0, 1, 0, 0); }
-- (void)rightMouseDown:(NSEvent *)e { geyser_cli_input_push_internal(4, 0, 2, 1, 0); }
+- (void)rightMouseDown:(NSEvent *)e {
+    geyser_cli_input_push_internal(4, 0, 2, 1, 0);
+    [[NSHapticFeedbackManager defaultPerformer]
+        performFeedbackPattern:NSHapticFeedbackPatternGeneric
+               performanceTime:NSHapticFeedbackPerformanceTimeNow];
+}
 - (void)rightMouseUp:(NSEvent *)e { geyser_cli_input_push_internal(4, 0, 2, 0, 0); }
 - (void)otherMouseDown:(NSEvent *)e {
     uint32_t btn = (e.buttonNumber == 2) ? 3 : ((e.buttonNumber == 3) ? 4 : 5);
     geyser_cli_input_push_internal(4, 0, btn, 1, 0);
+    [[NSHapticFeedbackManager defaultPerformer]
+        performFeedbackPattern:NSHapticFeedbackPatternGeneric
+               performanceTime:NSHapticFeedbackPerformanceTimeNow];
 }
 - (void)otherMouseUp:(NSEvent *)e {
     uint32_t btn = (e.buttonNumber == 2) ? 3 : ((e.buttonNumber == 3) ? 4 : 5);
     geyser_cli_input_push_internal(4, 0, btn, 0, 0);
 }
 
+- (void)magnifyWithEvent:(NSEvent *)event {
+    // Strategy Trackpad Pinch-to-Zoom -> Windows scroll-wheel zoom ticks (RimWorld, Factorio, BG3, PoE)
+    double dz = event.magnification * 360.0;
+    int32_t wy = (int32_t)llround(dz);
+    if (wy != 0) {
+        geyser_cli_input_push_internal(5, 0, (uint32_t)wy, 0, 0);
+    }
+}
+
 - (void)scrollWheel:(NSEvent *)event {
     double mult = event.hasPreciseScrollingDeltas ? 4.0 : 120.0;
+    // Damp trackpad inertia momentum so flicks don't overshoot zoom in Factorio/RimWorld
+    if (event.hasPreciseScrollingDeltas && event.momentumPhase != NSEventPhaseNone) {
+        mult *= 0.35;
+    }
     double dy = event.scrollingDeltaY * mult;
     double dx = event.scrollingDeltaX * mult;
     if (geyser_cli_input_natural_scroll_enabled() && event.isDirectionInvertedFromDevice) {
@@ -543,6 +587,7 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
 @property (nonatomic, strong) NSSlider *fecSlider;
 @property (nonatomic, strong) NSTextField *fecLabel;
 @property (nonatomic, strong) NSButton *lockBitrateCheck;
+@property (nonatomic, strong) NSButton *awdlSuppressCheck;
 @property (nonatomic, strong) NSButton *casCheck;
 @property (nonatomic, strong) NSButton *matchDisplayCheck;
 @property (nonatomic, strong) NSButton *muteHostCheck;
@@ -801,7 +846,8 @@ static GeyserAppController *g_app_ctrl = nil;
             [s appendFormat:@"  • Tailscale / WG WAN : %@\n", ts ? @"Active (auto 1080B MTU clamping enabled)" : @"Not detected (LAN 1350B MTU)"];
             if (awdl) {
                 [s appendString:@"  ⚠ AWDL (awdl0) ACTIVE: macOS AirDrop/AirPlay radio-hopping can cause periodic 50–150ms Wi-Fi spikes.\n"];
-                [s appendString:@"    Fix: Pin your 5GHz Wi-Fi AP to Channel 44 or 149, or run: sudo ifconfig awdl0 down\n"];
+                [s appendString:@"    Auto-Fix: Run ./scripts/install-awdl-helper.sh once so Geyser automatically pauses awdl0 while streaming.\n"];
+                [s appendString:@"    Or pin your 5GHz Wi-Fi AP to Channel 44 or 149.\n"];
             } else {
                 [s appendString:@"  ✓ AWDL (awdl0)       : Inactive (zero AirDrop radio-hop stutter)\n"];
             }
@@ -944,6 +990,7 @@ static GeyserAppController *g_app_ctrl = nil;
 
 - (void)closeStreamWindowSafely {
     atomic_store(&g_stream_stop_flag, 1);
+    geyser_cli_set_awdl_suppressed(0);
     geyser_cli_input_set_pointer_lock(0);
     geyser_cli_metal_attach_layer(NULL, 0);
     if (!_streamWindow) return;
@@ -990,9 +1037,15 @@ static GeyserAppController *g_app_ctrl = nil;
         push_ui_cmd(3, 0, nil, nil);
     } else if (notification.object == _mainWindow) {
         atomic_store(&g_stream_stop_flag, 1);
+        geyser_cli_set_awdl_suppressed(0);
         push_ui_cmd(7, 0, nil, nil);
         [NSApp terminate:nil];
     }
+}
+
+- (void)applicationWillTerminate:(NSNotification *)notification {
+    (void)notification;
+    geyser_cli_set_awdl_suppressed(0);
 }
 
 // Actions
@@ -1088,7 +1141,7 @@ static GeyserAppController *g_app_ctrl = nil;
 - (void)openPreferences:(id)sender {
     (void)sender;
     if (!_settingsWindow) {
-        _settingsWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 500, 535)
+        _settingsWindow = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 500, 565)
             styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
               backing:NSBackingStoreBuffered defer:NO];
         _settingsWindow.releasedWhenClosed = NO;
@@ -1097,7 +1150,7 @@ static GeyserAppController *g_app_ctrl = nil;
         [_settingsWindow center];
 
         NSView *v = _settingsWindow.contentView;
-        CGFloat y = 488;
+        CGFloat y = 518;
 
         // Smart Presets + Auto-Tune Row
         NSTextField *pL = [NSTextField labelWithString:@"Preset:"];
@@ -1185,6 +1238,11 @@ static GeyserAppController *g_app_ctrl = nil;
         _lockBitrateCheck = [NSButton checkboxWithTitle:@"Lock Bitrate (Disable ABR Throttling)" target:nil action:nil];
         _lockBitrateCheck.state = NSControlStateValueOff;
         _lockBitrateCheck.frame = NSMakeRect(24, y, 440, 22); [v addSubview:_lockBitrateCheck];
+        y -= 28;
+
+        _awdlSuppressCheck = [NSButton checkboxWithTitle:@"Suppress macOS AWDL (awdl0) Wi-Fi stutter while streaming" target:nil action:nil];
+        _awdlSuppressCheck.state = NSControlStateValueOn;
+        _awdlSuppressCheck.frame = NSMakeRect(24, y, 450, 22); [v addSubview:_awdlSuppressCheck];
         y -= 28;
 
         _casCheck = [NSButton checkboxWithTitle:@"Crisp Text Mode (Luma-Guided Chroma + Metal CAS)" target:nil action:nil];
@@ -1337,7 +1395,9 @@ static GeyserAppController *g_app_ctrl = nil;
     BOOL matchD = (_matchDisplayCheck.state == NSControlStateValueOn);
     BOOL muteH = (_muteHostCheck.state == NSControlStateValueOn);
     BOOL lockBr = (_lockBitrateCheck.state == NSControlStateValueOn);
+    BOOL suppressAwdl = (_awdlSuppressCheck.state == NSControlStateValueOn);
     geyser_cli_video_set_sharpening(cas ? 1 : 0);
+    geyser_cli_set_awdl_policy(suppressAwdl ? 1 : 0);
 
     NSString *json = [NSString stringWithFormat:
         @"{\"width\":%u,\"height\":%u,\"fps\":%u,\"video_codec\":%u,\"audio_codec\":1,"
@@ -1525,6 +1585,7 @@ void geyser_cli_ui_open_stream_window(const uint8_t *title, size_t title_len,
                                       uint32_t width, uint32_t height, uint32_t fps,
                                       int32_t hdr_active) {
     atomic_store(&g_stream_stop_flag, 0);
+    geyser_cli_set_awdl_suppressed(1);
     NSString *t = (title && title_len > 0)
         ? [[NSString alloc] initWithBytes:title length:title_len encoding:NSUTF8StringEncoding]
         : @"Geyser Stream";

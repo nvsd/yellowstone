@@ -272,7 +272,7 @@ pub fn run_stream_session(
     defer geyser_client.native.ClientHal.video_shutdown()
 
     if gui_mode {
-        let _ = geyser_client.native.ClientHal.audio_init(20u32)
+        let _ = geyser_client.native.ClientHal.audio_init(35u32)
         geyser_client.native.ClientHal.input_start_gamepads()
         let title = "${conn.peer_name} — ${sinfo.actual_width}×${sinfo.actual_height} @ ${sinfo.actual_fps}Hz"
         geyser_client.native.ClientHal.ui_open_stream_window(
@@ -321,7 +321,7 @@ pub fn run_stream_session(
         std.sys.IoError { .. } => fail geyser_core.protocol.Error.Io { msg: "failed binding client UDP input socket" }
     }
     defer std.sys.Net.close_quiet(move input_sock)
-    let _ = geyser_client.native.ClientHal.tune_udp_socket(input_sock.borrow().raw_fd(), 524288, 1)
+    let _ = geyser_client.native.ClientHal.tune_udp_socket(input_sock.borrow().raw_fd(), 524288, 2)
 
     let session_active = std.sync.Atomic.new(true)
     let host_enc_ms_x10 = std.sync.Atomic.new(8u64)
