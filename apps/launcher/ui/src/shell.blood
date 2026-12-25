@@ -1,18 +1,19 @@
 /// Window frame: top bar with navigation and the page switch (COMPONENTS.md "App shell").
 namespace launcher
 
-/// One navigation tab in the top bar.
-priv fn nav_item(mut v: ui.View<Msg>, key: str, label: str, page: Page, count: u64, s: State, t: Tok) {
+/// One item of the segmented top navigation.
+priv fn nav_item(mut v: ui.View<Msg>, key: str, label: str, ic: Icon, page: Page, count: u64, s: State, t: Tok) {
     let current = s.page == page
     let st = if current {
-        v.style(ui.Style { bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), radius: 10.0, pad: ui.Insets.xy(12.0, 0.0), shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.05 })
+        v.style(ui.Style { bg: .Some(t.surface), radius: 7.0, pad: ui.Insets.xy(10.0, 0.0), shadow_blur: 2.0, shadow_dy: 1.0, shadow_alpha: 0.08 })
     } else {
-        v.style(ui.Style { hover_bg: .Some(t.hover), border_w: 1.0, radius: 10.0, pad: ui.Insets.xy(12.0, 0.0) })
+        v.style(ui.Style { hover_bg: .Some(t.hover), radius: 7.0, pad: ui.Insets.xy(10.0, 0.0) })
     }
-    v.row(key, ui.Box { w: .Hug, h: .Fixed(32.0), gap: 6.0, align: .Center, style: st }) { mut v =>
+    v.row(key, ui.Box { w: .Hug, h: .Fixed(30.0), gap: 6.0, align: .Center, style: st }) { mut v =>
         v.on_click(Msg.Go(page))
         v.describe(0u8, label)
-        txt(mut v, "l", label, 14.0, if current { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if current { t.text } else { t.text2 })
+        icon(mut v, "i", ic, 16.0, if current { t.text } else { t.text2 })
+        txt(mut v, "l", label, 13.0, if current { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if current { t.text } else { t.text2 })
         if count > 0 { txt(mut v, "n", "${count}", 12.0, ui.FACE_TABULAR_MONO, t.text3) }
     }
 }
@@ -20,15 +21,16 @@ priv fn nav_item(mut v: ui.View<Msg>, key: str, label: str, page: Page, count: u
 /// Top bar: brand, navigation, search and status. There is no sidebar.
 priv fn titlebar(s: State, t: Tok, mut v: ui.View<Msg>) {
     let e = s.eng
-    v.row("bar", ui.Box { h: .Fixed(52.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: v.style(ui.Style { bg: .Some(t.canvas) }) }) { mut v =>
+    v.row("bar", ui.Box { h: .Fixed(56.0), gap: 8.0, align: .Center, pad: ui.Insets.xy(16.0, 0.0), style: v.style(ui.Style { bg: .Some(t.canvas) }) }) { mut v =>
         if s.page == .Game { icon_button(mut v, "back", .Back, true, t, Msg.Back) }
+        tile(mut v, "mark", 2, 24.0)
         txt(mut v, "brand", "Open Games", 15.0, ui.FACE_MEDIUM, t.text)
         v.spacer("g1", .Fixed(8.0), .Fixed(1.0))
-        v.row("nav", ui.Box { w: .Hug, gap: 2.0, align: .Center }) { mut v =>
-            nav_item(mut v, "home", "Home", .Home, 0, s, t)
-            nav_item(mut v, "store", "Store", .Store, 0, s, t)
-            nav_item(mut v, "library", "Library", .Library, e.owned(), s, t)
-            nav_item(mut v, "downloads", "Downloads", .Downloads, e.count(.Downloading) + e.count(.Queued), s, t)
+        v.row("nav", ui.Box { w: .Hug, gap: 2.0, align: .Center, style: v.style(ui.Style { bg: .Some(t.sunken), radius: 10.0, pad: ui.Insets.all(3.0) }) }) { mut v =>
+            nav_item(mut v, "home", "Home", .Home, .Home, 0, s, t)
+            nav_item(mut v, "store", "Store", .Store, .Store, 0, s, t)
+            nav_item(mut v, "library", "Library", .Library, .Library, e.owned(), s, t)
+            nav_item(mut v, "downloads", "Downloads", .Download, .Downloads, e.count(.Downloading) + e.count(.Queued), s, t)
         }
         v.space()
         let field = v.style(ui.Style { bg: .Some(t.surface), border_w: 1.0, border: .Some(t.border), radius: 10.0, pad: ui.Insets.xy(10.0, 0.0) })
@@ -138,7 +140,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
     v.stack("root", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(t.canvas) }) }) { mut v =>
         v.col("app", ui.Box { h: .Fill }) { mut v =>
             titlebar(s, t, mut v)
-            v.scroll("page", ui.Box { h: .Fill, align: .Center, pad: ui.Insets { left: 24.0, top: 12.0, right: 24.0, bottom: 24.0 } }) { mut v =>
+            v.rect("rule", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(t.border) }) })
+            v.scroll("page", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.all(24.0) }) { mut v =>
                 v.col("content", ui.Box { max_w: CONTENT_MAX, gap: 24.0 }) { mut v =>
                     match s.page {
                         .Home => draw_home(s, t, mut v)

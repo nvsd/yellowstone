@@ -400,8 +400,9 @@ priv fn mini_stat(mut v: ui.View<Msg>, key: str, label: str, value: str, t: Tok)
 priv fn lib_tab_of(g: Game) -> u64 {
     match g.state {
         .Ready => 1
+        .UpdateAvailable => 2
         .NotInstalled => 3
-        _ => 2
+        _ => 0
     }
 }
 
@@ -428,7 +429,7 @@ pub fn draw_library(s: State, t: Tok, mut v: ui.View<Msg>) {
     for g in e.games {
         if g.owned {
             counts[0] += 1
-            counts[lib_tab_of(g)] += 1
+            if lib_tab_of(g) > 0 { counts[lib_tab_of(g)] += 1 }
         }
     }
     v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
@@ -562,8 +563,8 @@ pub fn draw_downloads(s: State, t: Tok, mut v: ui.View<Msg>) {
                         v.space()
                         txt(mut v, "size", size_text(g.size_mb), 12.0, ui.FACE_TABULAR_MONO, t.text3)
                         button(mut v, "pause", if g.paused { "Resume" } else { "Pause" }, ghost_style(t), .Hug, 28.0, Msg.Act(i))
-                        button(mut v, "up", "Move up", ghost_style(t), .Hug, 28.0, Msg.MoveUp(i))
-                        button(mut v, "down", "Move down", ghost_style(t), .Hug, 28.0, Msg.MoveDown(i))
+                        if n > 0 { button(mut v, "up", "Move up", ghost_style(t), .Hug, 28.0, Msg.MoveUp(i)) }
+                        if n + 1 < q.len() { button(mut v, "down", "Move down", ghost_style(t), .Hug, 28.0, Msg.MoveDown(i)) }
                         button(mut v, "rm", "Remove", ghost_style(t), .Hug, 28.0, Msg.Cancel(i))
                     }
                 }
@@ -593,9 +594,9 @@ pub fn draw_downloads(s: State, t: Tok, mut v: ui.View<Msg>) {
                 tray_head(mut v, "BANDWIDTH CAP", t.violet, "", t)
                 v.grid("card", ui.Box { gap: 6.0, style: v.style(ui.Style { pad: ui.Insets.all(10.0), ..card_style(t) }) }, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fr { n: 1.0 }]) { mut v =>
                     chip(mut v, "c0", "No limit", e.bandwidth_cap_kbps == 0, t, Msg.SetCap(0))
-                    chip(mut v, "c3", "50 MB/s", e.bandwidth_cap_kbps == 50000, t, Msg.SetCap(3))
-                    chip(mut v, "c2", "20 MB/s", e.bandwidth_cap_kbps == 20000, t, Msg.SetCap(2))
                     chip(mut v, "c1", "5 MB/s", e.bandwidth_cap_kbps == 5000, t, Msg.SetCap(1))
+                    chip(mut v, "c2", "20 MB/s", e.bandwidth_cap_kbps == 20000, t, Msg.SetCap(2))
+                    chip(mut v, "c3", "50 MB/s", e.bandwidth_cap_kbps == 50000, t, Msg.SetCap(3))
                 }
             }
             v.col("disk", ui.Box { gap: 6.0, style: v.style(tray_style(t)) }) { mut v =>
