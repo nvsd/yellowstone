@@ -9,18 +9,19 @@ Package {
         // X25519MLKEM768. With an older libcrypto everything still links, and
         // the engine refuses every signature and DRM check at runtime.
         linux: Link {
-            c_sources: ["native/og_crypto.c"]
+            c_sources: ["native/og_crypto.c", "native/og_http.c"]
             c_flags: ["-O2"]
-            libs: ["crypto"]
+            libs: ["crypto", "curl"]
         }
         // OpenSSL is not wired into the macOS and Windows builds yet, so those
         // use a placeholder that refuses everything.
         macos: Link {
-            c_sources: ["native/og_crypto_none.c"]
+            c_sources: ["native/og_crypto_none.c", "native/og_http.c"]
             c_flags: ["-O2"]
+            libs: ["curl"]
         }
         windows: Link {
-            c_sources: ["native/og_crypto_none.c"]
+            c_sources: ["native/og_crypto_none.c", "native/og_http_none.c"]
             c_flags: ["-O2"]
         }
     }

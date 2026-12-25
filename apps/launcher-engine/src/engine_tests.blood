@@ -453,3 +453,23 @@ test "osreg registers the scheme and reads links from args" {
     let b: Vec<str> = ["launcher", "opengames://nope/moss"]
     assert og_engine.osreg.uri_from_args(b).is_none()
 }
+
+priv fn http_bad_url(url: str) -> bool needs { og_engine.native.Http } {
+    try { og_engine.http.get(url, "", 1024u64, 0u64)?; false } catch {
+        og_engine.http.HttpError.BadUrl => true
+        _ => false
+    }
+}
+
+test "http refuses anything that is not https before touching the network" {
+    provide { std.sys.Host, og_engine.native.Http } {
+        assert http_bad_url("http://example.com/")
+        assert http_bad_url("file:///etc/passwd")
+        assert http_bad_url("ftp://example.com/x")
+        let n = try { og_engine.http.fetch_chunk("http://og.example", "abc", "", 10u64, 0u64)?; false } catch {
+            og_engine.http.HttpError.BadUrl => true
+            _ => false
+        }
+        assert n
+    }
+}

@@ -14,6 +14,7 @@ Plain structs and free functions. The launcher UI polls `queue.Queue` each frame
 | `og_engine.launch` | Runs a game, captures exit code and output; DRM games need a verified ticket |
 | `og_engine.crash` | Crash report with the tail of the output; https-only report endpoints |
 | `og_engine.trust` | ML-DSA-65 verify, X25519MLKEM768 device keys and decapsulation, AES-256-GCM chunk open, SHA-256, all through OpenSSL |
+| `og_engine.http` | HTTPS GET over libcurl, chunk and manifest fetch with retry, backoff and presigned redirects |
 | `og_engine.native` | FFI binding to `native/og_crypto.c`, a thin shim over OpenSSL's EVP API |
 
 ## Crypto
@@ -24,7 +25,7 @@ Plain structs and free functions. The launcher UI polls `queue.Queue` each frame
 
 ## Still stand-ins or missing
 - `depot.blood`, `core.blood`, `pqcrypto.blood`, `pkg/depot`, `pkg/sdk` are not in this repository. `plan.Manifest` mirrors the expected depot types. The SignedManifest and EntitlementTicket byte layouts, the chunk id hash, and the DrmEnvelope format are unknown, so `trust.unwrap_drm_key` refuses.
-- No network code yet: the spec forbids Blood's `pkg/tls`, so an audited HTTPS transport (for example libcurl) still has to be bound. `api` already decides what to do with each response.
+- HTTPS uses libcurl with certificate and host checks on, https only, no automatic redirects (`native/og_http.c`). Linux and macOS link the system libcurl; Windows builds a placeholder that fails every request. Concurrent downloads are not wired yet: `http.fetch_chunk` fetches one chunk per call and `api.free_slots` says how many may run.
 - Gamepad and keyboard navigation live in the UI package.
 
 ## Test
