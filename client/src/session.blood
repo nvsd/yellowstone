@@ -462,6 +462,7 @@ priv fn media_receiver_worker(
         // Audio-first non-blocking UDP burst drain (up to 32 packets):
         // Feeds ALL immediately-ready audio packets straight into CoreAudio BEFORE calling
         // synchronous VideoToolbox decode so audio never stalls behind video decode latency!
+        let ready_frames: Vec<geyser_core.media.AssembledFrame> = []
         let got_any = false
         for _ in 0u64..32u64 {
             rx.clear()
@@ -493,7 +494,10 @@ priv fn media_receiver_worker(
                         || hdr.packet_type == geyser_core.protocol.PKT_VIDEO_FEC
                     {
                         abr.on_packet_received(hdr.seq, hdr.timestamp_us, pkt_now)
-                        let _ = reasm.push_shard(hdr, plain.view_of(), pkt_now)
+                        // IMPORTANT: push_shard pops & returns completed frames immediately — collect them!
+                        if reasm.push_shard(hdr, plain.view_of(), pkt_now) is .Some(af) {
+                            ready_frames.push(move af)
+                        }
                     } else if hdr.packet_type == geyser_core.protocol.PKT_AUDIO_DATA && gui_mode {
                         if (hdr.flags & geyser_core.protocol.FLAG_AUDIO_ADPCM) != 0u8 {
                             let ok = try {
@@ -531,10 +535,16 @@ priv fn media_receiver_worker(
             }
         }
 
-        // Now decode all ready in-order video frames cleanly (after audio has already been fed!)
+        // Also flush any frames unblocked by reorder-grace expiry after the burst
         let dec_now = geyser_core.protocol.now_us()
-        let next_af = reasm.pop_ready(dec_now)
-        while next_af is .Some(af) {
+        let extra_af = reasm.pop_ready(dec_now)
+        while extra_af is .Some(af) {
+            ready_frames.push(move af)
+            extra_af = reasm.pop_ready(geyser_core.protocol.now_us())
+        }
+
+        // Now decode all ready in-order video frames cleanly (after audio has already been fed!)
+        for af in move ready_frames {
             if af.fec_recovered > 0u16 {
                 abr.on_fec_recovered(af.fec_recovered.to_u64())
             }
@@ -594,7 +604,6 @@ priv fn media_receiver_worker(
                 idr_req_count += 1u32
                 send_idr_request(media_sock, host_media_addr, cipher, session_id, mut fb_seq, mut tx_fb)
             }
-            next_af = reasm.pop_ready(geyser_core.protocol.now_us())
         }
         if max_frames > 0u64 && decoded_count >= max_frames {
             break

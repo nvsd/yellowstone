@@ -1394,9 +1394,9 @@ static void apply_codec_api_settings(uint32_t fps, uint32_t bitrate_kbps) {
     v.vt = VT_UI4; v.ulVal = (fps > 0 ? fps : 60) * 60;
     ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncMPVGOPSize, &v);
 
-    // Balanced low-latency quality preset (33/100): dramatically cleaner dark shadows, textures,
-    // and 1px UI fonts on RTX GPUs while staying ~2ms/frame (well inside 8.33ms @ 120Hz)!
-    v.vt = VT_UI4; v.ulVal = 33;
+    // Keep fastest real-time NVENC preset (0): on NVIDIA HEVC MFT, QualityVsSpeed=33 jumps
+    // encode latency from ~2ms to 11-17ms/frame (blowing 60Hz/120Hz frame budgets!).
+    v.vt = VT_UI4; v.ulVal = 0;
     ICodecAPI_SetValue(g_codec_api, &CODECAPI_AVEncCommonQualityVsSpeed, &v);
 
     v.vt = VT_BOOL; v.boolVal = VARIANT_TRUE;
