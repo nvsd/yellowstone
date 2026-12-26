@@ -86,6 +86,8 @@ int32_t geyser_host_set_target_app(uint32_t app_id, const uint8_t *install_dir_u
                                    int32_t single_app_mode);
 // Resizes the currently targeted single-app game window's client area (mod-2 pixels).
 int32_t geyser_host_resize_target_window(uint32_t width, uint32_t height);
+// Gracefully closes the currently targeted single-app game window (WM_CLOSE) on intentional Mac exit.
+void    geyser_host_close_target_app(void);
 // Reads lock-free native capture/audio health counters for host flight recorder & pong telemetry.
 void    geyser_host_get_telemetry(int32_t *out_wgc_active, int32_t *out_process_audio,
                                   uint32_t *out_target_pid, uint64_t *out_audio_trims,

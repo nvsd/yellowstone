@@ -1237,6 +1237,16 @@ int32_t geyser_host_set_target_app(uint32_t app_id, const uint8_t *install_dir_u
     return 0;
 }
 
+void geyser_host_close_target_app(void) {
+    EnterCriticalSection(&g_app_lock);
+    HWND hwnd = g_target_hwnd;
+    int enabled = g_single_app_enabled;
+    LeaveCriticalSection(&g_app_lock);
+    if (enabled && hwnd && IsWindow(hwnd)) {
+        PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    }
+}
+
 int32_t geyser_host_resize_target_window(uint32_t width, uint32_t height) {
     width &= ~1u;
     height &= ~1u;

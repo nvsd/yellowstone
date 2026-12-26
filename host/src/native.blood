@@ -82,6 +82,7 @@ shareable extern service HostHal {
     fn launch_steam_game(app_id: u32) -> i32 = "geyser_host_launch_steam_game"
     fn set_target_app(app_id: u32, install_dir_utf8: [u8], single_app_mode: i32) -> i32 = "geyser_host_set_target_app"
     fn resize_target_window(width: u32, height: u32) -> i32 = "geyser_host_resize_target_window"
+    fn close_target_app() = "geyser_host_close_target_app"
     fn get_telemetry(
         @ptr mut out_wgc_active: [i32],
         @ptr mut out_process_audio: [i32],

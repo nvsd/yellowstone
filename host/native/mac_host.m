@@ -690,6 +690,8 @@ int32_t geyser_host_set_target_app(uint32_t app_id, const uint8_t *install_dir_u
     return 0;
 }
 
+void geyser_host_close_target_app(void) {}
+
 int32_t geyser_host_resize_target_window(uint32_t width, uint32_t height) {
     (void)width; (void)height;
     atomic_store(&g_force_idr, 1);

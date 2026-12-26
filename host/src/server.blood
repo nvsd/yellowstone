@@ -613,6 +613,7 @@ priv fn handle_client_connection(
                 shared_state,
             )
             host_log_path = ""
+            geyser_host.native.HostHal.close_target_app()
             stop_active_stream(shared_state)
             let resp = geyser_core.protocol.ControlEnvelope {
                 kind: "stream_stopped"
