@@ -26,11 +26,12 @@ pub fn compute_pacing_plan(total_packets: u64, fps: u32) -> PacingPlan {
         return PacingPlan { total_packets, spread_us: 0u64, interval_us: 0u64, burst_size: total_packets }
     }
     let frame_us = 1000000u64 / fps.to_u64()
-    let max_spread_us = (frame_us * 62u64) / 100u64
-    // Target ~38 us per packet (~280 Mbps instantaneous ceiling) capped at 62% of frame interval
-    let ideal_spread_us = (total_packets - 1u64) * 38u64
+    let max_spread_us = (frame_us * 50u64) / 100u64
+    // Target ~22 us per packet (~480 Mbps instantaneous ceiling) with 4-packet TXOP-friendly bursts
+    // for large frames so 802.11ax/be A-MPDU aggregation stays efficient while cutting reassembly wait.
+    let ideal_spread_us = (total_packets - 1u64) * 22u64
     let spread_us = if ideal_spread_us > max_spread_us { max_spread_us } else { ideal_spread_us }
-    let burst: u64 = if total_packets > 80u64 { 2u64 } else { 1u64 }
+    let burst: u64 = if total_packets > 32u64 { 4u64 } else if total_packets > 12u64 { 2u64 } else { 1u64 }
     let groups = (total_packets + burst - 1u64) / burst
     let interval = if groups > 1u64 { spread_us / (groups - 1u64) } else { 0u64 }
     PacingPlan {

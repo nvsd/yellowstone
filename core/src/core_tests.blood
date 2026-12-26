@@ -248,8 +248,8 @@ test "media pacing plan smooths 1440p 120hz bursts and reassembler tolerates cro
     assert p_small.spread_us <= 300u64
 
     let p_key = geyser_core.media.compute_pacing_plan(140u64, 120u32)
-    assert p_key.burst_size == 2u64
-    assert p_key.spread_us >= 4500u64 && p_key.spread_us <= 5500u64
+    assert p_key.burst_size == 4u64
+    assert p_key.spread_us >= 2500u64 && p_key.spread_us <= 3500u64
     assert p_key.interval_us > 50u64
 
     // 2. Cross-frame reordering: Frame 201 completes 1.5ms BEFORE Frame 200's final shard arrives
