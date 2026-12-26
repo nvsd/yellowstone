@@ -50,6 +50,7 @@
 #include <winstring.h>
 #include <windows.graphics.capture.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -142,19 +143,6 @@ static void ensure_dynamic_apis(void) {
     HMODULE hMm = LoadLibraryW(L"mmdevapi.dll");
     if (hMm) {
         pfn_ActivateAudioInterfaceAsync = (PFN_ActivateAudioInterfaceAsync)GetProcAddress(hMm, "ActivateAudioInterfaceAsync");
-    }
-    // Enable Per-Monitor V2 DPI awareness so GetSystemMetrics / GetClientRect / SendInput use
-    // true physical pixels matching DXGI & WGC (prevents 1.25x-2x offset clicks on scaled monitors!)
-    HMODULE hUser = GetModuleHandleW(L"user32.dll");
-    if (hUser) {
-        typedef BOOL (WINAPI *PFN_SetProcessDpiAwarenessContext)(void *);
-        PFN_SetProcessDpiAwarenessContext pfn_dpi =
-            (PFN_SetProcessDpiAwarenessContext)GetProcAddress(hUser, "SetProcessDpiAwarenessContext");
-        if (pfn_dpi) {
-            pfn_dpi((void *)(intptr_t)-4); // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
-        } else {
-            SetProcessDPIAware();
-        }
     }
 }
 
@@ -2898,8 +2886,26 @@ void geyser_host_inject_mouse_rel(int32_t dx, int32_t dy) {
     SendInput(1, &in, sizeof(in));
 }
 
+static void log_input_debug(const char *fmt, ...) {
+    static FILE *f = NULL;
+    static int lines = 0;
+    if (lines > 200) return;
+    if (!f) {
+        char path[512];
+        const char *la = getenv("LOCALAPPDATA");
+        snprintf(path, sizeof(path), "%s\\.geyser\\logs\\input-debug.log", la ? la : ".");
+        f = fopen(path, "w");
+    }
+    if (!f) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(f, fmt, ap);
+    va_end(ap);
+    fflush(f);
+    lines++;
+}
+
 void geyser_host_inject_mouse_abs(uint32_t norm_x_65535, uint32_t norm_y_65535) {
-    ensure_dynamic_apis();
     // Map normalized 0..65535 onto either the single-app game window's exact client rect
     // (accounting for aspect-locked letterboxing inside the NV12 video frame!) OR the active
     // captured monitor rect (physical monitor or Virtual Display Driver).
@@ -2959,7 +2965,15 @@ void geyser_host_inject_mouse_abs(uint32_t norm_x_65535, uint32_t norm_y_65535) 
     in.mi.dx = abs_x;
     in.mi.dy = abs_y;
     in.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-    SendInput(1, &in, sizeof(in));
+    UINT rc = SendInput(1, &in, sizeof(in));
+    static int abs_logged = 0;
+    if (abs_logged < 20) {
+        abs_logged++;
+        log_input_debug("ABS norm=(%u,%u) -> abs=(%ld,%ld) t=(%d,%d %dx%d) v=(%d,%d %dx%d) wgc=%d rc=%u err=%lu\n",
+            norm_x_65535, norm_y_65535, (long)abs_x, (long)abs_y,
+            tx, ty, tw, th, vx, vy, vw, vh,
+            (int)InterlockedCompareExchange(&g_wgc_active, 0, 0), rc, (unsigned long)GetLastError());
+    }
 }
 
 static void force_foreground_window(HWND h) {
@@ -2981,11 +2995,13 @@ static void force_foreground_window(HWND h) {
 }
 
 void geyser_host_inject_mouse_btn(uint8_t button, int32_t down) {
+    HWND fg_before = GetForegroundWindow();
+    HWND h = NULL;
     if (down && button >= 1 && button <= 3 && InterlockedCompareExchange(&g_wgc_active, 0, 0) != 0) {
         EnterCriticalSection(&g_app_lock);
-        HWND h = g_target_hwnd;
+        h = g_target_hwnd;
         LeaveCriticalSection(&g_app_lock);
-        if (h && IsWindow(h) && GetForegroundWindow() != h) {
+        if (h && IsWindow(h) && fg_before != h) {
             force_foreground_window(h);
         }
     }
@@ -3000,7 +3016,13 @@ void geyser_host_inject_mouse_btn(uint8_t button, int32_t down) {
         case 5: in.mi.dwFlags = down ? MOUSEEVENTF_XDOWN : MOUSEEVENTF_XUP; in.mi.mouseData = XBUTTON2; break;
         default: return;
     }
-    SendInput(1, &in, sizeof(in));
+    UINT rc = SendInput(1, &in, sizeof(in));
+    HWND fg_after = GetForegroundWindow();
+    POINT cur = {0, 0};
+    GetCursorPos(&cur);
+    log_input_debug("BTN btn=%u down=%d rc=%u err=%lu cur=(%ld,%ld) target=%p fg_before=%p fg_after=%p\n",
+        (unsigned)button, down, rc, (unsigned long)GetLastError(),
+        (long)cur.x, (long)cur.y, (void *)h, (void *)fg_before, (void *)fg_after);
 }
 
 void geyser_host_inject_mouse_wheel(int32_t wheel_y, int32_t wheel_x) {
