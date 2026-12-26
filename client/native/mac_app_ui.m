@@ -409,6 +409,7 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
 
 - (void)mouseDown:(NSEvent *)e {
     [self.window makeFirstResponder:self];
+    [self sendMouseMove:e];
     geyser_cli_input_push_internal(4, 0, 1, 1, 0);
     // Temporal Ventriloquism: <2ms local Force Touch micro-pulse anchors click-to-visual perception
     [[NSHapticFeedbackManager defaultPerformer]
@@ -417,6 +418,7 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
 }
 - (void)mouseUp:(NSEvent *)e { geyser_cli_input_push_internal(4, 0, 1, 0, 0); }
 - (void)rightMouseDown:(NSEvent *)e {
+    [self sendMouseMove:e];
     geyser_cli_input_push_internal(4, 0, 2, 1, 0);
     [[NSHapticFeedbackManager defaultPerformer]
         performFeedbackPattern:NSHapticFeedbackPatternGeneric
@@ -424,6 +426,7 @@ int32_t geyser_cli_ui_pop_command(uint32_t *out_kind, uint32_t *out_arg_u32,
 }
 - (void)rightMouseUp:(NSEvent *)e { geyser_cli_input_push_internal(4, 0, 2, 0, 0); }
 - (void)otherMouseDown:(NSEvent *)e {
+    [self sendMouseMove:e];
     uint32_t btn = (e.buttonNumber == 2) ? 3 : ((e.buttonNumber == 3) ? 4 : 5);
     geyser_cli_input_push_internal(4, 0, btn, 1, 0);
     [[NSHapticFeedbackManager defaultPerformer]

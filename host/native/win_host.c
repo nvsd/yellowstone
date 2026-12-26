@@ -2938,13 +2938,31 @@ void geyser_host_inject_mouse_abs(uint32_t norm_x_65535, uint32_t norm_y_65535) 
     SendInput(1, &in, sizeof(in));
 }
 
+static void force_foreground_window(HWND h) {
+    if (!h || !IsWindow(h)) return;
+    if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
+    HWND fg = GetForegroundWindow();
+    if (fg == h) return;
+    DWORD cur_tid = GetCurrentThreadId();
+    DWORD fg_tid = fg ? GetWindowThreadProcessId(fg, NULL) : 0;
+    DWORD target_tid = GetWindowThreadProcessId(h, NULL);
+    if (fg_tid && fg_tid != cur_tid) AttachThreadInput(cur_tid, fg_tid, TRUE);
+    if (target_tid && target_tid != cur_tid && target_tid != fg_tid) AttachThreadInput(cur_tid, target_tid, TRUE);
+    BringWindowToTop(h);
+    SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    SetForegroundWindow(h);
+    SetFocus(h);
+    if (target_tid && target_tid != cur_tid && target_tid != fg_tid) AttachThreadInput(cur_tid, target_tid, FALSE);
+    if (fg_tid && fg_tid != cur_tid) AttachThreadInput(cur_tid, fg_tid, FALSE);
+}
+
 void geyser_host_inject_mouse_btn(uint8_t button, int32_t down) {
     if (down && button >= 1 && button <= 3 && InterlockedCompareExchange(&g_wgc_active, 0, 0) != 0) {
         EnterCriticalSection(&g_app_lock);
         HWND h = g_target_hwnd;
         LeaveCriticalSection(&g_app_lock);
         if (h && IsWindow(h) && GetForegroundWindow() != h) {
-            SetForegroundWindow(h);
+            force_foreground_window(h);
         }
     }
     INPUT in;
