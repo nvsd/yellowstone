@@ -143,6 +143,19 @@ static void ensure_dynamic_apis(void) {
     if (hMm) {
         pfn_ActivateAudioInterfaceAsync = (PFN_ActivateAudioInterfaceAsync)GetProcAddress(hMm, "ActivateAudioInterfaceAsync");
     }
+    // Enable Per-Monitor V2 DPI awareness so GetSystemMetrics / GetClientRect / SendInput use
+    // true physical pixels matching DXGI & WGC (prevents 1.25x-2x offset clicks on scaled monitors!)
+    HMODULE hUser = GetModuleHandleW(L"user32.dll");
+    if (hUser) {
+        typedef BOOL (WINAPI *PFN_SetProcessDpiAwarenessContext)(void *);
+        PFN_SetProcessDpiAwarenessContext pfn_dpi =
+            (PFN_SetProcessDpiAwarenessContext)GetProcAddress(hUser, "SetProcessDpiAwarenessContext");
+        if (pfn_dpi) {
+            pfn_dpi((void *)(intptr_t)-4); // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+        } else {
+            SetProcessDPIAware();
+        }
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -2886,6 +2899,7 @@ void geyser_host_inject_mouse_rel(int32_t dx, int32_t dy) {
 }
 
 void geyser_host_inject_mouse_abs(uint32_t norm_x_65535, uint32_t norm_y_65535) {
+    ensure_dynamic_apis();
     // Map normalized 0..65535 onto either the single-app game window's exact client rect
     // (accounting for aspect-locked letterboxing inside the NV12 video frame!) OR the active
     // captured monitor rect (physical monitor or Virtual Display Driver).
