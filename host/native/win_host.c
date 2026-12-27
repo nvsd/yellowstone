@@ -892,6 +892,8 @@ static BOOL CALLBACK enum_game_window_cb(HWND hwnd, LPARAM lparam) {
     return TRUE;
 }
 
+static void force_foreground_window(HWND h);
+
 static void refresh_single_app_target(int force_scan) {
     ensure_dynamic_apis();
     uint64_t now = now_us_qpc();
@@ -910,6 +912,7 @@ static void refresh_single_app_target(int force_scan) {
 
     if (!enabled) return;
 
+    HWND newly_bound = NULL;
     if (need_scan) {
         WindowSearchCtx ctx;
         ZeroMemory(&ctx, sizeof(ctx));
@@ -924,6 +927,9 @@ static void refresh_single_app_target(int force_scan) {
                 if (ctx.best_hwnd) {
                     fprintf(stderr, "[win_host] Single-app target bound: HWND=%p PID=%lu (dir=%ls)\n",
                             (void *)ctx.best_hwnd, (unsigned long)ctx.best_pid, match_dir);
+                    if (ctx.best_hwnd != g_target_hwnd) {
+                        newly_bound = ctx.best_hwnd;
+                    }
                 } else if (g_target_hwnd) {
                     fprintf(stderr, "[win_host] Single-app target lost; falling back seamlessly to DXGI\n");
                 }
@@ -933,6 +939,10 @@ static void refresh_single_app_target(int force_scan) {
             }
         }
         LeaveCriticalSection(&g_app_lock);
+    }
+
+    if (newly_bound) {
+        force_foreground_window(newly_bound);
     }
 
     // Keep exact screen-space client rect up to date for 1:1 mouse clicks
@@ -2954,6 +2964,15 @@ static void force_foreground_window(HWND h) {
     if (IsIconic(h)) ShowWindow(h, SW_RESTORE);
     HWND fg = GetForegroundWindow();
     if (fg == h) return;
+
+    // Fast path: SwitchToThisWindow mirrors Alt-Tab activation and handles
+    // cross-process foreground transitions more reliably on Windows 11.
+    AllowSetForegroundWindow(ASFW_ANY);
+    SwitchToThisWindow(h, TRUE);
+    if (GetForegroundWindow() == h) return;
+
+    // Fallback 1: attach thread input queues and raise/focus directly.
+    fg = GetForegroundWindow();
     DWORD cur_tid = GetCurrentThreadId();
     DWORD fg_tid = fg ? GetWindowThreadProcessId(fg, NULL) : 0;
     DWORD target_tid = GetWindowThreadProcessId(h, NULL);
@@ -2965,6 +2984,18 @@ static void force_foreground_window(HWND h) {
     SetFocus(h);
     if (target_tid && target_tid != cur_tid && target_tid != fg_tid) AttachThreadInput(cur_tid, target_tid, FALSE);
     if (fg_tid && fg_tid != cur_tid) AttachThreadInput(cur_tid, fg_tid, FALSE);
+    if (GetForegroundWindow() == h) return;
+
+    // Fallback 2: a lone Alt key-up clears Windows' foreground lock without
+    // triggering SC_KEYMENU (which requires a matched down+up pair).
+    INPUT alt_up;
+    ZeroMemory(&alt_up, sizeof(alt_up));
+    alt_up.type = INPUT_KEYBOARD;
+    alt_up.ki.wVk = VK_MENU;
+    alt_up.ki.dwFlags = KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP;
+    SendInput(1, &alt_up, sizeof(alt_up));
+    SetForegroundWindow(h);
+    SwitchToThisWindow(h, TRUE);
 }
 
 void geyser_host_inject_mouse_btn(uint8_t button, int32_t down) {
